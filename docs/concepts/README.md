@@ -112,6 +112,24 @@ One-liner: <what the player does, in one sentence>
 - Timebox:
 ```
 
+## Persistent-world concepts
+
+The gate above is written for match games: one core loop, one mode, one map, a
+win and a lose. The world product -- the MMORPG itself -- is persistent, so it
+passes an adapted version instead:
+
+| Match-game field | Persistent-world replacement |
+|---|---|
+| Win / lose | Failure states and session shape: what ends a session, what a player can lose, what never regresses |
+| Core loop (one, at most five verbs) | Core loops, one per layer (world, activity, progression, social), each at most five verbs |
+| Scope: one mode, one map | Scope: one shard, one hub, one activity for the first slice |
+| Session length | Session shape: typical and maximum session, and what persists between them |
+| Heroes / items / enemies | Content: character archetypes, activities, world systems |
+
+Everything else still applies: no production code before the gate, measurable
+metrics, kill criteria, and one concept per document. "One concept has one core
+loop" is replaced by "one concept has one loop per layer".
+
 ## Rules
 
 - One concept has one core loop. If you need "and", you have two concepts.

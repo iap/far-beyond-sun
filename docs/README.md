@@ -5,6 +5,7 @@
 | `world/OVERVIEW.md` | Setting overview (draft) |
 | `world/GLOSSARY.md` | Shared vocabulary (draft) |
 | `concepts/README.md` | Concept-first lifecycle, gates and template |
+| `concepts/far-beyond-the-sun.md` | The core MMORPG concept (proposal) |
 | `concepts/chip-war.md` | The shipped Chip War concept |
 | `concepts/backlog.md` | Candidate concepts, proposals only |
 | `architecture/MMORPG-RUNTIME.md` | Proposed server-authoritative runtime for the MMORPG |
