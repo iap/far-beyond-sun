@@ -1,0 +1,209 @@
+# Far Beyond the Sun
+
+Status: **proposal**
+Owner: iap (creator)
+One-liner: Live as a mind in a star-scale computer civilization: meet other
+players in the Lattice, take on battles and jobs together, and carry one
+character through every game in the world.
+
+This is a **persistent-world concept**, not a match game. It uses the adapted
+gate described in [README.md](README.md#persistent-world-concepts): the world
+has no win condition, so failure states and session shape replace win/lose, and
+the single core loop becomes one loop per layer.
+
+The setting in [../world/OVERVIEW.md](../world/OVERVIEW.md) is a **draft**.
+Where this concept leans on it, the assumption is marked `[pending canon]`; none
+of those assumptions changes the structure of a loop.
+
+## Pillars
+
+1. **One world, many games.** A player has one character. Every activity -- a
+   side game, a job, a duel -- reads and writes the same progression.
+   *Test:* in one session, a player joins two different activities with the
+   same character and sees the same level and items in both.
+2. **The world is the lobby.** Players meet, group and choose what to do in a
+   shared space. Matchmaking is a place, not a menu. *Test:* two players who
+   have never met can find each other and start an activity without an
+   external invite link.
+3. **Authority is invisible.** The creator's server decides; in normal play
+   the player never sees a rollback or a desync. *Test:* replaying the server
+   command log reproduces every broadcast snapshot exactly.
+4. **A battle costs position, not progress.** Losing an activity costs time,
+   rewards and standing -- never the character. *Test:* no activity outcome can
+   lower a character's level or remove an owned item.
+5. **Browser-first.** A session runs as the static OpenGame client talking to
+   the creator's server, and it draws its first frame without the network.
+   *Test:* the client renders offline and degrades to a readable error, not a
+   blank page, when the server is unreachable.
+
+## Core loops
+
+Each layer has one loop of at most five verbs.
+
+| Layer | Loop | Typical length |
+|---|---|---|
+| World | arrive -> meet -> choose -> launch | 30 s - 5 min |
+| Activity | enter -> compete -> result -> return | 8 - 15 min |
+| Progression | earn -> spend -> unlock -> repeat | hours |
+| Social | meet -> group -> return | days |
+
+The world loop is the one being built first: a hub where characters stand
+together, talk, form a group and launch an activity, then come back changed.
+
+## Win / lose -> failure states and session shape
+
+- Activities have win and lose. The world does not.
+- A session is 15-40 minutes and ends when the player leaves; the character
+  persists across sessions.
+- What a player can lose: activity rewards, consumables, position. Never
+  level, owned items or identity.
+- `[pending canon]` Death is activity-scoped: the character respawns, it does
+  not lose progression.
+- A stalled activity ends on a timer and returns everyone to the hub.
+
+## Scope (first slice)
+
+- One shard process: one hub room and two activity rooms.
+- 8 concurrent players in the hub, 2-4 per activity, 16 concurrent total.
+- One hub map and one activity arena.
+- One character archetype with one ability.
+- Basic chat and grouping.
+- In-memory state only. No database in the slice; a restart wipes it.
+- Explicitly out of scope: open world, guilds, trade, auction house, quests,
+  matchmaking queue, accounts beyond a server-issued token, client prediction
+  beyond the local player.
+
+## Content needed
+
+| Content | First slice | Later |
+|---|---|---|
+| Character archetypes | 1 | classes from the world's canon |
+| Activities | 1 arena skirmish | side games and jobs |
+| Hub spaces | 1 room | districts of a world |
+| Social systems | chat, group | guilds, friends |
+| Economy | none | currency, trade |
+
+## Metrics
+
+1. **Time to first loop.** A new player joins, groups with one other player,
+   finishes one activity and sees persistent progress in 10 minutes or less,
+   measured with two testers on the dev machine.
+2. **Authority holds.** A recorded command log replays to the same snapshot
+   hash with zero divergence, and the server's p99 tick stays under 8 ms with
+   16 players across three rooms.
+3. **The loop repeats.** At least half of test sessions launch a second
+   activity before logging out (n >= 10 sessions).
+
+The first two are build gates; the third is the fun signal the slice exists to
+measure.
+
+## Kill criteria
+
+1. If two players in the hub have nothing to do together after 10 minutes --
+   no reason to talk, group or choose an activity -- the world loop is not yet
+   a game: reshape it or kill the slice.
+2. If input-to-visual p95 exceeds 150 ms without prediction, or prediction
+   causes visible rollback on more than 2% of frames, the browser/server shape
+   does not work at this scope: reshape it.
+3. If any seed diverges between server and client replay, stop adding world
+   features until authority is fixed. Desync is a stop-the-line defect.
+4. If the slice cannot be built in one timebox, cut scope -- never the
+   authority model.
+
+## Risks
+
+- **Scope.** An MMORPG is the largest genre there is. The slice is a hub plus
+  one activity, and anything more is a later concept.
+- **An empty world is lonely.** With few players online, a social-only hub is
+  dead on arrival. The slice needs a fallback: bots, or a solo activity.
+- **Canon is not settled.** Names, factions and tone may change. This concept
+  is about structure, so canon changes should not rewrite it.
+- **Accounts vs OpenGame packaging.** The client may not require accounts or an
+  email address. The server issues its own token; the player is not asked to
+  sign in to play.
+- **Persistence.** Durable state is the hardest later step. The slice stays
+  in memory on purpose.
+- **Determinism at scale.** The shared step must stay pure and allocation-free
+  as entities grow.
+
+## Data contract sketch
+
+Pseudo-types only; this is a design artifact, not a compiled file.
+
+```ts
+type PlayerId = string;      // server-issued, never og.player.id
+type CharacterId = string;
+type RoomId = string;
+
+interface Character {
+  id: CharacterId;
+  name: string;
+  archetype: string;
+  level: number;
+  xp: number;
+  items: string[];
+  stats: { hp: number; damage: number; speed: number };
+}
+
+interface Session {
+  token: string;            // first socket message, never a cookie
+  playerId: PlayerId;
+  characterId: CharacterId;
+  roomId: RoomId;
+}
+
+interface HubRoom {
+  id: RoomId;
+  players: PlayerId[];
+  groups: { id: string; members: PlayerId[] }[];
+  chat: { from: PlayerId; text: string; at: number }[];
+}
+
+interface ActivityRoom {
+  id: RoomId;
+  kind: string;
+  seed: number;
+  tick: number;
+  players: PlayerId[];
+  state: unknown;           // the activity's own pure simulation state
+}
+
+type ClientMessage =
+  | { v: 1; t: "hello"; token?: string }
+  | { v: 1; t: "input"; seq: number; dx: number; dy: number }
+  | { v: 1; t: "chat"; text: string }
+  | { v: 1; t: "group"; with: PlayerId }
+  | { v: 1; t: "launch"; activity: string };
+
+type ServerMessage =
+  | { v: 1; t: "welcome"; session: Session; snapshot: unknown }
+  | { v: 1; t: "snapshot"; tick: number; room: RoomId; state: unknown }
+  | { v: 1; t: "result"; activity: string; won: boolean; xp: number }
+  | { v: 1; t: "error"; code: string; message: string };
+```
+
+## Prototype plan
+
+- **Question:** does a hub -> activity -> return loop with one persistent
+  character feel like a world, and does server authority hold across several
+  rooms in one process?
+- **Build:** extend `prototypes/mmorpg-room` with a room manager (one hub,
+  two activities), a server-issued token handshake in the first message,
+  reconnect by token, an in-memory character store, and a debug client with
+  chat, grouping and launch.
+- **Measure:** metrics 1 and 2, plus a replay-equality test in CI.
+- **Timebox:** one milestone (about four weeks). Then promote, reshape or
+  kill against the criteria above.
+
+## Open questions for the creator
+
+These come from [../world/OVERVIEW.md](../world/OVERVIEW.md) and
+[../architecture/MMORPG-RUNTIME.md](../architecture/MMORPG-RUNTIME.md); none
+blocks the slice, but each changes content, not structure:
+
+1. Are players humans, machines, or neither? `[pending canon]`
+2. Is the tone mythic, tragic or satirical? `[pending canon]`
+3. How literal is the chip metaphor -- are characters processors? `[pending canon]`
+4. Hosting: where the server runs.
+5. Concurrency: players per shard.
+6. Persistence: what state is durable and in what store.
