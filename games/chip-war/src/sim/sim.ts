@@ -147,6 +147,8 @@ export interface World {
   traps: Ent[];
   drones: Ent[];
   projectiles: Ent[];
+  /** Recycle cursor for the projectile pool. Per world: worlds may be stepped interleaved. */
+  projPoolCursor: number;
   boss: Ent;
   camps: Ent[];
   events: GameEvent[];
@@ -231,8 +233,6 @@ function clamp(v: number, a: number, b: number): number {
 function len(x: number, y: number): number {
   return Math.hypot(x, y);
 }
-
-let projPoolCursor = 0;
 
 function baseEnt(world: World, kind: Kind, team: number, x: number, y: number, radius: number, hp: number): Ent {
   const e: Ent = {
@@ -628,7 +628,7 @@ function spawnProjectile(world: World, init: Partial<Ent>): Ent {
   let p = world.projectiles.find((q) => !q.alive);
   if (!p) {
     if (world.projectiles.length >= 340) {
-      p = world.projectiles[projPoolCursor++ % world.projectiles.length];
+      p = world.projectiles[world.projPoolCursor++ % world.projectiles.length];
     } else {
       p = baseEnt(world, "projectile", init.team ?? 0, init.x ?? 0, init.y ?? 0, init.radius ?? 10, 1);
       world.projectiles.push(p);
@@ -1513,6 +1513,7 @@ export function createWorld(cfg: WorldConfig): World {
     traps: [],
     drones: [],
     projectiles: [],
+    projPoolCursor: 0,
     boss: undefined as unknown as Ent,
     camps: [],
     events: [],
@@ -1530,7 +1531,6 @@ export function createWorld(cfg: WorldConfig): World {
     scoreSubmitted: false,
     surgeAnnounced: false,
   };
-  projPoolCursor = 0;
 
   // structures
   for (const team of [0, 1] as Team[]) {

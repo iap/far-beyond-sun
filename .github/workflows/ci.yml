@@ -29,6 +29,9 @@ jobs:
       - name: Type-check and build
         run: npm run build
 
+      - name: Type-check the room prototype
+        run: npm run typecheck -w @far-beyond-the-sun/mmorpg-room
+
       - name: Run tests
         run: npm test
 
