@@ -1,0 +1,22 @@
+{
+  "name": "@far-beyond-the-sun/mmorpg-room",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Smallest MMORPG room prototype: authoritative server, two clients, shared deterministic step",
+  "scripts": {
+    "dev": "tsx server/index.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

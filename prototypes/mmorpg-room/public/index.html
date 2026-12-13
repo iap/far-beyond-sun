@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MMORPG room prototype</title>
+    <style>
+      body {
+        margin: 0;
+        background: #07101d;
+        color: #cbd5e1;
+        font:
+          14px system-ui,
+          sans-serif;
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+      }
+      #wrap {
+        display: grid;
+        gap: 8px;
+        justify-items: center;
+      }
+      canvas {
+        background: #0a1626;
+        border: 1px solid #1e3a5f;
+        border-radius: 8px;
+      }
+      #hud {
+        font-variant-numeric: tabular-nums;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <canvas id="view" width="600" height="600"></canvas>
+      <div id="hud">connecting…</div>
+    </div>
+    <script>
+      const ARENA = 1000;
+      const canvas = document.getElementById("view");
+      const ctx = canvas.getContext("2d");
+      const hud = document.getElementById("hud");
+      const ws = new WebSocket(`ws://${location.host}`);
+      let me = null;
+      let tick = 0;
+      let players = [];
+      let seq = 0;
+
+      ws.onmessage = (e) => {
+        const m = JSON.parse(e.data);
+        if (m.t === "welcome") me = m.id;
+        if (m.t === "snapshot") {
+          players = m.players;
+          tick = m.tick;
+        }
+        if (m.t === "error") hud.textContent = `error: ${m.code}`;
+      };
+
+      const keys = new Set();
+      addEventListener("keydown", (e) => {
+        keys.add(e.key.toLowerCase());
+        e.preventDefault();
+      });
+      addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+
+      setInterval(() => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        let dx = 0;
+        let dy = 0;
+        if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
+        if (keys.has("arrowright") || keys.has("d")) dx += 1;
+        if (keys.has("arrowup") || keys.has("w")) dy -= 1;
+        if (keys.has("arrowdown") || keys.has("s")) dy += 1;
+        ws.send(JSON.stringify({ v: 1, t: "input", seq: ++seq, dx, dy }));
+      }, 50);
+
+      function draw() {
+        const s = canvas.width / ARENA;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.strokeStyle = "rgba(148,163,184,0.15)";
+        for (let v = 100; v < ARENA; v += 100) {
+          ctx.beginPath();
+          ctx.moveTo(v * s, 0);
+          ctx.lineTo(v * s, canvas.height);
+          ctx.moveTo(0, v * s);
+          ctx.lineTo(canvas.width, v * s);
+          ctx.stroke();
+        }
+        for (const p of players) {
+          ctx.beginPath();
+          ctx.arc(p.x * s, p.y * s, 10, 0, Math.PI * 2);
+          ctx.fillStyle = p.id === me ? "#facc15" : "#38bdf8";
+          ctx.fill();
+        }
+        hud.textContent = `tick ${tick} · you #${me ?? "?"} · players ${players.length}`;
+        requestAnimationFrame(draw);
+      }
+      draw();
+    </script>
+  </body>
+</html>
