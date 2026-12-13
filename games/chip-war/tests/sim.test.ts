@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CORE_POS, buyItem, castAbility, createWorld, findEnt, isInvulnerable, stepWorld } from "../src/sim/sim";
+import type { Ent, World } from "../src/sim/sim";
 
 const DT = 1 / 30;
 
@@ -102,6 +103,25 @@ describe("Chip War sim", () => {
     }
     const p = findEnt(w, w.playerHeroId)!;
     expect(p.level).toBeGreaterThanOrEqual(2);
+  });
+
+  it("recycles projectile slots per world, not through a shared cursor", () => {
+    const saturate = (w: World): void => {
+      // a full pool of live projectiles forces spawnProjectile onto its recycling path
+      for (let i = 0; i < 340; i++) w.projectiles.push({ id: 10_000 + i, alive: true, x: -1, y: -1 } as Ent);
+    };
+    const a = createWorld({ seed: 7, playerHeroId: "vector", difficulty: 1 });
+    const b = createWorld({ seed: 7, playerHeroId: "vector", difficulty: 1 });
+    saturate(a);
+    saturate(b);
+    const pa = a.heroes.find((h) => h.id === a.playerHeroId)!;
+    const pb = b.heroes.find((h) => h.id === b.playerHeroId)!;
+    expect(castAbility(a, pa, 0, pa.x + 100, pa.y)).toBe(true);
+    expect(castAbility(b, pb, 0, pb.x + 100, pb.y)).toBe(true);
+    const recycledSlot = (w: World) => w.projectiles.findIndex((p) => p.x !== -1);
+    expect(recycledSlot(a)).toBe(0);
+    // a cursor shared between worlds would hand b the next slot (1)
+    expect(recycledSlot(b)).toBe(0);
   });
 
   it("full bot-vs-bot match finishes with a winner", () => {
