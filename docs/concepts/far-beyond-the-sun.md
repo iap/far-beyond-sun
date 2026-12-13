@@ -191,7 +191,11 @@ type ServerMessage =
   two activities), a server-issued token handshake in the first message,
   reconnect by token, an in-memory character store, and a debug client with
   chat, grouping and launch.
-- **Measure:** metrics 1 and 2, plus a replay-equality test in CI.
+- **Measure:** every metric and every kill criterion the slice can observe --
+  time to first loop (metric 1), replay equality and p99 tick (metric 2),
+  second-activity rate over at least 10 test sessions (metric 3), and p95
+  input-to-visual latency plus the share of rollback frames (kill criterion
+  2). Replay equality runs in CI; the rest is recorded in a short report.
 - **Timebox:** one milestone (about four weeks). Then promote, reshape or
   kill against the criteria above.
 
