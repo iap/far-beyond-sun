@@ -1,8 +1,9 @@
 # Far Beyond the Sun - world overview
 
-Status: **DRAFT.** This repository started empty on 2026-12-13; nothing here is
-canon. Everything below is a proposal built from the name and the chip theme,
-for the creator to accept, rewrite or discard.
+Status: **ALTERNATE, not canon.** Everything below is the early draft built
+from the name and the chip theme, kept for reference. The creator's current
+direction is in [STORY.md](STORY.md); this page is not it. Nothing here is
+canon. It was written for the creator to accept, rewrite or discard.
 
 ## Premise (draft)
 

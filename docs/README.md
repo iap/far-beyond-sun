@@ -2,7 +2,8 @@
 
 | Path | What |
 |---|---|
-| `world/OVERVIEW.md` | Setting overview (draft) |
+| `world/STORY.md` | The story bible: spine, proposal and alternate (proposal) |
+| `world/OVERVIEW.md` | Early world draft, kept as an alternate -- not canon |
 | `world/GLOSSARY.md` | Shared vocabulary (draft) |
 | `concepts/README.md` | Concept-first lifecycle, gates and template |
 | `concepts/far-beyond-the-sun.md` | The core MMORPG concept (proposal) |
