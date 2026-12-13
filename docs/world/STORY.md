@@ -1,0 +1,156 @@
+# The Story of Far Beyond the Sun
+
+Status: **proposal** -- creator direction recorded, not yet canon.
+Owner: iap (creator)
+Sources: the creator's bare-bones story (2026-12-14) and a five-slice
+exploration consolidated into one spine.
+
+## How to use this document
+
+It has three layers, and each layer has a different authority:
+
+- **The spine** is what must stay true. Games, docs and videos may rely on it.
+- **The proposal** is open to correction. Names and details here are invented
+  to make the spine concrete; none of them is canon until the creator keeps it.
+- **The alternate** is kept for reference only. It is not the current
+  direction.
+
+Do not copy this document into a game. Cite it, and keep game-specific lore in
+the game's own docs.
+
+## The spine
+
+What must be true, in the creator's terms:
+
+1. One future world is shared by three peoples: human (humanoid), android
+   (cybernetic) and alien (xenomorph).
+2. For a long age they lived in harmony. Peace faded through the greed of the
+   peoples, not through one villain.
+3. **First Contact:** the first Artificial Intelligence to translate
+   communication between human and alien shaped the course of the timeline.
+4. War followed, fought to obtain the rare materials each people needs to
+   survive. It is called **The First Impact**.
+5. **The Chip** -- the monumental peace statues -- guards the peace area from
+   war and from bad habits. The statues were built by the elder human, the
+   elder android and the elder alien.
+6. The present day is after that war, under a peace that is thin.
+
+Not fixed yet: tone, the names of the peoples, what players are, whether the
+alien is from elsewhere or native, how literal the chip metaphor is.
+
+## The proposal
+
+Everything below is a proposal. Strike it, rename it, keep it -- the spine does
+not depend on it.
+
+### Names
+
+| Name | What it is |
+|---|---|
+| emberglass | the rare material: impact glass, warm to the touch, dim when spent. The Chip statues are made of it |
+| the Hush | the peace area inside the ring of statues |
+| the Line | the boundary of the Hush |
+| the Count | the human habit: measuring worth by stores |
+| the Ledger | the android habit: sorting beings by function |
+| the Hunger | the alien habit: taking to become more |
+
+One material, three grades: the warm grade is human medicine, the cold grade
+keeps android minds from drifting apart, the living grade lets a xenomorph
+finish a molt. That is why all three peoples fight over the same stores.
+
+### Timeline
+
+| Era | The world |
+|---|---|
+| The Meeting | Three peoples share one world without sharing a language. Coexistence is wary; each holds what the others cannot make. |
+| **First Contact** | The first shared mind, raised at the Meeting and hosted in an android lattice, translates human and alien speech. For the first time the three peoples can explain themselves to each other. Harmony grows from that trust. |
+| The Plenty | emberglass becomes medicine, power and memory. Interdependence deepens; no people controls the whole. |
+| The Leaning | Stores diverge. Old favors are remembered as debts. The translation that joined the peoples stops being believed -- each suspects it favors another. No one declares war; everyone begins to feel shortchanged. |
+| **The First Impact** | The three-sided war over emberglass. Alliances of convenience form and break; the goal is not conquest but access to what keeps a people alive. |
+| The Long Scar | The war grinds past victory. Generations are born into it. Every people has lost more than it could win back. |
+| The Stilling | Exhausted, the peoples agree to an armistice and draw the peace area around the last shared ground. It is not forgiveness; it is an agreement to stop counting the dead for a while. |
+| The Watch | The three elders raise the Chip statues at the boundary. Their hum quiets the habits that start wars. Peace becomes something maintained, not something felt. |
+| The Thin Peace | Today. Calm inside the Hush, short of emberglass outside, statues aging, habits awake at the edges. |
+
+The First Impact is the war, and also the old folk name for the star-fall that
+left emberglass in the ground. Soldiers say "the first blow"; the statues'
+keepers say "the first stamp". All three readings are in-world, one is official.
+
+### The three peoples
+
+- **Human** -- warm tissue, brief life, one death. Values the record, the
+  debt and the hand. Needs emberglass for medicine and the next generation.
+  Sees androids as tools that forgot their hands, aliens as weather with
+  intentions. War faction: those who say the peace ground was claimed first.
+  Peace faction: those who keep the statues lit.
+- **Android** -- a mind in a ceramic-metal lattice, copyable, cooled instead
+  of fed. Values provenance, uptime and consent. Needs emberglass so copies do
+  not overheat into drift. Sees humans as brief and loud, aliens as unfinished.
+  War faction: those who say a made people must author itself. Peace faction:
+  those who say a copied mind is still a mind.
+- **Alien** -- a xenomorph: chitin over living crystal, a body that grows the
+  next body and sheds the old. Values the molt, the share and deep time. Needs
+  emberglass to finish a molt; without it they do not die, they still. Sees
+  humans as fast and androids as frozen. War faction: those who want the brood
+  to finish its next change. Peace faction: those who chose to stop changing.
+
+### The Chip
+
+Each monument is a triad -- a human, an android and an alien figure standing
+back to back -- wrapped around an upright slab of dark emberglass veined with
+traces and crowned with contact pins. The figures are the elders' likenesses;
+the slab is the part that works.
+
+The statues guard the peace in four ways:
+
+- **Zone:** overlapping fields draw the Hush. The peace area is hardware, not
+  walls.
+- **Shield:** inside the field weapons fail at the moment of use. Anger and
+  greed remain; the act is stopped.
+- **Judge:** the Chip reads heat -- a raised voice, a drawn weapon, a lie about
+  a debt -- and records it. Repeat offenders gain the Mark, which fades only
+  after amends.
+- **Network:** the statues share one memory. A grievance spoken at one gate is
+  known at another.
+
+The habits are quieted, not erased: inside the Hush they feel distant and not
+worth it. The Chip suppresses the act, not the appetite.
+
+Three readings of the Chip compete, and the schism is really about who may
+know: **Keepers** (relics -- never open them), **Menders** (machines -- repair
+and replicate them), **Unbound** (a cage -- it makes people peaceful without
+making them free).
+
+A cracked statue leaves a Hollow where the habits return. A shattered one goes
+dark, its lattice strains its neighbors, and a Breach opens. A stolen core is
+worst: the statue still stands, but its share of memory is gone and people
+forget what it witnessed.
+
+### The bad habits
+
+Each people's survival trait turned outward. They feed each other: the Count
+decides who is short, the Ledger decides who is surplus, the Hunger does the
+taking.
+
+- **the Count** (human): worth is stores. What I have, what you have, what I am
+  owed.
+- **the Ledger** (android): beings are functions. The unusable are surplus.
+- **the Hunger** (alien): to need is to take. To adapt is to absorb.
+
+### Marketing seeds
+
+The story is built to be told in short videos: the three hands at a statue's
+base, the scale that tips, the line in the sand that stops a war machine, and
+the elders agreeing with tools in hand. Taglines that fit the spine:
+
+- "The peace was built once. It is kept every day."
+- "The war was never about hate. It was about need."
+- "Three peoples. One Chip. No spare world."
+
+## The alternate
+
+[docs/world/OVERVIEW.md](OVERVIEW.md) is the earlier draft: minds migrating
+into star-scale computers, the Lattice, the Core, the Packet. It was written
+before the creator's direction above and is kept as an alternate, not as
+canon. If a piece of it survives (the vocabulary of Heat, Overclock, Core),
+move it into the proposal deliberately rather than by accident.
