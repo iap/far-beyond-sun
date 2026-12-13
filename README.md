@@ -1,25 +1,69 @@
-# .github
+# Far Beyond the Sun
 
-A starter template for new GitHub repositories.
+The central world and game catalog for the **Far Beyond the Sun** MMORPG
+universe.
 
-## What's included
+This repository is the home of the setting, the concept registry and every game
+built in it. A game starts here as a concept, becomes a prototype only if it
+survives review, and ships as an independent package under `games/`.
 
-| File | Description |
+## Games
+
+| Game | Path | Status | Ship target |
+|---|---|---|---|
+| Far Beyond the Sun: Chip War | `games/chip-war` | Playable 3v3 lane MOBA vs AI bots | OpenGame |
+
+Chip War is the first and only game so far. It is a fast lane MOBA with six chip
+heroes, soldered items, Heat-driven ultimates and a centre boss. Its own README,
+agent instructions and architecture docs live in `games/chip-war/`.
+
+## Repository map
+
+| Path | What |
 |---|---|
-| `LICENSE` | MIT License |
-| `.gitignore` | General-purpose gitignore (OS, editor, env, and common build artifacts) |
-| `CONTRIBUTING.md` | Guidelines for contributing |
-| `SECURITY.md` | Security policy |
-| `.github/workflows/ci.yml` | Generic GitHub Actions CI workflow (the `npm ci` and `npm test` steps skip when no `package.json` exists) |
-| `AGENTS.md` | Instructions for AI coding agents |
-| `CLAUDE.md` | Imports `AGENTS.md` so Claude Code picks up the same instructions |
+| `docs/world/` | Setting overview and glossary (currently a draft) |
+| `docs/concepts/` | Concept-first lifecycle, gates, registry and backlog |
+| `games/<slug>/` | One independent, deployable game per directory |
+| `games/chip-war/docs/architecture/` | Architecture review, target design, scalability and migration plan for Chip War |
+| `engine/` | Planned shared pure simulation engine, to be extracted from Chip War |
 
-## How to use
+## Development
 
-1. Go to the [template repository](https://github.com/new?template_owner=iap&template_name=.github).
-2. Create a new repository from this template.
-3. Customize the files for your project.
+Requires Node LTS and npm.
+
+```bash
+npm install          # installs every game's dependencies through workspaces
+npm test             # runs every game's test suite
+npm run build        # builds every game
+npm run dev          # dev server for Chip War
+```
+
+Per game:
+
+```bash
+cd games/chip-war
+npm run dev
+npm run simulate -- 12345 18 atlas
+```
+
+OpenGame commands run inside the game directory:
+
+```bash
+cd games/chip-war
+opengame dev . --build
+opengame check . --build
+```
+
+Deploys and publishes require the creator's explicit approval; see
+`games/chip-war/AGENTS.md`.
+
+## Design-first
+
+A new game or mode starts as a concept document in `docs/concepts/`, not as
+code. Read `docs/concepts/README.md` for the lifecycle and gates, and
+`games/chip-war/docs/architecture/` for the architecture the project is moving
+toward.
 
 ## License
 
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+MIT. See `LICENSE`.
