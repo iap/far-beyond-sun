@@ -1,2 +1,4 @@
 *.md
 LICENSE
+package-lock.json
+dist/

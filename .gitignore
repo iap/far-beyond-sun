@@ -34,3 +34,7 @@ venv/
 *.log
 *.tgz
 *.zip
+
+# OpenGame
+.opengame/
+

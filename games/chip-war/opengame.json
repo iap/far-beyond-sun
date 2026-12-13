@@ -1,0 +1,37 @@
+{
+  "$schema": "https://opengame.io/schema/opengame.json",
+  "title": "Far Beyond the Sun: Chip War",
+  "tagline": "auto",
+  "description": "Far Beyond the Sun: Chip War is a fast 3v3 lane battler against AI bots. Pilot one of six chip heroes, battle minion waves down three PCB lanes, earn gold to solder merged items, build Heat for devastating Overclock ultimates, slay the Overclock Core boss, and destroy the enemy Core in 8-12 minute matches. Right-click to move and attack, aim Q/W/E/R abilities with the mouse, and outplay the enemy bots.",
+  "genre": "auto",
+  "kind": "game",
+  "build": {
+    "command": "npm run build",
+    "output": "dist"
+  },
+  "controls": ["keyboard", "mouse"],
+  "players": "single",
+  "leaderboards": [
+    {
+      "key": "match_score",
+      "order": "desc",
+      "label": "Match Score",
+      "min": 0,
+      "max": 10000,
+      "columns": [
+        { "key": "kills", "label": "Kills", "format": "integer", "min": 0, "max": 200 },
+        { "key": "deaths", "label": "Deaths", "format": "integer", "min": 0, "max": 200 },
+        { "key": "duration_sec", "label": "Time (s)", "format": "integer", "min": 30, "max": 1800 }
+      ]
+    }
+  ],
+  "achievements": [
+    { "id": "first-blood", "title": "First Blood", "description": "Score the first hero kill of the match" },
+    { "id": "victory", "title": "Kernel Panic", "description": "Destroy the enemy Core and win the match" },
+    { "id": "turret-breaker", "title": "Firewall Breach", "description": "Destroy an enemy turret" },
+    { "id": "boss-slayer", "title": "Overclocked", "description": "Help slay the Overclock Core boss" },
+    { "id": "rampage", "title": "Rampage", "description": "Score 3 kills within 12 seconds" },
+    { "id": "overclock-master", "title": "Thermal Limit", "description": "Hit 100% Heat and throttle" }
+  ],
+  "sdk": "^0.5"
+}

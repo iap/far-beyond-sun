@@ -1,0 +1,116 @@
+# MMORPG runtime architecture
+
+Status: **DRAFT for review.** No code depends on this yet.
+Date: 2026-12-14
+
+## The question
+
+Chip War today is a deterministic, client-only 60 Hz simulation: pure rules in
+`games/chip-war/src/sim/`, a browser renderer and UI, offline bot matches, and a
+static OpenGame deploy. Far Beyond the Sun is an **MMORPG**. Before extracting an
+engine or changing the renderer, we have to decide where the simulation runs.
+
+## Recommended decision
+
+**Server-authoritative simulation with shared deterministic code.** The creator's
+server owns the world; the browser client renders, takes input, predicts the
+local player and interpolates everyone else. The same pure simulation package
+runs on both sides, so the server can validate and the client can predict with
+the same rules.
+
+## Constraints (verified from the OpenGame CLI `AGENTS.md`)
+
+- OpenGame hosts **static browser exports only**. It runs no game server and no
+  rooms.
+- A game may reach **the creator's own servers** over `wss:`, `https:` or
+  WebTransport, or link browsers over WebRTC.
+- A server that checks `Origin` (WebSocket) or sends CORS headers (HTTP) must
+  allow **only the game's exact origin** (and a version's `v-` origin during an
+  experiment). Never a wildcard on `opengame.gg`.
+- A server **cannot verify `og.player.id`**; it issues its own token, sent in a
+  header or the first socket message, never as a cookie.
+- The game must **draw its first frame without the server** (the review sandbox
+  has no internet), so an offline fallback is mandatory.
+- There are **no cloud saves**: progress lives in `localStorage`/IndexedDB on the
+  game origin.
+- Packaging forbids requiring accounts or email addresses, payments, crypto, ads
+  or session recording. An MMORPG with mandatory accounts may conflict with
+  this; resolve it before shipping the client on OpenGame.
+
+## Runtime shape
+
+```
+browser client (OpenGame static build, Three.js or other renderer)
+        |  wss / https  (token in the first message; exact-Origin allowlist)
+        v
+creator's server (Node)
+   world / room simulation  <--  packages/sim (shared, deterministic)
+        |
+   persistence (PostgreSQL for durable state, in-memory rooms for matches)
+```
+
+- **Authority:** clients send commands only; the server decides results.
+- **Tick and network:** server steps at a fixed rate (60 Hz inside a match),
+  broadcasts snapshots at 10-20 Hz with delta compression. Clients interpolate
+  remote entities and reconcile the local hero against the server's acknowledged
+  state.
+- **Determinism:** seeded RNG, ordered command log, shared `step`. The server's
+  command log is a replay and an audit trail.
+- **Rooms:** a Chip War match is an isolated room. The persistent world layer
+  (characters, inventory, social) sits beside it and never shares mutable state
+  with a room.
+- **Sharding:** one process per world shard; rooms are independent; no
+  cross-room state.
+- **Auth:** the creator's auth endpoint issues a token; the first socket message
+  carries it. The Origin allowlist is exact.
+
+## Session flow
+
+1. The player joins the persistent world.
+2. In a social hub, lobby or waiting room, players group and choose a side game.
+3. The lobby asks the server for an instanced match room; the room runs the
+   shared deterministic simulation.
+4. Match results return to the world (rewards, progression) and the room is
+   discarded. World state persists; match state does not.
+
+## Workspace shape (staged)
+
+- **Phase 1 (now):** `games/chip-war` stays a standalone, offline, deployable
+  client. No server code.
+- **Phase 2:** extract `packages/sim` (pure rules), `packages/protocol`
+  (versioned messages) and `packages/content` (data packs) once a second
+  consumer exists.
+- **Phase 3:** add `apps/server` and make the client consume `packages/sim`
+  for prediction.
+
+Do not create empty server packages now. The second consumer earns the split
+(see `games/chip-war/docs/architecture/TARGET-ARCHITECTURE.md`, non-goals).
+
+## Open decisions (creator input needed)
+
+Resolved: Chip War is an instanced side game launched from a lobby, with
+characters from the world (ADR 0002).
+
+1. Where the server is hosted.
+2. Players per shard and expected concurrency.
+3. Persistent open world, instanced matches, or both.
+4. Accounts: how to reconcile an MMORPG login with OpenGame's packaging rules.
+5. Persistence technology and what state is durable.
+6. How much client prediction is worth the complexity.
+
+## Rejected alternatives
+
+- **Client-authoritative:** trivially cheated; an MMO economy cannot survive it.
+- **Peer-to-peer only:** no authority, no persistence; fine for friend lobbies,
+  not for a persistent world.
+- **Big-bang client/server/package split now:** premature; nothing needs it
+  until a server prototype exists.
+
+## Consequences
+
+- The engine must stay pure, deterministic and runnable in Node (already true:
+  the headless simulator runs it).
+- Protocol versioning is required from the first server message.
+- Two performance budgets: server tick time and client frame time.
+- Two deploy targets: the static OpenGame client and the creator's server.
+- A renderer choice (including Three.js) affects the client only.

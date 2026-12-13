@@ -1,0 +1,13 @@
+# Decision log
+
+Lightweight architecture decision records (ADRs). One file per decision:
+`ADR-NNNN-short-title.md`.
+
+- Status values: `proposed`, `accepted`, `rejected`, `superseded by ADR-NNNN`.
+- An accepted ADR is not rewritten; a new one supersedes it.
+- Keep each ADR to one page: context, decision, consequences, alternatives.
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](ADR-0001-authoritative-server.md) | Server-authoritative MMORPG simulation | Proposed |
+| [0002](ADR-0002-chip-war-side-game.md) | Chip War is an instanced side game inside the MMORPG | Accepted |
