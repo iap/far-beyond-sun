@@ -3,19 +3,22 @@
 The central world and game catalog for the **Far Beyond the Sun** MMORPG
 universe.
 
-This repository is the home of the setting, the concept registry and every game
-built in it. A game starts here as a concept, becomes a prototype only if it
-survives review, and ships as an independent package under `games/`.
+This repository is the home of the setting, the concept registry and the side
+games built in it. An idea starts here as a concept, becomes a prototype only if
+it survives review, and ships as an independent package under `games/`.
 
 ## Games
 
 | Game | Path | Status | Ship target |
 |---|---|---|---|
-| Far Beyond the Sun: Chip War | `games/chip-war` | Playable 3v3 lane MOBA vs AI bots | OpenGame |
+| Far Beyond the Sun: Chip War | `games/chip-war` | Playable 3v3 lane battler (standalone harness) | OpenGame |
 
-Chip War is the first and only game so far. It is a fast lane MOBA with six chip
-heroes, soldered items, Heat-driven ultimates and a centre boss. Its own README,
-agent instructions and architecture docs live in `games/chip-war/`.
+Chip War is the first side game. It is a fast lane battler with six chip heroes,
+soldered items, Heat-driven ultimates and a centre boss. Inside Far Beyond the Sun
+it is an instanced side game launched from a lobby and played with characters from
+the persistent world (ADR 0002); the standalone build is a development harness.
+Its own README, agent instructions and architecture docs live in
+`games/chip-war/`.
 
 ## Repository map
 

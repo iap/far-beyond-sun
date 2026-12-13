@@ -21,6 +21,11 @@ Far Beyond the Sun is an **MMORPG**: a persistent, online world shared by many
 players. Its games - Chip War among them - are the battles and systems inside
 that world, not separate universes.
 
+Chip War is a **side game**: players meet in a lobby or waiting room and launch
+an instanced lane-arena match together, bringing characters from the persistent
+world. The MMORPG is the main game; Chip War is one of the things you can do
+inside it.
+
 ## Tone
 
 - Cold hardware, warm voices: machine civilizations with very human grudges.

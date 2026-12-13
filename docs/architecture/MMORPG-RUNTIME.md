@@ -64,6 +64,15 @@ creator's server (Node)
 - **Auth:** the creator's auth endpoint issues a token; the first socket message
   carries it. The Origin allowlist is exact.
 
+## Session flow
+
+1. The player joins the persistent world.
+2. In a social hub, lobby or waiting room, players group and choose a side game.
+3. The lobby asks the server for an instanced match room; the room runs the
+   shared deterministic simulation.
+4. Match results return to the world (rewards, progression) and the room is
+   discarded. World state persists; match state does not.
+
 ## Workspace shape (staged)
 
 - **Phase 1 (now):** `games/chip-war` stays a standalone, offline, deployable
@@ -79,14 +88,15 @@ Do not create empty server packages now. The second consumer earns the split
 
 ## Open decisions (creator input needed)
 
+Resolved: Chip War is an instanced side game launched from a lobby, with
+characters from the world (ADR 0002).
+
 1. Where the server is hosted.
 2. Players per shard and expected concurrency.
 3. Persistent open world, instanced matches, or both.
-4. Where Chip War sits: an instanced PvP mode, a world activity, or a separate
-   game sharing the setting.
-5. Accounts: how to reconcile an MMORPG login with OpenGame's packaging rules.
-6. Persistence technology and what state is durable.
-7. How much client prediction is worth the complexity.
+4. Accounts: how to reconcile an MMORPG login with OpenGame's packaging rules.
+5. Persistence technology and what state is durable.
+6. How much client prediction is worth the complexity.
 
 ## Rejected alternatives
 

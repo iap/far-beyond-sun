@@ -7,6 +7,22 @@ and Heat, and destroy the enemy Core before it destroys yours.
 This document reconstructs the concept from the code so future concepts have a
 worked reference. It is not a promise of more content; it describes what exists.
 
+## In-world framing
+
+Creator direction, 2026-12-14:
+
+- Far Beyond the Sun is the MMORPG and the main product.
+- Chip War is a side game inside it: an instanced lane-arena match launched
+  from a lobby or waiting room with other players.
+- Players bring their Far Beyond the Sun characters. The six chip heroes are
+  development stand-ins until the world's character and class data drives the
+  roster.
+- The standalone OpenGame build is a development harness, not the final product
+  shape.
+
+The implementation sections below describe that harness and remain accurate for
+it. See ADR 0002.
+
 ## Pillars
 
 - **Readable 3v3 lane battler.** Three lanes, two turrets per lane per team, one
