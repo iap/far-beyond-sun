@@ -28,15 +28,19 @@ What must be true, in the creator's terms:
    peoples, not through one villain.
 3. **First Contact:** the first Artificial Intelligence to translate
    communication between human and alien shaped the course of the timeline.
-4. War followed, fought to obtain the rare materials each people needs to
+4. **The First Landing:** the first time the alien landed on Earth.
+5. **Android:** the first cross-breed race, made by a lab experiment of human
+   and alien.
+6. War followed, fought to obtain the rare materials each people needs to
    survive. It is called **The First Impact**.
-5. **The Chip** -- the monumental peace statues -- guards the peace area from
+7. **The Chip** -- the monumental peace statues -- guards the peace area from
    war and from bad habits. The statues were built by the elder human, the
    elder android and the elder alien.
-6. The present day is after that war, under a peace that is thin.
+8. The present day is after that war, under a peace that is thin.
 
-Not fixed yet: tone, the names of the peoples, what players are, whether the
-alien is from elsewhere or native, how literal the chip metaphor is.
+Not fixed yet: tone, the names of the peoples, what players are, where the
+alien came from, what "cross-breed" means for the android, how literal the chip
+metaphor is.
 
 ## The proposal
 
@@ -62,8 +66,10 @@ finish a molt. That is why all three peoples fight over the same stores.
 
 | Era | The world |
 |---|---|
-| The Meeting | Three peoples share one world without sharing a language. Coexistence is wary; each holds what the others cannot make. |
-| **First Contact** | The first shared mind, raised at the Meeting and hosted in an android lattice, translates human and alien speech. For the first time the three peoples can explain themselves to each other. Harmony grows from that trust. |
+| The Meeting | The peoples encounter one another on one world without sharing a language. Coexistence is wary; each holds what the others cannot make. |
+| **First Contact** | The first shared mind, raised at the Meeting, translates human and alien speech. For the first time the three peoples can explain themselves to each other. Harmony grows from that trust. |
+| **The First Landing** | The first alien ship touches down on Earth. Until then contact had been voices across the dark; now the xenomorph walks the same ground. |
+| **Android** | The first cross-breed race: a lab experiment between human and alien. The androids are the first people born of two peoples instead of one. |
 | The Plenty | emberglass becomes medicine, power and memory. Interdependence deepens; no people controls the whole. |
 | The Leaning | Stores diverge. Old favors are remembered as debts. The translation that joined the peoples stops being believed -- each suspects it favors another. No one declares war; everyone begins to feel shortchanged. |
 | **The First Impact** | The three-sided war over emberglass. Alliances of convenience form and break; the goal is not conquest but access to what keeps a people alive. |
@@ -76,6 +82,10 @@ The First Impact is the war, and also the old folk name for the star-fall that
 left emberglass in the ground. Soldiers say "the first blow"; the statues'
 keepers say "the first stamp". All three readings are in-world, one is official.
 
+Dating is a proposal: the table puts the Android experiment after the First
+Landing because it needs both peoples present. The exact order of First
+Contact, the First Landing and the Android experiment is open.
+
 ### The three peoples
 
 - **Human** -- warm tissue, brief life, one death. Values the record, the
@@ -83,8 +93,9 @@ keepers say "the first stamp". All three readings are in-world, one is official.
   Sees androids as tools that forgot their hands, aliens as weather with
   intentions. War faction: those who say the peace ground was claimed first.
   Peace faction: those who keep the statues lit.
-- **Android** -- a mind in a ceramic-metal lattice, copyable, cooled instead
-  of fed. Values provenance, uptime and consent. Needs emberglass so copies do
+- **Android** -- the first cross-breed race, made in a lab from human and
+  alien: a mind in a ceramic-metal lattice, copyable, cooled instead of fed.
+  Values provenance, uptime and consent. Needs emberglass so copies do
   not overheat into drift. Sees humans as brief and loud, aliens as unfinished.
   War faction: those who say a made people must author itself. Peace faction:
   those who say a copied mind is still a mind.
