@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Far Beyond the Sun</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #050a12;
+        color: #cbd5e1;
+        font:
+          14px system-ui,
+          sans-serif;
+        overflow: hidden;
+      }
+      #view {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #hud {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        padding: 6px 10px;
+        border: 1px solid #1e3a5f;
+        border-radius: 8px;
+        background: rgba(7, 16, 29, 0.8);
+        font-variant-numeric: tabular-nums;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="hud">booting…</div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
-import { startServer, type RunningServer } from "../server/index";
-import { PROTOCOL_VERSION, type ServerMessage } from "../shared/protocol";
-import { ARENA, PLAYER_RADIUS, addPlayer, createRoom, setDirection, snapshot, stepRoom } from "../shared/sim";
+import { startServer, type RunningServer } from "../src/index";
+import { PROTOCOL_VERSION, type ServerMessage } from "@far-beyond-the-sun/engine";
 
 interface TestClient {
   ws: WebSocket;
@@ -187,21 +186,5 @@ describe("mmorpg room prototype", () => {
       ws.on("error", reject);
     });
     expect(error.code).toBe("hello_timeout");
-  });
-});
-
-describe("shared sim", () => {
-  it("is deterministic and clamps to the arena", () => {
-    const run = () => {
-      const room = createRoom();
-      addPlayer(room, "p_1");
-      setDirection(room, "p_1", 1, 0);
-      for (let i = 0; i < 10_000; i++) stepRoom(room);
-      return snapshot(room);
-    };
-    const one = run();
-    const two = run();
-    expect(one).toEqual(two);
-    expect(one.players[0].x).toBeLessThanOrEqual(ARENA - PLAYER_RADIUS);
   });
 });

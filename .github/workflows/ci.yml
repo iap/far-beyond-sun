@@ -30,13 +30,13 @@ jobs:
         run: npm run build
 
       - name: Type-check the room prototype
-        run: npm run typecheck -w @far-beyond-the-sun/mmorpg-room
+        run: npm run typecheck
 
       - name: Run tests
         run: npm test
 
       - name: Run the replay-equality test
-        run: npm run test:replay -w @far-beyond-the-sun/mmorpg-room
+        run: npm run test:replay -w @far-beyond-the-sun/server
 
       - name: Check the story timeline
         run: |

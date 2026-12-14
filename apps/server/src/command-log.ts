@@ -1,5 +1,4 @@
-import { SIM_VERSION, TICK_HZ } from "../shared/sim";
-import type { PlayerId } from "../shared/protocol";
+import { SIM_VERSION, TICK_HZ, type PlayerId } from "@far-beyond-the-sun/engine";
 
 export const LOG_VERSION = 1;
 /** Tag of the simulation that produced a log; replay refuses anything else. */

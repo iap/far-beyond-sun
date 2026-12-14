@@ -1,4 +1,4 @@
-import { TICK_HZ, addPlayer, createRoom, removePlayer, setDirection, snapshot, stepRoom } from "../shared/sim";
+import { TICK_HZ, addPlayer, createRoom, removePlayer, setDirection, snapshot, stepRoom } from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "./canonical";
 import { LOG_VERSION, SIM_TAG, type CommandLog, type LogEvent } from "./command-log";
 

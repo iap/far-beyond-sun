@@ -1,0 +1,23 @@
+{
+  "name": "@far-beyond-the-sun/client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Three.js OpenGame client for Far Beyond the Sun",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@far-beyond-the-sun/engine": "*",
+    "@far-beyond-the-sun/opengame": "*",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.2"
+  }
+}
