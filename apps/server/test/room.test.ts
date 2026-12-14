@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
-import { PROTOCOL_VERSION, type ServerMessage } from "@far-beyond-the-sun/engine";
+import { PROTOCOL_VERSION, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
+import { createActivity, createHub, joinRoom, scoreActivity } from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
@@ -41,6 +42,14 @@ function latest(client: TestClient): Extract<ServerMessage, { t: "snapshot" }> |
   for (let i = client.messages.length - 1; i >= 0; i--) {
     const m = client.messages[i];
     if (m.t === "snapshot") return m;
+  }
+  return undefined;
+}
+
+function lastRoom(client: TestClient): Extract<ServerMessage, { t: "room" }> | undefined {
+  for (let i = client.messages.length - 1; i >= 0; i--) {
+    const m = client.messages[i];
+    if (m.t === "room") return m;
   }
   return undefined;
 }
@@ -126,7 +135,7 @@ describe("mmorpg room prototype", () => {
   });
 
   it("rejects a third client after the handshake", async () => {
-    server = await startServer({ port: 0 });
+    server = await startServer({ port: 0, maxPlayers: 2 });
     await connect(server.port);
     await connect(server.port);
 
@@ -202,5 +211,55 @@ describe("mmorpg room prototype", () => {
       ws.on("error", reject);
     });
     expect(error.code).toBe("hello_timeout");
+  });
+
+  it("broadcasts chat to everyone in the room", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    const b = await connect(server.port);
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "hello room" }));
+    await waitFor(() => b.messages.some((m) => m.t === "chat" && m.text === "hello room"));
+  });
+
+  it("launches a group into an activity and returns to the hub with xp", async () => {
+    server = await startServer({ port: 0, activityTicks: 90 });
+    const a = await connect(server.port);
+    const b = await connect(server.port);
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: b.welcome.session.playerId }));
+    await waitFor(() => (lastRoom(a)?.room.groups.length ?? 0) === 1);
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "activity" && lastRoom(b)?.room.kind === "activity");
+    expect(lastRoom(a)!.room.players.length).toBe(2);
+    expect(server.commandLog(lastRoom(a)!.room.id)).toBeDefined();
+
+    await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 5000);
+    await waitFor(() => lastRoom(a)?.room.kind === "hub");
+    const result = a.messages.find((m) => m.t === "result");
+    expect(result).toBeDefined();
+    if (result && result.t === "result") expect(result.xp).toBeGreaterThan(0);
+  });
+
+  it("steps three rooms with sixteen players under the 8 ms p99 budget", () => {
+    const rooms = [createHub(), createActivity("act-1", 1, 600), createActivity("act-2", 2, 600)];
+    let n = 0;
+    for (const room of rooms) {
+      const count = room.kind === "hub" ? 8 : 4;
+      for (let i = 0; i < count; i++) joinRoom(room, `p_${n++}`);
+    }
+    const samples: number[] = [];
+    for (let t = 0; t < 600; t++) {
+      const t0 = performance.now();
+      for (const room of rooms) {
+        stepRoom(room.world);
+        scoreActivity(room);
+      }
+      samples.push(performance.now() - t0);
+    }
+    samples.sort((x, y) => x - y);
+    const p99 = samples[Math.floor(samples.length * 0.99)];
+    expect(p99).toBeLessThan(8);
   });
 });

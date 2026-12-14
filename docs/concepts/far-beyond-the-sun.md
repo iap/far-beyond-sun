@@ -187,10 +187,10 @@ type ServerMessage =
 - **Question:** does a hub -> activity -> return loop with one persistent
   character feel like a world, and does server authority hold across several
   rooms in one process?
-- **Build:** extend the room in `apps/server` and the Three.js client in
-  `apps/client` with a room manager (one hub, two activities), launch and
-  return, chat and grouping. The token handshake, reconnect by token, the
-  in-memory character store and the replay test are already in place.
+- **Build (done):** the hub plus up to two activity rooms in `apps/server`,
+  with launch and return, chat, grouping, and a Three.js client in
+  `apps/client`. The token handshake, reconnect by token, the in-memory
+  character store and the replay test landed first.
 - **Measure:** every metric and every kill criterion the slice can observe --
   time to first loop (metric 1), replay equality and p99 tick (metric 2),
   second-activity rate over at least 10 test sessions (metric 3), and p95

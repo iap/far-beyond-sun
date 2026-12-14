@@ -22,11 +22,13 @@ export class ArenaRenderer {
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
   private readonly instances: THREE.InstancedMesh;
+  private readonly beacon: THREE.Mesh;
   private readonly matrix = new THREE.Matrix4();
   private readonly color = new THREE.Color();
   private readonly snapshots: RenderSnapshot[] = [];
   /** Where the camera sits relative to the arena center; its length is fitted to the viewport. */
   private readonly offset = new THREE.Vector3(0, 1150, 520);
+  private roomId = "";
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
@@ -45,6 +47,15 @@ export class ArenaRenderer {
     const grid = new THREE.GridHelper(ARENA, 20, 0x1e3a5f, 0x122640);
     grid.position.y = 0.5;
     this.scene.add(grid);
+
+    this.beacon = new THREE.Mesh(
+      new THREE.RingGeometry(1, 1.15, 48),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.45 }),
+    );
+    this.beacon.rotation.x = -Math.PI / 2;
+    this.beacon.position.y = 1;
+    this.beacon.visible = false;
+    this.scene.add(this.beacon);
 
     const geometry = new THREE.SphereGeometry(14, 12, 8);
     const material = new THREE.MeshStandardMaterial({ roughness: 0.6 });
@@ -94,6 +105,19 @@ export class ArenaRenderer {
     this.instances.instanceMatrix.needsUpdate = true;
     if (this.instances.instanceColor) this.instances.instanceColor.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Show the activity objective when the room has one; the server owns its position and radius. */
+  setRoom(room: { id: string; kind: string; beacon?: { x: number; y: number; radius: number } }): void {
+    this.beacon.visible = room.kind === "activity" && room.beacon !== undefined;
+    if (room.beacon) {
+      this.beacon.position.set(room.beacon.x - ARENA / 2, 1, room.beacon.y - ARENA / 2);
+      this.beacon.scale.set(room.beacon.radius, room.beacon.radius, room.beacon.radius);
+    }
+    if (room.id !== this.roomId) {
+      this.roomId = room.id;
+      this.snapshots.length = 0; // a new room has a new entity set and tick base
+    }
   }
 
   private pick(target: number): { prev: RenderSnapshot; next: RenderSnapshot; alpha: number } {

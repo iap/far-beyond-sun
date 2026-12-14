@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, type Character, type PlayerSnapshot, type ServerMessage, type Session } from "@far-beyond-the-sun/engine";
+import { PROTOCOL_VERSION, type Character, type PlayerSnapshot, type RoomInfo, type ServerMessage, type Session } from "@far-beyond-the-sun/engine";
 
 const TOKEN_KEY = "far-beyond-the-sun-token";
 
@@ -10,15 +10,31 @@ export interface RoomSnapshot {
   receivedAt: number;
 }
 
+export interface ChatMessage {
+  from: string;
+  text: string;
+  tick: number;
+}
+
+export interface ActivityResult {
+  activity: string;
+  won: boolean;
+  xp: number;
+  score: number;
+}
+
 export interface RoomClientHandlers {
   onWelcome(session: Session, character: Character): void;
+  onRoom(room: RoomInfo, snapshot: RoomSnapshot): void;
   onSnapshot(snapshot: RoomSnapshot): void;
+  onChat(message: ChatMessage): void;
+  onResult(result: ActivityResult): void;
   onStatus(status: string): void;
 }
 
 /**
- * The client's half of the protocol. It sends intent only (hello, input) and
- * treats every snapshot as immutable authoritative state.
+ * The client's half of the protocol. It sends intent only (hello, input, chat,
+ * group, launch) and treats every snapshot as immutable authoritative state.
  */
 export class RoomClient {
   private ws?: WebSocket;
@@ -81,6 +97,21 @@ export class RoomClient {
     this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++this.seq, dx, dy }));
   }
 
+  sendChat(text: string): void {
+    if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text }));
+  }
+
+  sendGroup(withId: string): void {
+    if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: withId }));
+  }
+
+  sendLaunch(activity: string): void {
+    if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity }));
+  }
+
   private handle(msg: ServerMessage): void {
     if (msg.v !== PROTOCOL_VERSION) {
       this.canRetry = false;
@@ -92,8 +123,14 @@ export class RoomClient {
       this.authed = true;
       localStorage.setItem(TOKEN_KEY, msg.session.token);
       this.handlers.onWelcome(msg.session, msg.character);
+    } else if (msg.t === "room") {
+      this.handlers.onRoom(msg.room, { tick: msg.tick, players: msg.snapshot.players, ack: {}, receivedAt: performance.now() });
     } else if (msg.t === "snapshot") {
       this.handlers.onSnapshot({ tick: msg.tick, players: msg.players, ack: msg.ack, receivedAt: performance.now() });
+    } else if (msg.t === "chat") {
+      this.handlers.onChat({ from: msg.from, text: msg.text, tick: msg.tick });
+    } else if (msg.t === "result") {
+      this.handlers.onResult({ activity: msg.activity, won: msg.won, xp: msg.xp, score: msg.score });
     } else if (msg.t === "error") {
       this.handlers.onStatus(`error: ${msg.code}`);
       if (msg.code === "invalid_token" || msg.code === "token_expired") localStorage.removeItem(TOKEN_KEY);
