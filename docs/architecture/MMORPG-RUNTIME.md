@@ -45,7 +45,7 @@ browser client (OpenGame static build, Three.js or other renderer)
         |  wss / https  (token in the first message; exact-Origin allowlist)
         v
 creator's server (Node)
-   world / room simulation  <--  packages/sim (shared, deterministic)
+   world / room simulation  <--  engine/ (shared, deterministic)
         |
    persistence (PostgreSQL for durable state, in-memory rooms for matches)
 ```
@@ -78,10 +78,9 @@ creator's server (Node)
 
 - **Phase 1 (now):** the standalone game stays an offline, deployable client.
   No server code in the product.
-- **Phase 2:** extract `packages/sim` (pure rules), `packages/protocol`
-  (versioned messages) and `packages/content` (data packs) once a second
-  consumer exists.
-- **Phase 3:** add `apps/server` and make the client consume `packages/sim`
+- **Phase 2:** extract `engine/` (pure shared rules), a versioned protocol
+  module and content packs once a second consumer exists.
+- **Phase 3:** add the server package and make the client consume `engine/`
   for prediction.
 
 Do not create empty server packages now. The second consumer earns the split.

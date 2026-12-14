@@ -1,6 +1,6 @@
 # Far Beyond the Sun
 
-Status: **proposal**
+Status: **proposal** (prototype in progress: `prototypes/mmorpg-room`)
 Owner: iap (creator)
 One-liner: Live as a mind in a star-scale computer civilization: meet other
 players in the Lattice, take on battles and jobs together, and carry one
