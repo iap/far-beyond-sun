@@ -7,6 +7,8 @@ describe("wire protocol", () => {
   it("accepts well-formed client messages", () => {
     expect(isClientMessage({ v, t: "hello" })).toBe(true);
     expect(isClientMessage({ v, t: "hello", token: "x".repeat(MAX_TOKEN_LENGTH) })).toBe(true);
+    expect(isClientMessage({ v, t: "group", with: "p_2" })).toBe(true);
+    expect(isClientMessage({ v, t: "group_accept", from: "p_2" })).toBe(true);
     expect(isClientMessage({ v, t: "input", seq: 1, dx: -1, dy: 1 })).toBe(true);
     expect(isClientMessage({ v, t: "ping", ts: 1 })).toBe(true);
   });
@@ -22,6 +24,8 @@ describe("wire protocol", () => {
     expect(isClientMessage({ v, t: "input", seq: 0, dx: 0, dy: 0 })).toBe(false);
     expect(isClientMessage({ v, t: "input", seq: 1.5, dx: 0, dy: 0 })).toBe(false);
     expect(isClientMessage({ v, t: "input", seq: 1, dx: "1", dy: 0 })).toBe(false);
+    expect(isClientMessage({ v, t: "group", with: "" })).toBe(false);
+    expect(isClientMessage({ v, t: "group_accept", from: 2 })).toBe(false);
     expect(isClientMessage({ v, t: "ping", ts: "now" })).toBe(false);
   });
 

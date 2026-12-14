@@ -21,6 +21,8 @@ export interface ActivityResult {
   won: boolean;
   xp: number;
   score: number;
+  /** The character after the result, so the HUD can show a new level without reconnecting. */
+  character: Character;
 }
 
 export interface RoomClientHandlers {
@@ -107,6 +109,11 @@ export class RoomClient {
     this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: withId }));
   }
 
+  sendGroupAccept(fromId: string): void {
+    if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: fromId }));
+  }
+
   sendLaunch(activity: string): void {
     if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity }));
@@ -130,7 +137,7 @@ export class RoomClient {
     } else if (msg.t === "chat") {
       this.handlers.onChat({ from: msg.from, text: msg.text, tick: msg.tick });
     } else if (msg.t === "result") {
-      this.handlers.onResult({ activity: msg.activity, won: msg.won, xp: msg.xp, score: msg.score });
+      this.handlers.onResult({ activity: msg.activity, won: msg.won, xp: msg.xp, score: msg.score, character: msg.character });
     } else if (msg.t === "error") {
       this.handlers.onStatus(`error: ${msg.code}`);
       if (msg.code === "invalid_token" || msg.code === "token_expired") localStorage.removeItem(TOKEN_KEY);

@@ -36,6 +36,8 @@ export interface ActivityState {
   endsAtTick: number;
   /** Beacons held, one point per tick inside the beacon. */
   scores: Map<PlayerId, number>;
+  /** Results were handed out; the room only lives on to hold players the hub cannot take yet. */
+  finished: boolean;
 }
 
 export interface Room {
@@ -44,6 +46,8 @@ export interface Room {
   world: RoomState;
   players: Set<PlayerId>;
   groups: Map<string, Set<PlayerId>>;
+  /** Pending group invites: target -> inviters. A player joins a group only by accepting. */
+  invites: Map<PlayerId, Set<PlayerId>>;
   chat: ChatLine[];
   log: CommandLog;
   activity?: ActivityState;
@@ -56,6 +60,7 @@ export function createHub(): Room {
     world: createWorld(),
     players: new Set(),
     groups: new Map(),
+    invites: new Map(),
     chat: [],
     log: createCommandLog(`mmorpg-room-sim-${SIM_VERSION}`, TICK_HZ),
   };
@@ -68,9 +73,10 @@ export function createActivity(id: RoomId, seed: number, ticks: number): Room {
     world: createWorld(),
     players: new Set(),
     groups: new Map(),
+    invites: new Map(),
     chat: [],
     log: createCommandLog(`mmorpg-room-sim-${SIM_VERSION}`, TICK_HZ),
-    activity: { kind: ACTIVITY_KIND, seed, endsAtTick: ticks, scores: new Map() },
+    activity: { kind: ACTIVITY_KIND, seed, endsAtTick: ticks, scores: new Map(), finished: false },
   };
 }
 
@@ -78,14 +84,17 @@ export function joinRoom(room: Room, playerId: PlayerId): void {
   if (room.players.has(playerId)) return;
   addPlayer(room.world, playerId);
   room.players.add(playerId);
-  room.activity?.scores.set(playerId, 0);
+  // Keep a score earned before a disconnect: it is still the same round.
+  if (room.activity && !room.activity.scores.has(playerId)) room.activity.scores.set(playerId, 0);
   record(room.log, { tick: room.world.tick, type: "join", player: playerId });
 }
 
 export function leaveRoom(room: Room, playerId: PlayerId): void {
   if (!room.players.delete(playerId)) return;
   removePlayer(room.world, playerId);
-  room.activity?.scores.delete(playerId);
+  // The score stays until the activity ends: a short drop must not change the winner.
+  room.invites.delete(playerId);
+  for (const inviters of room.invites.values()) inviters.delete(playerId);
   for (const [groupId, members] of room.groups) {
     members.delete(playerId);
     if (members.size < 2) room.groups.delete(groupId);
@@ -94,11 +103,15 @@ export function leaveRoom(room: Room, playerId: PlayerId): void {
 }
 
 export function roomInfo(room: Room): RoomInfo {
+  const invites = [...room.invites]
+    .flatMap(([to, froms]) => [...froms].map((from) => ({ from, to })))
+    .sort((a, b) => (a.to === b.to ? (a.from < b.from ? -1 : 1) : a.to < b.to ? -1 : 1));
   return {
     id: room.id,
     kind: room.kind,
     players: [...room.players].sort(),
     groups: [...room.groups.values()].map((members) => [...members].sort()).sort((a, b) => (a[0] < b[0] ? -1 : 1)),
+    invites,
     endsAtTick: room.activity?.endsAtTick,
     beacon: room.activity ? { x: ARENA_CENTER, y: ARENA_CENTER, radius: BEACON_RADIUS } : undefined,
   };

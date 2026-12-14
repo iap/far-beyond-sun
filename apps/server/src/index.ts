@@ -200,8 +200,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     send(ws, { v: PROTOCOL_VERSION, t: "room", room: roomInfo(room), tick: room.world.tick, snapshot: snapshot(room.world) });
   }
 
-  function broadcastRoomInfo(room: Room): void {
+  function broadcastRoomInfo(room: Room, except?: PlayerId): void {
     for (const playerId of room.players) {
+      if (playerId === except) continue;
       const ws = socketsByPlayer.get(playerId);
       if (ws) sendRoom(ws, room);
     }
@@ -229,9 +230,38 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     broadcastRoomInfo(target);
   }
 
+  /** Put a session back in the hub if it has room; false leaves it where it is. */
+  function tryEnterHub(rec: SessionRecord): boolean {
+    const playerId = rec.session.playerId;
+    if (hub.players.size >= capacity(hub) && !hub.players.has(playerId)) return false;
+    moveTo(rec, hub);
+    return true;
+  }
+
+  /** Admit waiting players when a hub slot frees. Offline players are admitted on reconnect. */
+  function drainHub(): void {
+    for (const room of [...activities.values()]) {
+      if (!room.activity?.finished) continue;
+      for (const playerId of [...room.players].sort()) {
+        if (hub.players.size >= capacity(hub)) return;
+        const rec = sessionByPlayer.get(playerId);
+        if (!rec || rec.ws === undefined) continue;
+        tryEnterHub(rec);
+      }
+      maybeDeleteActivity(room);
+    }
+  }
+
+  function maybeDeleteActivity(room: Room): void {
+    if (room.kind !== "activity" || !room.activity?.finished || room.players.size > 0) return;
+    activities.delete(room.id);
+    rooms.delete(room.id);
+  }
+
   function finishActivity(room: Room): void {
     const activity = room.activity;
-    if (!activity) return;
+    if (!activity || activity.finished) return;
+    activity.finished = true;
     const winner = activityWinner(room);
     for (const playerId of [...room.players].sort()) {
       const won = playerId === winner;
@@ -243,16 +273,22 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         character.level = 1 + Math.floor(character.xp / 100);
       }
       const ws = socketsByPlayer.get(playerId);
-      if (ws) send(ws, { v: PROTOCOL_VERSION, t: "result", activity: activity.kind, won, xp, score: activity.scores.get(playerId) ?? 0 });
-      if (rec) moveTo(rec, hub);
+      if (ws && character) {
+        send(ws, { v: PROTOCOL_VERSION, t: "result", activity: activity.kind, won, xp, score: activity.scores.get(playerId) ?? 0, character });
+      }
     }
-    activities.delete(room.id);
-    rooms.delete(room.id);
+    // The hub may be full: players wait in the finished room until a slot frees.
+    for (const playerId of [...room.players].sort()) {
+      const rec = sessionByPlayer.get(playerId);
+      if (rec) tryEnterHub(rec);
+    }
+    maybeDeleteActivity(room);
     broadcastRoomInfo(hub);
   }
 
   function stepActivities(): void {
     for (const room of [...activities.values()]) {
+      if (room.activity?.finished) continue;
       scoreActivity(room);
       if (activityFinished(room)) finishActivity(room);
     }
@@ -284,17 +320,42 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       sendError(ws, "bad_input", "that player is not in this room");
       return;
     }
-    const mine = groupOf(room, playerId);
-    const theirs = groupOf(room, other);
-    const resultSize = theirs
-      ? theirs.size + (mine && mine !== theirs ? mine.size : theirs.has(playerId) ? 0 : 1)
-      : mine
-        ? mine.size + (mine.has(other) ? 0 : 1)
-        : 2;
-    if (resultSize > ACTIVITY_CAPACITY) {
+    if (groupOf(room, playerId)?.has(other)) return; // already together
+    const merged = new Set([...(groupOf(room, playerId) ?? [playerId]), ...(groupOf(room, other) ?? [other])]);
+    if (merged.size > ACTIVITY_CAPACITY) {
       sendError(ws, "bad_input", `a group holds at most ${ACTIVITY_CAPACITY}`);
       return;
     }
+    let inviters = room.invites.get(other);
+    if (!inviters) room.invites.set(other, (inviters = new Set()));
+    if (inviters.has(playerId)) return;
+    inviters.add(playerId);
+    broadcastRoomInfo(room);
+  }
+
+  /** A group only forms when the invited player accepts: nobody is moved without consent. */
+  function handleGroupAccept(ws: WebSocket, playerId: PlayerId, from: PlayerId): void {
+    const rec = sessionByPlayer.get(playerId);
+    const room = rec ? rooms.get(rec.session.roomId) : undefined;
+    if (!room || room.kind !== "hub") {
+      sendError(ws, "bad_input", "grouping only happens in the hub");
+      return;
+    }
+    const inviters = room.invites.get(playerId);
+    if (!inviters || !inviters.has(from) || !room.players.has(from)) {
+      sendError(ws, "bad_input", "no such invite");
+      return;
+    }
+    const mine = groupOf(room, playerId);
+    const theirs = groupOf(room, from);
+    const merged = new Set([...(mine ?? [playerId]), ...(theirs ?? [from])]);
+    if (merged.size > ACTIVITY_CAPACITY) {
+      sendError(ws, "bad_input", `a group holds at most ${ACTIVITY_CAPACITY}`);
+      return;
+    }
+    inviters.delete(from);
+    if (inviters.size === 0) room.invites.delete(playerId);
+
     if (theirs) {
       theirs.add(playerId);
       if (mine && mine !== theirs) {
@@ -302,18 +363,29 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         for (const [groupId, members] of room.groups) if (members === mine) room.groups.delete(groupId);
       }
     } else if (mine) {
-      mine.add(other);
+      mine.add(from);
     } else {
-      room.groups.set(`g_${nextGroup++}`, new Set([playerId, other]));
+      room.groups.set(`g_${nextGroup++}`, new Set([playerId, from]));
+    }
+    // The group is together now: drop invites inside it.
+    const now = groupOf(room, playerId) ?? new Set([playerId, from]);
+    for (const [target, froms] of room.invites) {
+      if (!now.has(target)) continue;
+      for (const inviter of froms) if (now.has(inviter)) froms.delete(inviter);
+      if (froms.size === 0) room.invites.delete(target);
     }
     broadcastRoomInfo(room);
   }
 
-  function handleLaunch(ws: WebSocket, playerId: PlayerId): void {
+  function handleLaunch(ws: WebSocket, playerId: PlayerId, activity: string): void {
     const rec = sessionByPlayer.get(playerId);
     const room = rec ? rooms.get(rec.session.roomId) : undefined;
     if (!room || room.kind !== "hub") {
       sendError(ws, "bad_input", "launch from the hub");
+      return;
+    }
+    if (activity !== ACTIVITY_KIND) {
+      sendError(ws, "bad_input", `unknown activity: ${activity}`);
       return;
     }
     const group = groupOf(room, playerId);
@@ -368,8 +440,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const playerId = rec.session.playerId;
     if (!rooms.has(rec.session.roomId)) rec.session.roomId = HUB_ID;
     const room = rooms.get(rec.session.roomId)!;
-    const others = room.players.size - (room.players.has(playerId) ? 1 : 0);
-    if (others >= capacity(room)) {
+    // An existing member is never refused: a room can be at capacity after
+    // players return from an activity, and their own reconnect must still work.
+    if (!room.players.has(playerId) && room.players.size >= capacity(room)) {
       if (token === undefined) dropSession(rec.session.token, rec); // do not leak a never-used identity
       fail(ws, "room_full", "room is full");
       return undefined;
@@ -451,6 +524,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         const room = rooms.get(rec.session.roomId)!;
         send(ws, { v: PROTOCOL_VERSION, t: "welcome", session: rec.session, character, tick: room.world.tick, snapshot: snapshot(room.world) });
         sendRoom(ws, room);
+        broadcastRoomInfo(room, playerId);
+        // A finished activity may still hold this player while the hub was full.
+        if (room.kind === "activity" && room.activity?.finished) tryEnterHub(rec);
         return;
       }
 
@@ -474,8 +550,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         handleGroup(ws, playerId, parsed.with);
         return;
       }
+      if (parsed.t === "group_accept") {
+        handleGroupAccept(ws, playerId, parsed.from);
+        return;
+      }
       if (parsed.t === "launch") {
-        handleLaunch(ws, playerId);
+        handleLaunch(ws, playerId, parsed.activity);
         return;
       }
 
@@ -506,7 +586,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       if (room) {
         leaveRoom(room, playerId);
         broadcastRoomInfo(room);
+        if (room.kind === "activity") maybeDeleteActivity(room);
       }
+      drainHub();
       acks.delete(playerId);
       lastSeq.delete(playerId);
       inputWindow.delete(playerId);
@@ -533,12 +615,14 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     let steps = 0;
     while (acc >= 1000 / TICK_HZ && steps < MAX_STEPS_PER_CALLBACK) {
       for (const room of rooms.values()) stepRoom(room.world);
-      stepActivities();
-      acc -= 1000 / TICK_HZ;
-      steps++;
+      // Broadcast before the activity step: events it records at tick T are
+      // replayed after T's hash, so T's snapshot must not contain them yet.
       for (const room of rooms.values()) {
         if (room.world.tick % SNAPSHOT_EVERY === 0) broadcastSnapshot(room);
       }
+      stepActivities();
+      acc -= 1000 / TICK_HZ;
+      steps++;
     }
   }, 4);
 

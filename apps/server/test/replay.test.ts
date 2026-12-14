@@ -104,6 +104,38 @@ describe("command-log replay", () => {
     expect(replay(frozen.log, frozen.finalTick).finalHash).toBe(result.finalHash); // replay is pure
   });
 
+  it("replays every hub broadcast across a launch and a return", async () => {
+    server = await startServer({ port: 0, activityTicks: 90 });
+    const a = await connect(server.port);
+    const b = await connect(server.port);
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: b.welcome.session.playerId }));
+    await waitFor(() => b.messages.some((m) => m.t === "room" && m.room.invites.length === 1));
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: a.welcome.session.playerId }));
+    await waitFor(() => a.messages.some((m) => m.t === "room" && m.room.groups.length === 1));
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 5000);
+    await waitFor(() => [...a.messages].reverse().find((m) => m.t === "room")?.room.kind === "hub");
+    await sleep(100); // let the last hub broadcasts land before freezing the log
+
+    const frozen = server.commandLog("hub-1")!;
+    const result = replay(frozen.log, frozen.finalTick);
+
+    const broadcasts = new Map<number, string>();
+    for (const client of [a, b]) {
+      let current: string | undefined;
+      for (const m of client.messages) {
+        if (m.t === "room") current = m.room.id;
+        else if (m.t === "snapshot" && current === "hub-1" && m.tick <= frozen.finalTick) {
+          broadcasts.set(m.tick, hashSnapshot({ tick: m.tick, players: m.players }));
+        }
+      }
+    }
+    expect(broadcasts.size).toBeGreaterThan(0);
+    for (const [tick, hash] of broadcasts) expect(result.broadcastHashes.get(tick)).toBe(hash);
+  });
+
   it("refuses stale, mismatched or truncated logs", () => {
     const log = createCommandLog();
     record(log, { tick: 0, type: "join", player: "p_1" });

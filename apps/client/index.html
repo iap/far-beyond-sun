@@ -55,7 +55,8 @@
         display: flex;
         gap: 6px;
       }
-      #chat-form input {
+      #chat-form input,
+      #actions select {
         flex: 1;
         background: #0a1626;
         color: #cbd5e1;
@@ -83,7 +84,12 @@
     <div id="panel">
       <div id="chatlog"></div>
       <form id="chat-form"><input id="chat-input" maxlength="200" placeholder="say something" autocomplete="off" /><button>Send</button></form>
-      <div id="actions"><button id="group">Group</button><button id="launch">Launch spar</button></div>
+      <div id="actions">
+        <select id="target"></select>
+        <button id="group">Invite</button>
+        <button id="accept" hidden>Accept</button>
+        <button id="launch">Launch spar</button>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

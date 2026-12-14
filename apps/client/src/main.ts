@@ -10,6 +10,8 @@ const chatlog = document.querySelector<HTMLDivElement>("#chatlog")!;
 const chatForm = document.querySelector<HTMLFormElement>("#chat-form")!;
 const chatInput = document.querySelector<HTMLInputElement>("#chat-input")!;
 const groupButton = document.querySelector<HTMLButtonElement>("#group")!;
+const acceptButton = document.querySelector<HTMLButtonElement>("#accept")!;
+const targetSelect = document.querySelector<HTMLSelectElement>("#target")!;
 const launchButton = document.querySelector<HTMLButtonElement>("#launch")!;
 
 const platform = createPlatform();
@@ -39,6 +41,19 @@ function log(line: string): void {
   chatlog.scrollTop = chatlog.scrollHeight;
 }
 
+/** Reflect the current room: who can be invited, and whether an invite waits for an answer. */
+function updateControls(): void {
+  const others = room?.players.filter((p) => p !== me) ?? [];
+  const selected = targetSelect.value;
+  targetSelect.replaceChildren(...others.map((id) => new Option(id, id)));
+  if (others.includes(selected)) targetSelect.value = selected;
+  groupButton.disabled = others.length === 0;
+
+  const invite = room?.invites.find((i) => i.to === me);
+  acceptButton.hidden = invite === undefined;
+  if (invite) acceptButton.textContent = `Accept ${invite.from}`;
+}
+
 const client = new RoomClient(wsUrl(), {
   onWelcome(session, character) {
     me = session.playerId;
@@ -49,6 +64,7 @@ const client = new RoomClient(wsUrl(), {
     room = next;
     renderer.setRoom(next);
     renderer.push(snapshot);
+    updateControls();
     log(`-- ${next.kind} ${next.id} · ${next.players.length} player(s) --`);
   },
   onSnapshot(snapshot) {
@@ -58,6 +74,7 @@ const client = new RoomClient(wsUrl(), {
     log(`${message.from}: ${message.text}`);
   },
   onResult(result) {
+    characterName = `${result.character.name} lv${result.character.level}`;
     log(`result: ${result.won ? "won" : "lost"} ${result.activity} · +${result.xp} xp · score ${result.score}`);
   },
   onStatus(next) {
@@ -73,8 +90,11 @@ chatForm.addEventListener("submit", (event) => {
   chatInput.value = "";
 });
 groupButton.addEventListener("click", () => {
-  const other = room?.players.find((p) => p !== me);
-  if (other) client.sendGroup(other);
+  if (targetSelect.value) client.sendGroup(targetSelect.value);
+});
+acceptButton.addEventListener("click", () => {
+  const invite = room?.invites.find((i) => i.to === me);
+  if (invite) client.sendGroupAccept(invite.from);
 });
 launchButton.addEventListener("click", () => client.sendLaunch("spar"));
 
