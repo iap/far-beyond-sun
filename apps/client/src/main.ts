@@ -1,10 +1,18 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
+import type { RoomInfo } from "@far-beyond-the-sun/engine";
 import { RoomClient } from "./net";
 import { ArenaRenderer } from "./renderer";
 import { Keyboard, shouldSendInput } from "./input";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 const hud = document.querySelector<HTMLDivElement>("#hud")!;
+const chatlog = document.querySelector<HTMLDivElement>("#chatlog")!;
+const chatForm = document.querySelector<HTMLFormElement>("#chat-form")!;
+const chatInput = document.querySelector<HTMLInputElement>("#chat-input")!;
+const groupButton = document.querySelector<HTMLButtonElement>("#group")!;
+const invitesEl = document.querySelector<HTMLDivElement>("#invites")!;
+const targetSelect = document.querySelector<HTMLSelectElement>("#target")!;
+const launchButton = document.querySelector<HTMLButtonElement>("#launch")!;
 
 const platform = createPlatform();
 void platform.init();
@@ -16,6 +24,7 @@ const keyboard = new Keyboard(window);
 let me: string | undefined;
 let characterName = "";
 let status = "";
+let room: RoomInfo | undefined;
 
 function wsUrl(): string {
   const configured = import.meta.env.VITE_WS_URL as string | undefined;
@@ -24,14 +33,58 @@ function wsUrl(): string {
   return `${scheme}://${location.hostname || "localhost"}:8787`;
 }
 
+function log(line: string): void {
+  const el = document.createElement("div");
+  el.textContent = line;
+  chatlog.append(el);
+  while (chatlog.childElementCount > 50) chatlog.firstElementChild?.remove();
+  chatlog.scrollTop = chatlog.scrollHeight;
+}
+
+/** Reflect the current room: who can be invited, and every invite waiting for an answer. */
+function updateControls(): void {
+  const others = room?.players.filter((p) => p !== me) ?? [];
+  const selected = targetSelect.value;
+  targetSelect.replaceChildren(...others.map((id) => new Option(id, id)));
+  if (others.includes(selected)) targetSelect.value = selected;
+  groupButton.disabled = others.length === 0;
+
+  const invites = room?.invites.filter((i) => i.to === me) ?? [];
+  invitesEl.replaceChildren(
+    ...invites.flatMap((invite) => {
+      const accept = document.createElement("button");
+      accept.textContent = `Accept ${invite.from}`;
+      accept.addEventListener("click", () => client.sendGroupAccept(invite.from));
+      const decline = document.createElement("button");
+      decline.textContent = `Decline ${invite.from}`;
+      decline.addEventListener("click", () => client.sendGroupDecline(invite.from));
+      return [accept, decline];
+    }),
+  );
+}
+
 const client = new RoomClient(wsUrl(), {
   onWelcome(session, character) {
     me = session.playerId;
     characterName = `${character.name} lv${character.level}`;
     status = "";
   },
+  onRoom(next, snapshot) {
+    room = next;
+    renderer.setRoom(next);
+    renderer.push(snapshot);
+    updateControls();
+    log(`-- ${next.kind} ${next.id} · ${next.players.length} player(s) --`);
+  },
   onSnapshot(snapshot) {
     renderer.push(snapshot);
+  },
+  onChat(message) {
+    log(`${message.from}: ${message.text}`);
+  },
+  onResult(result) {
+    characterName = `${result.character.name} lv${result.character.level}`;
+    log(`result: ${result.won ? "won" : "lost"} ${result.activity} · +${result.xp} xp · score ${result.score}`);
   },
   onStatus(next) {
     status = next;
@@ -39,12 +92,24 @@ const client = new RoomClient(wsUrl(), {
 });
 client.connect();
 
+chatForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const text = chatInput.value.trim();
+  if (text) client.sendChat(text);
+  chatInput.value = "";
+});
+groupButton.addEventListener("click", () => {
+  if (targetSelect.value) client.sendGroup(targetSelect.value);
+});
+launchButton.addEventListener("click", () => client.sendLaunch("spar"));
+
 let lastSent = 0;
 let lastDx = 0;
 let lastDy = 0;
 function frame(now: number): void {
-  const dx = keyboard.dx();
-  const dy = keyboard.dy();
+  const typing = document.activeElement === chatInput;
+  const dx = typing ? 0 : keyboard.dx();
+  const dy = typing ? 0 : keyboard.dy();
   if (shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
     client.sendInput(dx, dy);
     lastSent = now;
@@ -54,7 +119,7 @@ function frame(now: number): void {
   renderer.update(now, me);
   const player = platform.player();
   const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
-  hud.textContent = `${status || (me ? "online" : "connecting…")} · ${characterName || "no character"} · ${who}`;
+  hud.textContent = `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"} · ${who}`;
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
