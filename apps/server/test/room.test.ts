@@ -109,6 +109,22 @@ describe("mmorpg room prototype", () => {
     expect(latest(a)!.ack[me]).toBe(1);
   });
 
+  it("stops a player when the client releases every key", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    const me = a.welcome.session.playerId;
+    const startX = a.welcome.snapshot.players.find((p) => p.id === me)!.x;
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 1, dx: 1, dy: 0 }));
+    await waitFor(() => (latest(a)?.players.find((p) => p.id === me)?.x ?? startX) > startX + 20);
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 2, dx: 0, dy: 0 }));
+    await waitFor(() => latest(a)?.ack[me] === 2);
+    const stoppedAt = latest(a)!.players.find((p) => p.id === me)!.x;
+    await sleep(100);
+    expect(latest(a)!.players.find((p) => p.id === me)!.x).toBe(stoppedAt);
+  });
+
   it("rejects a third client after the handshake", async () => {
     server = await startServer({ port: 0 });
     await connect(server.port);
