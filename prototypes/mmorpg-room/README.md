@@ -17,7 +17,7 @@ snapshots out, no persistence.
 
 ## What it does not prove
 
-- It uses a toy arena sim, not the Chip War simulation.
+- It uses a toy arena sim, not a production game simulation.
 - No persistence, accounts, auth tokens, sharding or matchmaking.
 - No client prediction/reconciliation beyond what the headless test checks.
 - No production origin list, TLS or deployment.

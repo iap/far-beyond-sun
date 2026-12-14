@@ -50,8 +50,7 @@ most ideas should die on paper, cheaply.
 ### Vertical slice gate
 
 - One hero, one mode, real input and UI, one full session from menu to result.
-- Performance budget met on the target hardware (see
-  [../../games/chip-war/docs/architecture/SCALABILITY.md](../../games/chip-war/docs/architecture/SCALABILITY.md)).
+- Performance budget met on the target hardware, with the measurement recorded.
 - Tests cover the rules, not the rendering.
 - `npm run build` and the full test suite pass.
 

@@ -5,10 +5,11 @@ Date: 2026-12-14
 
 ## The question
 
-Chip War today is a deterministic, client-only 60 Hz simulation: pure rules in
-`games/chip-war/src/sim/`, a browser renderer and UI, offline bot matches, and a
-static OpenGame deploy. Far Beyond the Sun is an **MMORPG**. Before extracting an
-engine or changing the renderer, we have to decide where the simulation runs.
+Chip War (developed outside this repository) is a deterministic, client-only
+60 Hz simulation: pure rules, a browser renderer and UI, offline bot matches,
+and a static OpenGame deploy. Far Beyond the Sun is an **MMORPG**. Before
+extracting an engine or changing the renderer, we have to decide where the
+simulation runs.
 
 ## Recommended decision
 
@@ -75,16 +76,15 @@ creator's server (Node)
 
 ## Workspace shape (staged)
 
-- **Phase 1 (now):** `games/chip-war` stays a standalone, offline, deployable
-  client. No server code.
+- **Phase 1 (now):** the standalone game stays an offline, deployable client.
+  No server code in the product.
 - **Phase 2:** extract `packages/sim` (pure rules), `packages/protocol`
   (versioned messages) and `packages/content` (data packs) once a second
   consumer exists.
 - **Phase 3:** add `apps/server` and make the client consume `packages/sim`
   for prediction.
 
-Do not create empty server packages now. The second consumer earns the split
-(see `games/chip-war/docs/architecture/TARGET-ARCHITECTURE.md`, non-goals).
+Do not create empty server packages now. The second consumer earns the split.
 
 ## Open decisions (creator input needed)
 

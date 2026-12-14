@@ -13,6 +13,6 @@ until the overview is reviewed.
 | Overclock | Spending your safety margin for a decisive moment | In game |
 | Solder | To merge components into a stronger whole | In game |
 
-The Chip War terms (Heat, Overclock, Core, Solder) already exist in
-`games/chip-war/`; the world-level meanings are proposals that must stay
-consistent with the game or the game must be renamed.
+The game terms (Heat, Overclock, Core, Solder) already exist in Chip War; the
+world-level meanings are proposals that must stay consistent with the game or
+the game must be renamed.

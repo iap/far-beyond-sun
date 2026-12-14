@@ -170,13 +170,7 @@
       "summary": "Today: calm inside the Hush, short of emberglass outside, statues aging, habits awake at the edges.",
       "details": ["The present day is after the war, under a peace that is thin."],
       "depends_on": ["the-watch"],
-      "games": [
-        {
-          "slug": "chip-war",
-          "use": "setting",
-          "note": "Chip War plays inside this world"
-        }
-      ],
+      "games": [],
       "concepts": ["far-beyond-the-sun"],
       "open_questions": ["Is the Hush one city or many?", "Is the peace in the Hush enforced, believed, or both?"]
     }
