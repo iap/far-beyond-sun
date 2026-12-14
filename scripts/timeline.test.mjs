@@ -103,3 +103,31 @@ test("promote rejects an empty branch", () => {
   assert.equal(result.ok, false);
   assert.match(result.error, /no events to promote/);
 });
+
+test("merged ids still get format and uniqueness checks", () => {
+  const data = committed();
+  const b = data.branches.find((x) => x.id === "br-order-sample-first");
+  b.status = "adopted";
+  b.decision = { status: "adopted", merged: ["android-before-landing", "android-before-landing"] };
+  b.events[0].id = "android before landing";
+  const { errors } = validateTimeline(data);
+  assert.ok(errors.some((e) => e.includes("must be kebab-case")));
+  assert.ok(errors.some((e) => e.includes("lists 'android-before-landing' twice")));
+});
+
+test("a merged id must match a main-line event", () => {
+  const data = committed();
+  const b = data.branches.find((x) => x.id === "br-order-sample-first");
+  b.status = "adopted";
+  b.decision = { status: "adopted", merged: ["not-an-event"] };
+  b.events[0].id = "not-an-event";
+  const { errors } = validateTimeline(data);
+  assert.ok(errors.some((e) => e.includes("does not match a main-line event")));
+});
+
+test("decision.merged is only valid on an adopted branch", () => {
+  const data = committed();
+  data.branches[0].decision = { merged: ["first-contact"] };
+  const { errors } = validateTimeline(data);
+  assert.ok(errors.some((e) => e.includes("only valid on an adopted branch")));
+});

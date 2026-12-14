@@ -91,9 +91,14 @@ export function validateTimeline(data, root = ROOT) {
     });
   };
 
-  const validateEventBody = (e, where, { needRank, needEra, allowCanon = true, skipId = false }) => {
+  const validateEventBody = (e, where, { needRank, needEra, allowCanon = true, mergedId = false, branchIds }) => {
     for (const f of unknown(e, needRank ? EVENT_FIELDS : BRANCH_EVENT_FIELDS)) err(`${where}: unknown field '${f}'`);
-    if (!skipId) addId(e.id, where);
+    if (mergedId) {
+      if (typeof e.id !== "string" || !KEBAB.test(e.id)) err(`${where}: id '${e.id}' must be kebab-case`);
+      else if (!ids.has(e.id)) err(`${where}: merged id '${e.id}' does not match a main-line event`);
+      if (branchIds?.has(e.id)) err(`${where}: duplicate id '${e.id}' within the branch`);
+      branchIds?.add(e.id);
+    } else addId(e.id, where);
     if (!isString(e.title)) err(`${where}: title is required`);
     if (!EVENT_STATUSES.includes(e.status)) err(`${where}: status must be one of ${EVENT_STATUSES.join(", ")}`);
     if (!isString(e.summary)) err(`${where}: summary is required`);
@@ -166,10 +171,19 @@ export function validateTimeline(data, root = ROOT) {
     if (b.open_questions !== undefined && !isStringArray(b.open_questions)) err(`${where}: open_questions must be an array of strings`);
     if (b.events !== undefined && !Array.isArray(b.events)) err(`${where}: events must be an array`);
     const mergedIds = new Set(Array.isArray(b.decision?.merged) ? b.decision.merged : []);
+    if (mergedIds.size && b.status !== "adopted") err(`${where}: decision.merged is only valid on an adopted branch`);
+    if (Array.isArray(b.decision?.merged)) {
+      const seen = new Set();
+      for (const m of b.decision.merged) {
+        if (seen.has(m)) err(`${where}: decision.merged lists '${m}' twice`);
+        seen.add(m);
+      }
+    }
+    const branchIds = new Set();
     (Array.isArray(b.events) ? b.events : []).forEach((be, j) => {
       const bw = `${where} event[${j}]${isObject(be) && be.id ? ` (${be.id})` : ""}`;
       if (!isObject(be)) return err(`${bw} must be an object`);
-      validateEventBody(be, bw, { needRank: false, needEra: false, allowCanon: false, skipId: mergedIds.has(be.id) });
+      validateEventBody(be, bw, { needRank: false, needEra: false, allowCanon: false, mergedId: mergedIds.has(be.id), branchIds });
     });
     if (b.status === "exploring" && !(b.open_questions ?? []).length) warn(`${where}: exploring branch has no open questions`);
     if (b.decision !== null && b.decision !== undefined) {
