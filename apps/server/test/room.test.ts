@@ -336,6 +336,31 @@ describe("mmorpg room prototype", () => {
     expect(lastRoom(b)!.room.id).not.toBe(waitingRoom);
   });
 
+  it("still launches when two finished rooms hold players waiting for the hub", async () => {
+    server = await startServer({ port: 0, maxPlayers: 2, activityCapacity: 1, activityTicks: 120 });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "activity");
+
+    const b = await connect(server.port);
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(b)?.room.kind === "activity");
+    expect(lastRoom(b)!.room.id).not.toBe(lastRoom(a)!.room.id);
+
+    const c = await connect(server.port);
+    const d = await connect(server.port); // the hub is full
+    await waitFor(() => lastRoom(d)?.room.players.length === 2);
+    await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 5000);
+    expect(lastRoom(a)!.room.kind).toBe("activity");
+    expect(lastRoom(b)!.room.kind).toBe("activity");
+
+    // The two finished rooms must not count as live activities: without this
+    // launch nobody can ever free a hub slot again.
+    c.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(c)?.room.kind === "activity");
+    await waitFor(() => lastRoom(a)?.room.kind === "hub" || lastRoom(b)?.room.kind === "hub");
+  });
+
   it("keeps an activity score across a disconnect", () => {
     const room = createActivity("act-1", 1, 600);
     joinRoom(room, "p_1");

@@ -65,6 +65,8 @@ export interface StartOptions {
   sessionTtlMs?: number;
   /** Length of one activity, in ticks. Tests shorten it. */
   activityTicks?: number;
+  /** Players per activity. Tests shrink it; the hub option covers the other room. */
+  activityCapacity?: number;
 }
 
 /** An immutable view of a room's command log, safe to replay after the server moves on. */
@@ -100,6 +102,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const helloTimeoutMs = opts.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
   const sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
   const activityTicks = opts.activityTicks ?? 30 * TICK_HZ;
+  const activityCapacity = opts.activityCapacity ?? ACTIVITY_CAPACITY;
 
   const hub = createHub();
   const activities = new Map<RoomId, Room>();
@@ -122,7 +125,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   let port = requestedPort;
 
   function capacity(room: Room): number {
-    return room.kind === "hub" ? maxPlayers : ACTIVITY_CAPACITY;
+    return room.kind === "hub" ? maxPlayers : activityCapacity;
   }
 
   function originAllowed(origin: string | undefined): boolean {
@@ -322,8 +325,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
     if (groupOf(room, playerId)?.has(other)) return; // already together
     const merged = new Set([...(groupOf(room, playerId) ?? [playerId]), ...(groupOf(room, other) ?? [other])]);
-    if (merged.size > ACTIVITY_CAPACITY) {
-      sendError(ws, "bad_input", `a group holds at most ${ACTIVITY_CAPACITY}`);
+    if (merged.size > activityCapacity) {
+      sendError(ws, "bad_input", `a group holds at most ${activityCapacity}`);
       return;
     }
     let inviters = room.invites.get(other);
@@ -349,8 +352,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const mine = groupOf(room, playerId);
     const theirs = groupOf(room, from);
     const merged = new Set([...(mine ?? [playerId]), ...(theirs ?? [from])]);
-    if (merged.size > ACTIVITY_CAPACITY) {
-      sendError(ws, "bad_input", `a group holds at most ${ACTIVITY_CAPACITY}`);
+    if (merged.size > activityCapacity) {
+      sendError(ws, "bad_input", `a group holds at most ${activityCapacity}`);
       return;
     }
     inviters.delete(from);
@@ -407,9 +410,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
     const group = groupOf(room, playerId);
     const members = group ? [...group].sort() : [playerId];
-    let target = [...activities.values()].find((r) => !r.activity?.finished && r.players.size + members.length <= ACTIVITY_CAPACITY);
+    let target = [...activities.values()].find((r) => !r.activity?.finished && r.players.size + members.length <= activityCapacity);
     if (!target) {
-      if (activities.size >= MAX_ACTIVITIES) {
+      // Finished rooms only hold players waiting for a hub slot: they must not
+      // block the launch that frees one.
+      const live = [...activities.values()].filter((r) => !r.activity?.finished).length;
+      if (live >= MAX_ACTIVITIES) {
         sendError(ws, "room_full", "every activity is full");
         return;
       }
