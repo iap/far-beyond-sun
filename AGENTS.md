@@ -6,14 +6,14 @@ repository.
 ## Project overview
 
 This is the central repository of the Far Beyond the Sun universe - an MMORPG
-world - with the setting docs, the concept registry and the games built in it. Games live under
-`games/<slug>/` and are independent deployable packages with their own
-`AGENTS.md`, `README.md` and test suite.
+world - with the setting docs, the concept registry and the prototypes built in
+it. A game lives under `games/<slug>/` as an independent deployable package with
+its own `AGENTS.md`, `README.md` and test suite; a prototype lives under
+`prototypes/<slug>/` and may import the engine but never a game.
 
-The only game today is **Far Beyond the Sun: Chip War** at `games/chip-war/`,
-a PixiJS lane MOBA for OpenGame. Read `games/chip-war/AGENTS.md` before working
-on it; its rules (performance budgets, OpenGame deploy approval, balance sims)
-apply there and are not repeated here.
+The only workspace today is the MMORPG room prototype at
+`prototypes/mmorpg-room/`: an authoritative Node room with a shared
+deterministic step. Chip War is developed outside this repository.
 
 ## Concept-first rule
 
@@ -36,9 +36,9 @@ shared engine but never a game.
 
 ```bash
 npm install      # install all workspaces
-npm test         # every game's tests
-npm run build    # every game's build
-npm run dev      # Chip War dev server
+npm test         # every workspace's tests
+npm run build    # every workspace's build
+npm run dev -w @far-beyond-the-sun/mmorpg-room   # room prototype dev server
 ```
 
 Per game, run from `games/<slug>/`: `npm run dev`, `npm test`,

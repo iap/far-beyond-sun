@@ -20,7 +20,7 @@ Updated: 2026-12-14
 | 80 | The Long Scar | the-long-scar | proposal | The Long Scar | - |
 | 90 | The Stilling | the-stilling | proposal | The Stilling | - |
 | 100 | The Watch | the-watch | spine | The Watch | - |
-| 110 | The Thin Peace | the-thin-peace | spine | The Thin Peace | chip-war |
+| 110 | The Thin Peace | the-thin-peace | spine | The Thin Peace | - |
 
 ### The Meeting -- the-meeting
 
@@ -164,7 +164,6 @@ Open questions:
 
 Status: **spine** · Era: The Thin Peace
 After: the-watch
-Games: chip-war (setting)
 
 Today: calm inside the Hush, short of emberglass outside, statues aging, habits awake at the edges.
 
@@ -280,4 +279,4 @@ flowchart TD
 - br-quiet-error: Is the peace allowed to rest on a lie, or must it be honestly built by the end?
 - victory-era: Who could win a three-sided war, and what do the other two become?
 - br-no-stilling: Does the story still need the Chip to be a shared thing?
-- Events with no game link: the-meeting, enigma, first-contact, the-first-landing, android, the-plenty, the-leaning, the-first-impact, the-long-scar, the-stilling, the-watch
+- Events with no game link: the-meeting, enigma, first-contact, the-first-landing, android, the-plenty, the-leaning, the-first-impact, the-long-scar, the-stilling, the-watch, the-thin-peace

@@ -1,0 +1,43 @@
+# Path-based pull-request labels, applied by .github/workflows/labeler.yml.
+# Every label used here must already exist in the repository: the labeler
+# action applies labels, it never creates them.
+#
+# Syntax: actions/labeler v5+ ("changed-files" / "any-glob-to-any-file").
+
+world:
+  - changed-files:
+      - any-glob-to-any-file: "docs/world/**"
+
+concept:
+  - changed-files:
+      - any-glob-to-any-file: "docs/concepts/**"
+
+adr:
+  - changed-files:
+      - any-glob-to-any-file: "docs/decisions/**"
+
+timeline:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docs/world/timeline.json"
+          - "docs/world/TIMELINE.md"
+          - "scripts/timeline.mjs"
+          - "scripts/timeline.test.mjs"
+
+prototype:
+  - changed-files:
+      - any-glob-to-any-file: "prototypes/**"
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+          - "package.json"
+          - "package-lock.json"
+          - "tsconfig.base.json"
+          - ".nvmrc"
+          - ".editorconfig"
+          - ".prettierrc"
+          - ".prettierignore"
+          - ".gitignore"
+          - ".gitattributes"
