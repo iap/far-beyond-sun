@@ -37,25 +37,54 @@
       <div id="hud">connecting…</div>
     </div>
     <script>
+      const PROTOCOL_VERSION = 2;
+      const TOKEN_KEY = "mmorpg-room-token";
       const ARENA = 1000;
       const canvas = document.getElementById("view");
       const ctx = canvas.getContext("2d");
       const hud = document.getElementById("hud");
-      const ws = new WebSocket(`ws://${location.host}`);
+
+      let ws;
       let me = null;
+      let character = null;
       let tick = 0;
       let players = [];
       let seq = 0;
+      let status = "connecting…";
 
-      ws.onmessage = (e) => {
-        const m = JSON.parse(e.data);
-        if (m.t === "welcome") me = m.id;
-        if (m.t === "snapshot") {
-          players = m.players;
-          tick = m.tick;
-        }
-        if (m.t === "error") hud.textContent = `error: ${m.code}`;
-      };
+      function connect() {
+        const scheme = location.protocol === "https:" ? "wss" : "ws";
+        ws = new WebSocket(`${scheme}://${location.host}`);
+        ws.onopen = () => {
+          const token = localStorage.getItem(TOKEN_KEY) || undefined;
+          ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello", token }));
+        };
+        ws.onmessage = (e) => {
+          const m = JSON.parse(e.data);
+          if (m.v !== PROTOCOL_VERSION) {
+            status = `protocol mismatch: server v${m.v}, client v${PROTOCOL_VERSION}`;
+            ws.close();
+            return;
+          }
+          if (m.t === "welcome") {
+            me = m.session.playerId;
+            character = m.character;
+            localStorage.setItem(TOKEN_KEY, m.session.token);
+            status = "";
+          } else if (m.t === "snapshot") {
+            players = m.players;
+            tick = m.tick;
+          } else if (m.t === "error") {
+            status = `error: ${m.code}`;
+            if (m.code === "invalid_token" || m.code === "token_expired") {
+              localStorage.removeItem(TOKEN_KEY);
+              me = null;
+            }
+          }
+        };
+        ws.onclose = () => setTimeout(connect, 1000);
+      }
+      connect();
 
       const keys = new Set();
       addEventListener("keydown", (e) => {
@@ -65,14 +94,14 @@
       addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 
       setInterval(() => {
-        if (ws.readyState !== WebSocket.OPEN) return;
+        if (!ws || ws.readyState !== WebSocket.OPEN || me === null) return;
         let dx = 0;
         let dy = 0;
         if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
         if (keys.has("arrowright") || keys.has("d")) dx += 1;
         if (keys.has("arrowup") || keys.has("w")) dy -= 1;
         if (keys.has("arrowdown") || keys.has("s")) dy += 1;
-        ws.send(JSON.stringify({ v: 1, t: "input", seq: ++seq, dx, dy }));
+        ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx, dy }));
       }, 50);
 
       function draw() {
@@ -93,7 +122,8 @@
           ctx.fillStyle = p.id === me ? "#facc15" : "#38bdf8";
           ctx.fill();
         }
-        hud.textContent = `tick ${tick} · you #${me ?? "?"} · players ${players.length}`;
+        const who = character ? `${character.name} lv${character.level}` : "?";
+        hud.textContent = `${status} · tick ${tick} · ${who} (${me ?? "?"}) · players ${players.length}`;
         requestAnimationFrame(draw);
       }
       draw();

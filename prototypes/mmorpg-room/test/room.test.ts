@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../server/index";
-import type { ServerMessage } from "../shared/protocol";
+import { PROTOCOL_VERSION, type ServerMessage } from "../shared/protocol";
 import { ARENA, PLAYER_RADIUS, addPlayer, createRoom, setDirection, snapshot, stepRoom } from "../shared/sim";
 
 interface TestClient {
@@ -10,14 +10,29 @@ interface TestClient {
   welcome: Extract<ServerMessage, { t: "welcome" }>;
 }
 
-function connect(port: number): Promise<TestClient> {
+function connect(port: number, token?: string): Promise<TestClient> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+    sockets.push(ws);
     const messages: ServerMessage[] = [];
+    ws.on("open", () => ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello", token })));
     ws.on("message", (data) => {
       const msg = JSON.parse(data.toString()) as ServerMessage;
       messages.push(msg);
       if (msg.t === "welcome") resolve({ ws, messages, welcome: msg });
+    });
+    ws.on("error", reject);
+  });
+}
+
+function connectExpectError(port: number, token?: string): Promise<Extract<ServerMessage, { t: "error" }>> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+    sockets.push(ws);
+    ws.on("open", () => ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello", token })));
+    ws.on("message", (data) => {
+      const msg = JSON.parse(data.toString()) as ServerMessage;
+      if (msg.t === "error") resolve(msg);
     });
     ws.on("error", reject);
   });
@@ -54,14 +69,15 @@ afterEach(async () => {
 });
 
 describe("mmorpg room prototype", () => {
-  it("welcomes two clients with distinct ids and keeps their snapshots consistent", async () => {
+  it("welcomes two clients with distinct identities and keeps their snapshots consistent", async () => {
     server = await startServer({ port: 0 });
     const a = await connect(server.port);
-    sockets.push(a.ws);
     const b = await connect(server.port);
-    sockets.push(b.ws);
 
-    expect(a.welcome.id).not.toBe(b.welcome.id);
+    expect(a.welcome.session.playerId).not.toBe(b.welcome.session.playerId);
+    expect(a.welcome.character.id).toBe(a.welcome.session.characterId);
+    expect(a.welcome.session.roomId).toBe("hub-1");
+
     await waitFor(() => (latest(a)?.tick ?? 0) > a.welcome.tick);
     await waitFor(() => (latest(b)?.tick ?? 0) > b.welcome.tick);
 
@@ -80,51 +96,97 @@ describe("mmorpg room prototype", () => {
   it("applies a command authoritatively and both clients see it", async () => {
     server = await startServer({ port: 0 });
     const a = await connect(server.port);
-    sockets.push(a.ws);
     const b = await connect(server.port);
-    sockets.push(b.ws);
+    const me = a.welcome.session.playerId;
 
-    const startX = a.welcome.snapshot.players.find((p) => p.id === a.welcome.id)!.x;
-    a.ws.send(JSON.stringify({ v: 1, t: "input", seq: 1, dx: 1, dy: 0 }));
-    await waitFor(() => (latest(a)?.players.find((p) => p.id === a.welcome.id)?.x ?? startX) > startX + 40);
+    const startX = a.welcome.snapshot.players.find((p) => p.id === me)!.x;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 1, dx: 1, dy: 0 }));
+    await waitFor(() => (latest(a)?.players.find((p) => p.id === me)?.x ?? startX) > startX + 40);
 
-    const ax = latest(a)!.players.find((p) => p.id === a.welcome.id)!.x;
-    const bx = latest(b)!.players.find((p) => p.id === a.welcome.id)!.x;
+    const ax = latest(a)!.players.find((p) => p.id === me)!.x;
+    const bx = latest(b)!.players.find((p) => p.id === me)!.x;
     expect(ax).toBeGreaterThan(startX + 40);
     expect(Math.abs(ax - bx)).toBeLessThan(15); // same authoritative state, at most one snapshot apart
-    expect(latest(a)!.ack[a.welcome.id]).toBe(1);
+    expect(latest(a)!.ack[me]).toBe(1);
   });
 
-  it("rejects a third client", async () => {
+  it("rejects a third client after the handshake", async () => {
     server = await startServer({ port: 0 });
-    const a = await connect(server.port);
-    sockets.push(a.ws);
-    const b = await connect(server.port);
-    sockets.push(b.ws);
+    await connect(server.port);
+    await connect(server.port);
 
-    const error = await new Promise<ServerMessage>((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${server!.port}`);
-      sockets.push(ws);
-      ws.on("message", (d) => {
-        const m = JSON.parse(d.toString()) as ServerMessage;
-        if (m.t === "error") resolve(m);
-      });
-      ws.on("error", reject);
-    });
-    expect(error.t).toBe("error");
-    if (error.t === "error") expect(error.code).toBe("room_full");
+    const error = await connectExpectError(server.port);
+    expect(error.code).toBe("room_full");
   });
 
   it("rejects malformed input without changing the authoritative state", async () => {
     server = await startServer({ port: 0 });
     const a = await connect(server.port);
-    sockets.push(a.ws);
+    const me = a.welcome.session.playerId;
 
-    a.ws.send(JSON.stringify({ v: 1, t: "input", seq: 1, dx: "left", dy: 0 }));
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 1, dx: "left", dy: 0 }));
     await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "bad_message") && latest(a) !== undefined);
 
-    const startX = a.welcome.snapshot.players.find((p) => p.id === a.welcome.id)!.x;
-    expect(latest(a)!.players.find((p) => p.id === a.welcome.id)!.x).toBe(startX);
+    expect(latest(a)!.players.find((p) => p.id === me)!.x).toBe(a.welcome.snapshot.players.find((p) => p.id === me)!.x);
+  });
+
+  it("requires hello before any other message", async () => {
+    server = await startServer({ port: 0 });
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
+    sockets.push(ws);
+    const error = await new Promise<Extract<ServerMessage, { t: "error" }>>((resolve, reject) => {
+      ws.on("open", () => ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 1, dx: 0, dy: 0 })));
+      ws.on("message", (data) => {
+        const msg = JSON.parse(data.toString()) as ServerMessage;
+        if (msg.t === "error") resolve(msg);
+      });
+      ws.on("error", reject);
+    });
+    expect(error.code).toBe("not_authenticated");
+  });
+
+  it("resumes a session from its token", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    const token = a.welcome.session.token;
+    await new Promise<void>((resolve) => {
+      a.ws.once("close", () => resolve());
+      a.ws.close();
+    });
+
+    const b = await connect(server.port, token);
+    expect(b.welcome.session.playerId).toBe(a.welcome.session.playerId);
+    expect(b.welcome.session.characterId).toBe(a.welcome.session.characterId);
+    expect(b.welcome.session.token).toBe(token);
+  });
+
+  it("replaces an older connection that reuses the token", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    const b = await connect(server.port, a.welcome.session.token);
+
+    expect(b.welcome.session.playerId).toBe(a.welcome.session.playerId);
+    await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "session_replaced"));
+  });
+
+  it("rejects an unknown token", async () => {
+    server = await startServer({ port: 0 });
+    const error = await connectExpectError(server.port, "no-such-token");
+    expect(error.code).toBe("invalid_token");
+  });
+
+  it("times out a connection that never sends hello", async () => {
+    server = await startServer({ port: 0, helloTimeoutMs: 50 });
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
+    sockets.push(ws);
+    const error = await new Promise<Extract<ServerMessage, { t: "error" }>>((resolve, reject) => {
+      ws.on("message", (data) => {
+        const msg = JSON.parse(data.toString()) as ServerMessage;
+        if (msg.t === "error") resolve(msg);
+      });
+      ws.on("error", reject);
+    });
+    expect(error.code).toBe("hello_timeout");
   });
 });
 
@@ -132,8 +194,8 @@ describe("shared sim", () => {
   it("is deterministic and clamps to the arena", () => {
     const run = () => {
       const room = createRoom();
-      addPlayer(room, 1);
-      setDirection(room, 1, 1, 0);
+      addPlayer(room, "p_1");
+      setDirection(room, "p_1", 1, 0);
       for (let i = 0; i < 10_000; i++) stepRoom(room);
       return snapshot(room);
     };
