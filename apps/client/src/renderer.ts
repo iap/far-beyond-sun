@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { ARENA, type PlayerSnapshot } from "@far-beyond-the-sun/engine";
+import { cameraDistance } from "./camera";
 
 const MAX_PLAYERS = 32;
 /** Render this far behind the newest snapshot so remote motion interpolates instead of snapping. */
@@ -24,6 +25,8 @@ export class ArenaRenderer {
   private readonly matrix = new THREE.Matrix4();
   private readonly color = new THREE.Color();
   private readonly snapshots: RenderSnapshot[] = [];
+  /** Where the camera sits relative to the arena center; its length is fitted to the viewport. */
+  private readonly offset = new THREE.Vector3(0, 1150, 520);
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
@@ -50,9 +53,7 @@ export class ArenaRenderer {
     for (let i = 0; i < MAX_PLAYERS; i++) this.instances.setColorAt(i, this.color.set(0x38bdf8));
     this.scene.add(this.instances);
 
-    this.camera = new THREE.PerspectiveCamera(55, 1, 1, 5000);
-    this.camera.position.set(0, 1150, 520);
-    this.camera.lookAt(0, 0, 0);
+    this.camera = new THREE.PerspectiveCamera(55, 1, 10, 20000);
     this.resize(canvas);
   }
 
@@ -60,8 +61,16 @@ export class ArenaRenderer {
     const width = canvas.clientWidth || window.innerWidth;
     const height = canvas.clientHeight || window.innerHeight;
     this.renderer.setSize(width, height, false);
-    this.camera.aspect = width / height;
+    this.camera.aspect = width > 0 && height > 0 ? width / height : 1;
     this.camera.updateProjectionMatrix();
+    this.fitCamera();
+  }
+
+  /** Keep the whole arena in view: portrait viewports need the camera farther back. */
+  private fitCamera(): void {
+    const distance = cameraDistance(this.camera.aspect, this.camera.fov, this.offset.y, this.offset.z, ARENA / 2);
+    this.camera.position.copy(this.offset).setLength(distance);
+    this.camera.lookAt(0, 0, 0);
   }
 
   push(snapshot: RenderSnapshot): void {
