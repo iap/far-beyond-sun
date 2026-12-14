@@ -16,7 +16,11 @@
     "test": "npm run test --workspaces --if-present",
     "simulate": "npm run simulate --workspace games/chip-war --",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "timeline": "node scripts/timeline.mjs",
+    "timeline:check": "node scripts/timeline.mjs check",
+    "timeline:render": "node scripts/timeline.mjs render",
+    "test:timeline": "node --test scripts/timeline.test.mjs"
   },
   "devDependencies": {
     "prettier": "^3.6.2"
