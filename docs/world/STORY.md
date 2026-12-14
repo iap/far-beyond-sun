@@ -41,9 +41,8 @@ What must be true, in the creator's terms:
 8. The present day is after that war, under a peace that is thin.
 
 Not fixed yet: tone, the names of the peoples, what players are, where the
-alien came from, whether "cross-breed" means the mind's lineage or the body's,
-how literal the chip metaphor is, and which event the name "the First Impact"
-officially belongs to.
+alien came from, how literal the chip metaphor is, and when the star-fall
+behind emberglass happened.
 
 ## The proposal
 
