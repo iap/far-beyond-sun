@@ -171,6 +171,25 @@ the elders agreeing with tools in hand. Taglines that fit the spine:
 - "The war was never about hate. It was about need."
 - "Three peoples. One Chip. No spare world."
 
+## Exploring the timeline
+
+The timeline is data, not prose: [timeline.json](timeline.json) is the source of
+truth and [TIMELINE.md](TIMELINE.md) is its generated view. Edit the JSON (or add
+events and branches with the script), then run:
+
+```
+npm run timeline:check     # validate ids, ranks, links, cycles, decisions
+npm run timeline:render    # regenerate TIMELINE.md
+npm run test:timeline      # the mechanism's own tests
+node scripts/timeline.mjs branches --status=exploring
+node scripts/timeline.mjs show first-contact
+node scripts/timeline.mjs promote br-quiet-error
+```
+
+A branch is a what-if: it forks from an event, lists the events it would
+replace, and carries its own alternate events. Promoting a branch merges its
+events as proposals -- only the creator ever grants canon.
+
 ## The alternate
 
 [docs/world/OVERVIEW.md](OVERVIEW.md) is the earlier draft: minds migrating

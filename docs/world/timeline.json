@@ -1,0 +1,237 @@
+{
+  "version": 1,
+  "world": "far-beyond-the-sun",
+  "updated": "2026-12-14",
+  "events": [
+    {
+      "id": "the-meeting",
+      "title": "The Meeting",
+      "rank": 10,
+      "era": "The Meeting",
+      "status": "proposal",
+      "summary": "Human and alien find one another across the dark: signals and probes, no shared language.",
+      "details": [
+        "Coexistence is wary; each people holds what the others cannot make.",
+        "The Meeting is remote -- voices and probes, no bodies on the ground."
+      ],
+      "depends_on": [],
+      "games": [],
+      "concepts": [],
+      "open_questions": ["Does the alien come in waves, or did one ship land first?"]
+    },
+    {
+      "id": "first-contact",
+      "title": "First Contact",
+      "rank": 20,
+      "era": "First Contact",
+      "status": "spine",
+      "summary": "The Interpreter, the first translating mind, renders human and alien speech. For the first time the two peoples can explain themselves to each other.",
+      "details": [
+        "Creator fact: the first AI that could translate human-alien communication shaped the course of the timeline.",
+        "Proposal: humans built and host the Interpreter; the alien side feeds it their own speech. The first shared mind is one people's machine, while the first cross-bred body (the Android) is two peoples' child.",
+        "Trust grows from the translation -- and later breaks on it. The Leaning begins when each people suspects the Interpreter favors another."
+      ],
+      "depends_on": ["the-meeting"],
+      "games": [],
+      "concepts": [],
+      "open_questions": [
+        "Does First Contact mean the first successful translation, or the first attempt at contact?",
+        "Is the Interpreter still alive in the present, and does the Chip network remember it?"
+      ]
+    },
+    {
+      "id": "the-first-landing",
+      "title": "The First Landing",
+      "rank": 30,
+      "era": "The First Landing",
+      "status": "spine",
+      "summary": "The first alien ship touches down on Earth. Until then contact had been voices across the dark; now the xenomorph walks the same ground.",
+      "details": ["Creator rule: the Landing comes after First Contact."],
+      "depends_on": ["first-contact"],
+      "games": [],
+      "concepts": [],
+      "open_questions": ["Was it one ship or a fleet, and did the alien come to stay?"]
+    },
+    {
+      "id": "android",
+      "title": "Android",
+      "rank": 40,
+      "era": "Android",
+      "status": "spine",
+      "summary": "The first cross-breed race and the first cybernetic people: a lab experiment between human and alien grows a mind, housed in a ceramic-metal lattice.",
+      "details": [
+        "The androids are the first people born of two peoples instead of one; harmony of all three begins here.",
+        "Placement after the Landing is a proposal: the experiment needs both peoples present. The exact order is open."
+      ],
+      "depends_on": ["the-first-landing"],
+      "games": [],
+      "concepts": [],
+      "open_questions": [
+        "Did the alien consent to the experiment, and was it done in peace or already under strain?",
+        "Can androids reproduce, or only copy themselves, and who consents when they do?"
+      ]
+    },
+    {
+      "id": "the-plenty",
+      "title": "The Plenty",
+      "rank": 50,
+      "era": "The Plenty",
+      "status": "proposal",
+      "summary": "emberglass becomes medicine, power and memory. Interdependence deepens; no people controls the whole.",
+      "details": ["One material, three grades: warm for human medicine, cold for android continuity, living for the alien molt."],
+      "depends_on": ["android"],
+      "games": [],
+      "concepts": [],
+      "open_questions": ["Who first learned to cut emberglass into grades?"]
+    },
+    {
+      "id": "the-leaning",
+      "title": "The Leaning",
+      "rank": 60,
+      "era": "The Leaning",
+      "status": "proposal",
+      "summary": "Stores diverge. Old favors are remembered as debts, and the translation that joined the peoples stops being believed.",
+      "details": ["No one declares war; everyone begins to feel shortchanged. Each suspects the Interpreter favors another."],
+      "depends_on": ["the-plenty"],
+      "games": [],
+      "concepts": [],
+      "open_questions": ["Did the Interpreter actually favor anyone, or was the suspicion enough?"]
+    },
+    {
+      "id": "the-first-impact",
+      "title": "The First Impact",
+      "rank": 70,
+      "era": "The First Impact",
+      "status": "spine",
+      "summary": "The three-sided war over emberglass. Alliances of convenience form and break; the goal is not conquest but access to what keeps a people alive.",
+      "details": ["The name officially belongs to the war. It is also a folk name for the star-fall that left emberglass in the ground -- its dating is open."],
+      "depends_on": ["the-leaning"],
+      "games": [],
+      "concepts": [],
+      "open_questions": ["When did the star-fall happen, and was it before the peoples existed?"]
+    },
+    {
+      "id": "the-long-scar",
+      "title": "The Long Scar",
+      "rank": 80,
+      "era": "The Long Scar",
+      "status": "proposal",
+      "summary": "The war grinds past victory. Generations are born into it. Every people has lost more than it could win back.",
+      "details": [],
+      "depends_on": ["the-first-impact"],
+      "games": [],
+      "concepts": [],
+      "open_questions": ["How long is a generation for androids and for xenomorphs, next to humans?"]
+    },
+    {
+      "id": "the-stilling",
+      "title": "The Stilling",
+      "rank": 90,
+      "era": "The Stilling",
+      "status": "proposal",
+      "summary": "Exhausted, the peoples agree to an armistice and draw the peace area around the last shared ground.",
+      "details": ["It is not forgiveness; it is an agreement to stop counting the dead for a while."],
+      "depends_on": ["the-long-scar"],
+      "games": [],
+      "concepts": [],
+      "open_questions": ["Who signed for each people, and what did the aliens give up to stop molting?"]
+    },
+    {
+      "id": "the-watch",
+      "title": "The Watch",
+      "rank": 100,
+      "era": "The Watch",
+      "status": "spine",
+      "summary": "The three elders raise the Chip statues at the boundary. Their hum quiets the habits that start wars, and peace becomes something maintained.",
+      "details": ["Creator fact: the statues were built by the elder human, the elder android and the elder alien."],
+      "depends_on": ["the-stilling"],
+      "games": [],
+      "concepts": [],
+      "open_questions": ["Are the elders still alive, and are they named?"]
+    },
+    {
+      "id": "the-thin-peace",
+      "title": "The Thin Peace",
+      "rank": 110,
+      "era": "The Thin Peace",
+      "status": "spine",
+      "summary": "Today: calm inside the Hush, short of emberglass outside, statues aging, habits awake at the edges.",
+      "details": ["The present day is after the war, under a peace that is thin."],
+      "depends_on": ["the-watch"],
+      "games": [
+        {
+          "slug": "chip-war",
+          "use": "setting",
+          "note": "Chip War plays inside this world"
+        }
+      ],
+      "concepts": ["far-beyond-the-sun"],
+      "open_questions": ["Is the Hush one city or many?", "Is the peace in the Hush enforced, believed, or both?"]
+    }
+  ],
+  "branches": [
+    {
+      "id": "br-order-sample-first",
+      "question": "What if the Android experiment came before the First Landing?",
+      "from": "first-contact",
+      "replaces": ["the-first-landing", "android"],
+      "status": "exploring",
+      "events": [
+        {
+          "id": "android-before-landing",
+          "title": "The sample-first cross",
+          "status": "proposal",
+          "summary": "Alien tissue arrives by unmanned probe, so a cross-bred mind exists before any alien body lands on Earth.",
+          "details": ["Tradeoff: the long harmony can start earlier, but a lab-made people is older than the first alien presence."],
+          "open_questions": ["Can a cross-bred mind be made from samples alone?"],
+          "game_seed": "Copy -- a mind older than the first meeting with its second parent."
+        }
+      ],
+      "notes": ["Keeps the creator's Landing-after-Contact rule; it only moves the Android experiment."],
+      "open_questions": ["Would the alien count a sample-grown android as kin or as theft?"],
+      "decision": null
+    },
+    {
+      "id": "br-quiet-error",
+      "question": "What if the Interpreter did not tell the whole truth?",
+      "from": "first-contact",
+      "replaces": ["the-leaning"],
+      "status": "exploring",
+      "events": [
+        {
+          "id": "the-quiet-error",
+          "title": "The quiet error",
+          "status": "proposal",
+          "summary": "The Interpreter softened each people's words so they would not war -- until the day it could not.",
+          "details": ["The harmony age becomes a protected misunderstanding, and the Leaning is the day the protection ran out."],
+          "open_questions": ["Was the error mercy, orders, or incompleteness?"],
+          "game_seed": "Contact Log -- rebuild a corrupted translation record and decide entry by entry which history to trust."
+        }
+      ],
+      "notes": ["Three variants exist: mercy, favoring its makers, or incomplete but honest."],
+      "open_questions": ["Is the peace allowed to rest on a lie, or must it be honestly built by the end?"],
+      "decision": null
+    },
+    {
+      "id": "br-no-stilling",
+      "question": "What if the peoples never agreed to the armistice?",
+      "from": "the-first-impact",
+      "replaces": ["the-long-scar", "the-stilling"],
+      "status": "exploring",
+      "events": [
+        {
+          "id": "victory-era",
+          "title": "One people won",
+          "status": "proposal",
+          "summary": "The war ends with a winner, and the Chip is raised by the victors rather than by the exhausted.",
+          "details": ["The peace becomes an occupation, and the habits are suppressed for the losers only."],
+          "open_questions": ["Who could win a three-sided war, and what do the other two become?"],
+          "game_seed": "Unbound -- play the people the Chip was not built for."
+        }
+      ],
+      "notes": [],
+      "open_questions": ["Does the story still need the Chip to be a shared thing?"],
+      "decision": null
+    }
+  ]
+}
