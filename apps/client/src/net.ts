@@ -114,6 +114,11 @@ export class RoomClient {
     this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: fromId }));
   }
 
+  sendGroupDecline(fromId: string): void {
+    if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_decline", from: fromId }));
+  }
+
   sendLaunch(activity: string): void {
     if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity }));

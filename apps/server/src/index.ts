@@ -377,6 +377,23 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     broadcastRoomInfo(room);
   }
 
+  function handleGroupDecline(ws: WebSocket, playerId: PlayerId, from: PlayerId): void {
+    const rec = sessionByPlayer.get(playerId);
+    const room = rec ? rooms.get(rec.session.roomId) : undefined;
+    if (!room || room.kind !== "hub") {
+      sendError(ws, "bad_input", "grouping only happens in the hub");
+      return;
+    }
+    const inviters = room.invites.get(playerId);
+    if (!inviters || !inviters.has(from)) {
+      sendError(ws, "bad_input", "no such invite");
+      return;
+    }
+    inviters.delete(from);
+    if (inviters.size === 0) room.invites.delete(playerId);
+    broadcastRoomInfo(room);
+  }
+
   function handleLaunch(ws: WebSocket, playerId: PlayerId, activity: string): void {
     const rec = sessionByPlayer.get(playerId);
     const room = rec ? rooms.get(rec.session.roomId) : undefined;
@@ -390,7 +407,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
     const group = groupOf(room, playerId);
     const members = group ? [...group].sort() : [playerId];
-    let target = [...activities.values()].find((r) => r.players.size + members.length <= ACTIVITY_CAPACITY);
+    let target = [...activities.values()].find((r) => !r.activity?.finished && r.players.size + members.length <= ACTIVITY_CAPACITY);
     if (!target) {
       if (activities.size >= MAX_ACTIVITIES) {
         sendError(ws, "room_full", "every activity is full");
@@ -409,6 +426,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       for (const [groupId, membersOfGroup] of room.groups) if (membersOfGroup === group) room.groups.delete(groupId);
       broadcastRoomInfo(room);
     }
+    // Launching frees hub slots: admit anyone waiting in a finished activity.
+    drainHub();
   }
 
   function handleHello(ws: WebSocket, token: string | undefined): SessionRecord | undefined {
@@ -552,6 +571,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       }
       if (parsed.t === "group_accept") {
         handleGroupAccept(ws, playerId, parsed.from);
+        return;
+      }
+      if (parsed.t === "group_decline") {
+        handleGroupDecline(ws, playerId, parsed.from);
         return;
       }
       if (parsed.t === "launch") {

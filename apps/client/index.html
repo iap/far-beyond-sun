@@ -76,6 +76,11 @@
         display: flex;
         gap: 6px;
       }
+      #invites {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
     </style>
   </head>
   <body>
@@ -87,9 +92,9 @@
       <div id="actions">
         <select id="target"></select>
         <button id="group">Invite</button>
-        <button id="accept" hidden>Accept</button>
         <button id="launch">Launch spar</button>
       </div>
+      <div id="invites"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

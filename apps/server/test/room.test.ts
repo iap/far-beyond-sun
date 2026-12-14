@@ -302,6 +302,40 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "bad_input"));
   });
 
+  it("drops an invite when the target declines", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    const b = await connect(server.port);
+    const aId = a.welcome.session.playerId;
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: b.welcome.session.playerId }));
+    await waitFor(() => (lastRoom(b)?.room.invites.length ?? 0) === 1);
+
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_decline", from: aId }));
+    await waitFor(() => (lastRoom(b)?.room.invites.length ?? 0) === 0);
+
+    // A declined invite cannot be accepted afterwards.
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: aId }));
+    await waitFor(() => b.messages.some((m) => m.t === "error" && m.code === "bad_input"));
+    expect(lastRoom(b)!.room.groups.length).toBe(0);
+  });
+
+  it("never launches into a finished activity", async () => {
+    server = await startServer({ port: 0, maxPlayers: 1, activityTicks: 60 });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "activity");
+
+    const b = await connect(server.port); // the hub is free again
+    await waitFor(() => a.messages.some((m) => m.t === "result"), 5000);
+    expect(lastRoom(a)!.room.kind).toBe("activity"); // finished, waiting for the hub
+    const waitingRoom = lastRoom(a)!.room.id;
+
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(b)?.room.kind === "activity");
+    expect(lastRoom(b)!.room.id).not.toBe(waitingRoom);
+  });
+
   it("keeps an activity score across a disconnect", () => {
     const room = createActivity("act-1", 1, 600);
     joinRoom(room, "p_1");

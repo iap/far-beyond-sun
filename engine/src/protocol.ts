@@ -90,6 +90,7 @@ export type ClientMessage =
   | { v: typeof PROTOCOL_VERSION; t: "chat"; text: string }
   | { v: typeof PROTOCOL_VERSION; t: "group"; with: PlayerId }
   | { v: typeof PROTOCOL_VERSION; t: "group_accept"; from: PlayerId }
+  | { v: typeof PROTOCOL_VERSION; t: "group_decline"; from: PlayerId }
   | { v: typeof PROTOCOL_VERSION; t: "launch"; activity: string }
   | { v: typeof PROTOCOL_VERSION; t: "ping"; ts: number };
 
@@ -119,6 +120,9 @@ export function isClientMessage(value: unknown): value is ClientMessage {
     return typeof m.with === "string" && m.with.length > 0 && m.with.length <= MAX_ID_LENGTH;
   }
   if (m.t === "group_accept") {
+    return typeof m.from === "string" && m.from.length > 0 && m.from.length <= MAX_ID_LENGTH;
+  }
+  if (m.t === "group_decline") {
     return typeof m.from === "string" && m.from.length > 0 && m.from.length <= MAX_ID_LENGTH;
   }
   if (m.t === "launch") {

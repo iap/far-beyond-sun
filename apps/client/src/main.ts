@@ -10,7 +10,7 @@ const chatlog = document.querySelector<HTMLDivElement>("#chatlog")!;
 const chatForm = document.querySelector<HTMLFormElement>("#chat-form")!;
 const chatInput = document.querySelector<HTMLInputElement>("#chat-input")!;
 const groupButton = document.querySelector<HTMLButtonElement>("#group")!;
-const acceptButton = document.querySelector<HTMLButtonElement>("#accept")!;
+const invitesEl = document.querySelector<HTMLDivElement>("#invites")!;
 const targetSelect = document.querySelector<HTMLSelectElement>("#target")!;
 const launchButton = document.querySelector<HTMLButtonElement>("#launch")!;
 
@@ -41,7 +41,7 @@ function log(line: string): void {
   chatlog.scrollTop = chatlog.scrollHeight;
 }
 
-/** Reflect the current room: who can be invited, and whether an invite waits for an answer. */
+/** Reflect the current room: who can be invited, and every invite waiting for an answer. */
 function updateControls(): void {
   const others = room?.players.filter((p) => p !== me) ?? [];
   const selected = targetSelect.value;
@@ -49,9 +49,18 @@ function updateControls(): void {
   if (others.includes(selected)) targetSelect.value = selected;
   groupButton.disabled = others.length === 0;
 
-  const invite = room?.invites.find((i) => i.to === me);
-  acceptButton.hidden = invite === undefined;
-  if (invite) acceptButton.textContent = `Accept ${invite.from}`;
+  const invites = room?.invites.filter((i) => i.to === me) ?? [];
+  invitesEl.replaceChildren(
+    ...invites.flatMap((invite) => {
+      const accept = document.createElement("button");
+      accept.textContent = `Accept ${invite.from}`;
+      accept.addEventListener("click", () => client.sendGroupAccept(invite.from));
+      const decline = document.createElement("button");
+      decline.textContent = `Decline ${invite.from}`;
+      decline.addEventListener("click", () => client.sendGroupDecline(invite.from));
+      return [accept, decline];
+    }),
+  );
 }
 
 const client = new RoomClient(wsUrl(), {
@@ -91,10 +100,6 @@ chatForm.addEventListener("submit", (event) => {
 });
 groupButton.addEventListener("click", () => {
   if (targetSelect.value) client.sendGroup(targetSelect.value);
-});
-acceptButton.addEventListener("click", () => {
-  const invite = room?.invites.find((i) => i.to === me);
-  if (invite) client.sendGroupAccept(invite.from);
 });
 launchButton.addEventListener("click", () => client.sendLaunch("spar"));
 
