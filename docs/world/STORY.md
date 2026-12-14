@@ -66,7 +66,7 @@ finish a molt. That is why all three peoples fight over the same stores.
 
 | Era | The world |
 |---|---|
-| The Meeting | The peoples encounter one another on one world without sharing a language. Coexistence is wary; each holds what the others cannot make. |
+| The Meeting | The peoples find one another across the dark: signals and probes, no shared language. Coexistence is wary; each holds what the others cannot make. |
 | **First Contact** | The first shared mind, raised at the Meeting, translates human and alien speech. For the first time the three peoples can explain themselves to each other. Harmony grows from that trust. |
 | **The First Landing** | The first alien ship touches down on Earth. Until then contact had been voices across the dark; now the xenomorph walks the same ground. |
 | **Android** | The first cross-breed race: a lab experiment between human and alien. The androids are the first people born of two peoples instead of one. |
