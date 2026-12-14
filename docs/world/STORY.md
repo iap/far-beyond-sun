@@ -22,15 +22,17 @@ the game's own docs.
 
 What must be true, in the creator's terms:
 
-1. One future world is shared by three peoples: human (humanoid), android
-   (cybernetic) and alien (xenomorph).
-2. For a long age they lived in harmony. Peace faded through the greed of the
-   peoples, not through one villain.
+1. One future world, Earth, is shared by three peoples: human (humanoid),
+   android (cybernetic) and alien (xenomorph).
+2. After the android came to be, the three peoples lived in harmony for a long
+   age. Peace faded through the greed of the peoples, not through one villain.
 3. **First Contact:** the first Artificial Intelligence to translate
    communication between human and alien shaped the course of the timeline.
-4. **The First Landing:** the first time the alien landed on Earth.
-5. **Android:** the first cross-breed race, made by a lab experiment of human
-   and alien.
+4. **The First Landing:** the first time the alien landed on Earth, after
+   First Contact.
+5. **Android:** the first cross-breed race and the first cybernetic people --
+   a mind grown from a human-alien lab cross, housed in a ceramic-metal
+   lattice.
 6. War followed, fought to obtain the rare materials each people needs to
    survive. It is called **The First Impact**.
 7. **The Chip** -- the monumental peace statues -- guards the peace area from
@@ -39,8 +41,9 @@ What must be true, in the creator's terms:
 8. The present day is after that war, under a peace that is thin.
 
 Not fixed yet: tone, the names of the peoples, what players are, where the
-alien came from, what "cross-breed" means for the android, how literal the chip
-metaphor is.
+alien came from, whether "cross-breed" means the mind's lineage or the body's,
+how literal the chip metaphor is, and which event the name "the First Impact"
+officially belongs to.
 
 ## The proposal
 
@@ -57,6 +60,7 @@ not depend on it.
 | the Count | the human habit: measuring worth by stores |
 | the Ledger | the android habit: sorting beings by function |
 | the Hunger | the alien habit: taking to become more |
+| the Interpreter | the first translating mind; human-built and human-hosted |
 
 One material, three grades: the warm grade is human medicine, the cold grade
 keeps android minds from drifting apart, the living grade lets a xenomorph
@@ -66,10 +70,10 @@ finish a molt. That is why all three peoples fight over the same stores.
 
 | Era | The world |
 |---|---|
-| The Meeting | The peoples find one another across the dark: signals and probes, no shared language. Coexistence is wary; each holds what the others cannot make. |
-| **First Contact** | The first shared mind, raised at the Meeting, translates human and alien speech. For the first time the three peoples can explain themselves to each other. Harmony grows from that trust. |
+| The Meeting | Human and alien find one another across the dark: signals and probes, no shared language. Coexistence is wary; each holds what the others cannot make. |
+| **First Contact** | The Interpreter -- the first translating mind, human-built and human-hosted -- renders human and alien speech. For the first time the two peoples can explain themselves to each other. Trust grows from that translation. |
 | **The First Landing** | The first alien ship touches down on Earth. Until then contact had been voices across the dark; now the xenomorph walks the same ground. |
-| **Android** | The first cross-breed race: a lab experiment between human and alien. The androids are the first people born of two peoples instead of one. |
+| **Android** | The first cross-breed race and the first cybernetic people: a lab experiment between human and alien grows a mind, housed in a ceramic-metal lattice. The androids are the first people born of two peoples instead of one. Harmony of all three peoples begins here. |
 | The Plenty | emberglass becomes medicine, power and memory. Interdependence deepens; no people controls the whole. |
 | The Leaning | Stores diverge. Old favors are remembered as debts. The translation that joined the peoples stops being believed -- each suspects it favors another. No one declares war; everyone begins to feel shortchanged. |
 | **The First Impact** | The three-sided war over emberglass. Alliances of convenience form and break; the goal is not conquest but access to what keeps a people alive. |
@@ -78,13 +82,22 @@ finish a molt. That is why all three peoples fight over the same stores.
 | The Watch | The three elders raise the Chip statues at the boundary. Their hum quiets the habits that start wars. Peace becomes something maintained, not something felt. |
 | The Thin Peace | Today. Calm inside the Hush, short of emberglass outside, statues aging, habits awake at the edges. |
 
-The First Impact is the war, and also the old folk name for the star-fall that
-left emberglass in the ground. Soldiers say "the first blow"; the statues'
+The First Impact officially names the war. In the world it is also a folk name
+for the star-fall that left emberglass in the ground -- its dating is open, and
+it may predate the whole table. Soldiers say "the first blow"; the statues'
 keepers say "the first stamp". All three readings are in-world, one is official.
 
-Dating is a proposal: the table puts the Android experiment after the First
-Landing because it needs both peoples present. The exact order of First
-Contact, the First Landing and the Android experiment is open.
+First Contact precedes the First Landing (creator rule). Where the Android
+experiment sits is open; this table puts it after the Landing because it needs
+both peoples present. The Meeting is remote -- voices and probes, no bodies.
+
+### Where this happens
+
+Earth, in the far future -- the one world the story names. "Far Beyond the Sun"
+reads as the xenomorphs' origin: they came from beyond the Sun and have not
+gone back. Humans hear the unknown outside; androids hear the silence past the
+network; aliens hear home. ASSUMPTION: the game world is the world where the
+landing happened.
 
 ### The three peoples
 
@@ -93,12 +106,13 @@ Contact, the First Landing and the Android experiment is open.
   Sees androids as tools that forgot their hands, aliens as weather with
   intentions. War faction: those who say the peace ground was claimed first.
   Peace faction: those who keep the statues lit.
-- **Android** -- the first cross-breed race, made in a lab from human and
-  alien: a mind in a ceramic-metal lattice, copyable, cooled instead of fed.
-  Values provenance, uptime and consent. Needs emberglass so copies do
-  not overheat into drift. Sees humans as brief and loud, aliens as unfinished.
-  War faction: those who say a made people must author itself. Peace faction:
-  those who say a copied mind is still a mind.
+- **Android** -- the first cross-breed race and the first cybernetic people:
+  a wetware mind grown from a human-alien lab cross, housed in a ceramic-metal
+  lattice, copyable, cooled instead of fed. Values provenance, uptime and
+  consent. Needs emberglass so copies do not overheat into drift. Sees humans
+  as brief and loud, aliens as unfinished. War faction: those who say a made
+  people must author itself. Peace faction: those who say a copied mind is
+  still a mind.
 - **Alien** -- a xenomorph: chitin over living crystal, a body that grows the
   next body and sheds the old. Values the molt, the share and deep time. Needs
   emberglass to finish a molt; without it they do not die, they still. Sees
