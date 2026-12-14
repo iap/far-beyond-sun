@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["shared", "server", "test"]
+  "include": ["src", "test"]
 }

@@ -1,0 +1,19 @@
+{
+  "name": "@far-beyond-the-sun/opengame",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Thin OpenGame platform adapter: identity, invites, achievements and leaderboards with an offline fallback",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

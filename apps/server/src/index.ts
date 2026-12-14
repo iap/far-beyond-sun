@@ -1,9 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
-import { SPEED, TICK_HZ, addPlayer, createRoom, removePlayer, setDirection, snapshot, stepRoom } from "../shared/sim";
+import { SPEED, TICK_HZ, SIM_VERSION, addPlayer, createRoom, removePlayer, setDirection, snapshot, stepRoom } from "@far-beyond-the-sun/engine";
 import {
   PROTOCOL_VERSION,
   isClientMessage,
@@ -16,7 +15,7 @@ import {
   type ServerMessage,
   type Session,
   type Snapshot,
-} from "../shared/protocol";
+} from "@far-beyond-the-sun/engine";
 import { createCommandLog, record, type CommandLog } from "./command-log";
 
 const ROOM_ID: RoomId = "hub-1";
@@ -90,28 +89,20 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   function originAllowed(origin: string | undefined): boolean {
     if (origin === undefined) return true; // non-browser client (tests, CLI)
     if (opts.allowedOrigins && opts.allowedOrigins.length > 0) return opts.allowedOrigins.includes(origin);
-    return origin === `http://localhost:${port}` || origin === `http://127.0.0.1:${port}`;
+    // Exact origins only: this server, plus Vite's default dev origin.
+    return (
+      origin === `http://localhost:${port}` || origin === `http://127.0.0.1:${port}` || origin === "http://localhost:5173" || origin === "http://127.0.0.1:5173"
+    );
   }
 
-  const http: Server = createServer(async (req, res) => {
+  const http: Server = createServer((req, res) => {
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "text/plain" });
       res.end("ok");
       return;
     }
-    if (req.url !== "/" && req.url !== "/index.html") {
-      res.writeHead(404, { "content-type": "text/plain" });
-      res.end("not found");
-      return;
-    }
-    try {
-      const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(html);
-    } catch {
-      res.writeHead(500, { "content-type": "text/plain" });
-      res.end("index.html missing");
-    }
+    res.writeHead(404, { "content-type": "text/plain" });
+    res.end("not found: this process speaks WebSocket only; the client is a separate static build");
   });
 
   const wss = new WebSocketServer({ server: http, maxPayload: MAX_MESSAGE_BYTES });
@@ -201,6 +192,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (rec.ws && rec.ws !== ws) {
       const old = rec.ws;
       rec.ws = ws; // bind first: the old socket's close handler must see it is no longer the owner
+      socketPlayer.delete(old); // stop broadcasting to a superseded socket before it closes
       sendError(old, "session_replaced", "another connection resumed this session");
       old.close(4001, "session_replaced");
     }

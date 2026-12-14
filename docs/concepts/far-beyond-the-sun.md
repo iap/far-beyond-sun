@@ -1,6 +1,6 @@
 # Far Beyond the Sun
 
-Status: **proposal** (prototype in progress: `prototypes/mmorpg-room`)
+Status: **proposal** (prototype in progress: `apps/server` + `apps/client`)
 Owner: iap (creator)
 One-liner: Live as a mind in a star-scale computer civilization: meet other
 players in the Lattice, take on battles and jobs together, and carry one
@@ -187,10 +187,10 @@ type ServerMessage =
 - **Question:** does a hub -> activity -> return loop with one persistent
   character feel like a world, and does server authority hold across several
   rooms in one process?
-- **Build:** extend `prototypes/mmorpg-room` with a room manager (one hub,
-  two activities), a server-issued token handshake in the first message,
-  reconnect by token, an in-memory character store, and a debug client with
-  chat, grouping and launch.
+- **Build:** extend the room in `apps/server` and the Three.js client in
+  `apps/client` with a room manager (one hub, two activities), launch and
+  return, chat and grouping. The token handshake, reconnect by token, the
+  in-memory character store and the replay test are already in place.
 - **Measure:** every metric and every kill criterion the slice can observe --
   time to first loop (metric 1), replay equality and p99 tick (metric 2),
   second-activity rate over at least 10 test sessions (metric 3), and p95

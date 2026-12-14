@@ -6,14 +6,15 @@ repository.
 ## Project overview
 
 This is the central repository of the Far Beyond the Sun universe - an MMORPG
-world - with the setting docs, the concept registry and the prototypes built in
+world - with the setting docs, the concept registry and the MMORPG code built in
 it. A game lives under `games/<slug>/` as an independent deployable package with
 its own `AGENTS.md`, `README.md` and test suite; a prototype lives under
 `prototypes/<slug>/` and may import the engine but never a game.
 
-The only workspace today is the MMORPG room prototype at
-`prototypes/mmorpg-room/`: an authoritative Node room with a shared
-deterministic step. Chip War is developed outside this repository.
+The current workspaces are `engine/` (pure simulation and wire contracts),
+`platform/opengame/` (the OpenGame adapter), `apps/server/` (the authoritative
+room) and `apps/client/` (the Three.js OpenGame build). Chip War is developed
+outside this repository.
 
 ## Concept-first rule
 
@@ -26,8 +27,12 @@ shared engine but never a game.
 
 - Each game is self-contained under `games/<slug>/`: its own `package.json`,
   `opengame.json`, source, tests and docs.
-- A shared engine (planned at `engine/`) must stay pure: no Pixi, no DOM, no
-  `window`, no wall clock, no `Math.random`. It may never import from a game.
+- A shared engine (`engine/`) must stay pure: no Three.js, no OpenGame SDK, no
+  DOM, no `window`, no wall clock, no `Math.random`. It may never import from an
+  app, a prototype or a game.
+- Only `apps/client/` may import `three`; only `platform/opengame/` may touch the
+  OpenGame runtime. Keep those at the edges so a renderer or host can be
+  replaced without touching the simulation.
 - Do not edit another game's files for a game-specific change.
 - Keep the world docs in `docs/world/` and the concept registry in
   `docs/concepts/`; do not duplicate a game's implementation docs there.
@@ -38,7 +43,9 @@ shared engine but never a game.
 npm install      # install all workspaces
 npm test         # every workspace's tests
 npm run build    # every workspace's build
-npm run dev -w @far-beyond-the-sun/mmorpg-room   # room prototype dev server
+npm run typecheck
+npm run dev        # Three.js client (Vite)
+npm run dev:server # authoritative room server
 ```
 
 Per game, run from `games/<slug>/`: `npm run dev`, `npm test`,

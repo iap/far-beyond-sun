@@ -76,14 +76,15 @@ creator's server (Node)
 
 ## Workspace shape (staged)
 
-- **Phase 1 (now):** the standalone game stays an offline, deployable client.
-  No server code in the product.
-- **Phase 2:** extract `engine/` (pure shared rules), a versioned protocol
-  module and content packs once a second consumer exists.
-- **Phase 3:** add the server package and make the client consume `engine/`
-  for prediction.
+- **Phase 1 (done):** a standalone game ships as an offline, deployable client.
+- **Phase 2 (done):** `engine/` holds the pure shared rules and the versioned
+  protocol; the client and the server both consume it.
+- **Phase 3 (in progress):** `apps/server` is the authoritative room and the
+  client interpolates its snapshots. The remaining step is local prediction
+  and reconciliation against the server's `ack`, then a second activity room.
 
-Do not create empty server packages now. The second consumer earns the split.
+The split is earned by a real second consumer (the server); do not add
+packages without one.
 
 ## Open decisions (creator input needed)
 
@@ -107,8 +108,8 @@ characters from the world (ADR 0002).
 
 ## Consequences
 
-- The engine must stay pure, deterministic and runnable in Node (already true:
-  the headless simulator runs it).
+- The engine must stay pure, deterministic and runnable in Node (the room
+  server and its replay test run it).
 - Protocol versioning is required from the first server message.
 - Two performance budgets: server tick time and client frame time.
 - Two deploy targets: the static OpenGame client and the creator's server.

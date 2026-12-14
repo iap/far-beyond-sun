@@ -1,0 +1,34 @@
+import { describe, expect, it } from "vitest";
+import { MAX_TOKEN_LENGTH, PROTOCOL_VERSION, isClientMessage, messageVersion } from "../src";
+
+const v = PROTOCOL_VERSION;
+
+describe("wire protocol", () => {
+  it("accepts well-formed client messages", () => {
+    expect(isClientMessage({ v, t: "hello" })).toBe(true);
+    expect(isClientMessage({ v, t: "hello", token: "x".repeat(MAX_TOKEN_LENGTH) })).toBe(true);
+    expect(isClientMessage({ v, t: "input", seq: 1, dx: -1, dy: 1 })).toBe(true);
+    expect(isClientMessage({ v, t: "ping", ts: 1 })).toBe(true);
+  });
+
+  it("rejects malformed messages instead of half-accepting them", () => {
+    expect(isClientMessage(null)).toBe(false);
+    expect(isClientMessage("hello")).toBe(false);
+    expect(isClientMessage({ t: "hello" })).toBe(false);
+    expect(isClientMessage({ v: v + 1, t: "hello" })).toBe(false);
+    expect(isClientMessage({ v, t: "nope" })).toBe(false);
+    expect(isClientMessage({ v, t: "hello", token: "" })).toBe(false);
+    expect(isClientMessage({ v, t: "hello", token: "x".repeat(MAX_TOKEN_LENGTH + 1) })).toBe(false);
+    expect(isClientMessage({ v, t: "input", seq: 0, dx: 0, dy: 0 })).toBe(false);
+    expect(isClientMessage({ v, t: "input", seq: 1.5, dx: 0, dy: 0 })).toBe(false);
+    expect(isClientMessage({ v, t: "input", seq: 1, dx: "1", dy: 0 })).toBe(false);
+    expect(isClientMessage({ v, t: "ping", ts: "now" })).toBe(false);
+  });
+
+  it("names the version of any object so a mismatch can be reported, not guessed", () => {
+    expect(messageVersion({ v: 1 })).toBe(1);
+    expect(messageVersion({})).toBeUndefined();
+    expect(messageVersion(null)).toBeUndefined();
+    expect(messageVersion({ v: "2" })).toBeUndefined();
+  });
+});

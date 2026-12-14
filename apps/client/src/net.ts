@@ -1,0 +1,104 @@
+import { PROTOCOL_VERSION, type Character, type PlayerSnapshot, type ServerMessage, type Session } from "@far-beyond-the-sun/engine";
+
+const TOKEN_KEY = "far-beyond-the-sun-token";
+
+export interface RoomSnapshot {
+  tick: number;
+  players: PlayerSnapshot[];
+  ack: Record<string, number>;
+  /** Local arrival time, used only for interpolation. */
+  receivedAt: number;
+}
+
+export interface RoomClientHandlers {
+  onWelcome(session: Session, character: Character): void;
+  onSnapshot(snapshot: RoomSnapshot): void;
+  onStatus(status: string): void;
+}
+
+/**
+ * The client's half of the protocol. It sends intent only (hello, input) and
+ * treats every snapshot as immutable authoritative state.
+ */
+export class RoomClient {
+  private ws?: WebSocket;
+  private seq = 0;
+  private authed = false;
+  private stopped = false;
+  /** Cleared by an error reconnecting cannot fix: a version mismatch or a session another tab owns. */
+  private canRetry = true;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+
+  constructor(
+    private readonly url: string,
+    private readonly handlers: RoomClientHandlers,
+  ) {}
+
+  connect(): void {
+    if (this.retryTimer !== undefined) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+    this.canRetry = true;
+    const ws = new WebSocket(this.url);
+    this.ws = ws;
+    ws.onopen = () => {
+      const token = localStorage.getItem(TOKEN_KEY) ?? undefined;
+      ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello", token }));
+    };
+    ws.onmessage = (event) => {
+      let msg: ServerMessage;
+      try {
+        msg = JSON.parse(event.data as string) as ServerMessage;
+      } catch {
+        this.handlers.onStatus("bad message from server");
+        return;
+      }
+      this.handle(msg);
+    };
+    ws.onerror = () => this.handlers.onStatus("connection error");
+    ws.onclose = () => {
+      this.authed = false;
+      if (this.ws !== ws) return; // a newer socket owns the connection
+      if (!this.stopped && this.canRetry) {
+        this.handlers.onStatus("reconnecting…");
+        this.retryTimer = setTimeout(() => this.connect(), 1000);
+      }
+    };
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.retryTimer !== undefined) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+    this.ws?.close();
+  }
+
+  sendInput(dx: number, dy: number): void {
+    if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++this.seq, dx, dy }));
+  }
+
+  private handle(msg: ServerMessage): void {
+    if (msg.v !== PROTOCOL_VERSION) {
+      this.canRetry = false;
+      this.handlers.onStatus("protocol mismatch");
+      this.ws?.close();
+      return;
+    }
+    if (msg.t === "welcome") {
+      this.authed = true;
+      localStorage.setItem(TOKEN_KEY, msg.session.token);
+      this.handlers.onWelcome(msg.session, msg.character);
+    } else if (msg.t === "snapshot") {
+      this.handlers.onSnapshot({ tick: msg.tick, players: msg.players, ack: msg.ack, receivedAt: performance.now() });
+    } else if (msg.t === "error") {
+      this.handlers.onStatus(`error: ${msg.code}`);
+      if (msg.code === "invalid_token" || msg.code === "token_expired") localStorage.removeItem(TOKEN_KEY);
+      // Retrying would steal the session back from the tab that owns it, forever.
+      if (msg.code === "session_replaced") this.canRetry = false;
+    }
+  }
+}

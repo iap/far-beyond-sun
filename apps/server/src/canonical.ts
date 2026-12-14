@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Snapshot } from "../shared/protocol";
+import type { Snapshot } from "@far-beyond-the-sun/engine";
 
 /**
  * Locale-free, round-trip-stable number text. `String(n)` is the ECMAScript
