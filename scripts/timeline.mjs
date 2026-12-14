@@ -25,6 +25,7 @@ const GAME_USES = ["setting", "faction", "mechanic", "art", "quest", "mode"];
 
 const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ADR = /^ADR-\d{4}$/;
 
 const TOP_FIELDS = new Set(["version", "world", "updated", "events", "branches"]);
 const EVENT_FIELDS = new Set([
@@ -39,6 +40,7 @@ const EVENT_FIELDS = new Set([
   "games",
   "concepts",
   "open_questions",
+  "game_seed",
   "decided_by",
   "decided_on",
   "decision",
@@ -89,14 +91,22 @@ export function validateTimeline(data, root = ROOT) {
     });
   };
 
-  const validateEventBody = (e, where, { needRank, needEra }) => {
+  const validateEventBody = (e, where, { needRank, needEra, allowCanon = true, skipId = false }) => {
     for (const f of unknown(e, needRank ? EVENT_FIELDS : BRANCH_EVENT_FIELDS)) err(`${where}: unknown field '${f}'`);
-    addId(e.id, where);
+    if (!skipId) addId(e.id, where);
     if (!isString(e.title)) err(`${where}: title is required`);
     if (!EVENT_STATUSES.includes(e.status)) err(`${where}: status must be one of ${EVENT_STATUSES.join(", ")}`);
     if (!isString(e.summary)) err(`${where}: summary is required`);
     if (e.details !== undefined && !isStringArray(e.details)) err(`${where}: details must be an array of strings`);
     if (e.open_questions !== undefined && !isStringArray(e.open_questions)) err(`${where}: open_questions must be an array of strings`);
+    if (e.game_seed !== undefined && !isString(e.game_seed)) err(`${where}: game_seed must be a string`);
+    if (e.status === "canon") {
+      if (!allowCanon) err(`${where}: branch events cannot be canon; promote the branch first`);
+      if (!isString(e.decided_by)) err(`${where}: canon needs decided_by`);
+      if (!isDate(e.decided_on)) err(`${where}: canon needs decided_on (YYYY-MM-DD)`);
+      if (!isString(e.decision)) err(`${where}: canon needs a decision (for example ADR-0003)`);
+      else if (!ADR.test(e.decision)) err(`${where}: decision must name an ADR (ADR-NNNN)`);
+    }
     if (needRank) {
       if (!Number.isInteger(e.rank)) err(`${where}: rank must be an integer`);
       if (!isString(e.era)) err(`${where}: era is required`);
@@ -105,11 +115,6 @@ export function validateTimeline(data, root = ROOT) {
       if (e.concepts !== undefined) {
         if (!isStringArray(e.concepts)) err(`${where}: concepts must be an array of strings`);
         else for (const c of e.concepts) if (!existsSync(join(root, "docs/concepts", `${c}.md`))) err(`${where}: no concept at docs/concepts/${c}.md`);
-      }
-      if (e.status === "canon") {
-        if (!isString(e.decided_by)) err(`${where}: canon needs decided_by`);
-        if (!isDate(e.decided_on)) err(`${where}: canon needs decided_on (YYYY-MM-DD)`);
-        if (!isString(e.decision)) err(`${where}: canon needs a decision (for example ADR-0003)`);
       }
     }
   };
@@ -127,13 +132,13 @@ export function validateTimeline(data, root = ROOT) {
 
   const eventIds = new Set(events.filter(isObject).map((e) => e.id));
   for (const e of events) {
-    if (!isObject(e)) continue;
-    for (const d of e.depends_on ?? []) if (!eventIds.has(d)) err(`event '${e.id}': depends_on '${d}' is not a main-line event`);
+    if (!isObject(e) || !Array.isArray(e.depends_on)) continue;
+    for (const d of e.depends_on) if (!eventIds.has(d)) err(`event '${e.id}': depends_on '${d}' is not a main-line event`);
   }
 
   // Acyclic dependency graph.
   const color = new Map();
-  const graph = new Map(events.filter(isObject).map((e) => [e.id, e.depends_on ?? []]));
+  const graph = new Map(events.filter(isObject).map((e) => [e.id, Array.isArray(e.depends_on) ? e.depends_on : []]));
   const trail = [];
   const visit = (id) => {
     if (color.get(id) === 2) return;
@@ -160,10 +165,11 @@ export function validateTimeline(data, root = ROOT) {
     if (b.notes !== undefined && !isStringArray(b.notes)) err(`${where}: notes must be an array of strings`);
     if (b.open_questions !== undefined && !isStringArray(b.open_questions)) err(`${where}: open_questions must be an array of strings`);
     if (b.events !== undefined && !Array.isArray(b.events)) err(`${where}: events must be an array`);
+    const mergedIds = new Set(Array.isArray(b.decision?.merged) ? b.decision.merged : []);
     (Array.isArray(b.events) ? b.events : []).forEach((be, j) => {
       const bw = `${where} event[${j}]${isObject(be) && be.id ? ` (${be.id})` : ""}`;
       if (!isObject(be)) return err(`${bw} must be an object`);
-      validateEventBody(be, bw, { needRank: false, needEra: false });
+      validateEventBody(be, bw, { needRank: false, needEra: false, allowCanon: false, skipId: mergedIds.has(be.id) });
     });
     if (b.status === "exploring" && !(b.open_questions ?? []).length) warn(`${where}: exploring branch has no open questions`);
     if (b.decision !== null && b.decision !== undefined) {
@@ -211,19 +217,26 @@ export function renderMarkdown(data) {
       out.push("", "Open questions:");
       for (const q of e.open_questions) out.push(`- ${q}`);
     }
+    if (e.game_seed) out.push("", `Game seed: ${e.game_seed}`);
     out.push("");
   }
 
   out.push("## What if", "");
   if (!branches.length) out.push("_No branches yet._", "");
   for (const b of branches) {
+    const merged = new Set(Array.isArray(b.decision?.merged) ? b.decision.merged : []);
     out.push(`### ${b.question}`, "");
     out.push(`Branch: \`${b.id}\` · Status: **${b.status}** · From: ${b.from}`);
     if (b.replaces?.length) out.push(`Replaces: ${b.replaces.join(", ")}`);
     out.push("");
     for (const be of b.events ?? []) {
-      out.push(`- **${be.title}** (\`${be.id}\`): ${be.summary}`);
+      out.push(`- **${be.title}** (\`${be.id}\`)${merged.has(be.id) ? " -- merged into the main line" : ""}: ${be.summary}`);
+      for (const d of be.details ?? []) out.push(`  - ${d}`);
       if (be.game_seed) out.push(`  Game seed: ${be.game_seed}`);
+      if (be.open_questions?.length) {
+        out.push("  Open questions:");
+        for (const q of be.open_questions) out.push(`  - ${q}`);
+      }
     }
     for (const n of b.notes ?? []) out.push(`- ${n}`);
     if (b.open_questions?.length) {
@@ -249,12 +262,76 @@ export function renderMarkdown(data) {
   out.push("## Ideas", "");
   const ideas = [];
   for (const e of events) for (const q of e.open_questions ?? []) ideas.push(`- ${e.id}: ${q}`);
-  for (const b of branches) for (const q of b.open_questions ?? []) ideas.push(`- ${b.id}: ${q}`);
+  for (const b of branches) {
+    const merged = new Set(Array.isArray(b.decision?.merged) ? b.decision.merged : []);
+    for (const be of b.events ?? []) {
+      if (merged.has(be.id)) continue;
+      for (const q of be.open_questions ?? []) ideas.push(`- ${be.id}: ${q}`);
+    }
+    for (const q of b.open_questions ?? []) ideas.push(`- ${b.id}: ${q}`);
+  }
   const noGame = events.filter((e) => !(e.games ?? []).length);
   if (noGame.length) ideas.push(`- Events with no game link: ${noGame.map((e) => e.id).join(", ")}`);
   out.push(...(ideas.length ? ideas : ["_Nothing open._"]), "");
 
   return out.join("\n");
+}
+
+export function promoteBranch(data, id) {
+  const b = (data.branches ?? []).find((x) => x.id === id);
+  if (!b) return { ok: false, error: `no branch '${id}'` };
+  if (b.status === "adopted") return { ok: false, error: `'${id}' is already adopted` };
+  const source = Array.isArray(b.events) ? b.events : [];
+  if (!source.length) return { ok: false, error: `'${id}' has no events to promote` };
+  for (const be of source) {
+    if ((data.events ?? []).some((e) => e.id === be.id)) return { ok: false, error: `event '${be.id}' already exists on the main line` };
+  }
+  const from = (data.events ?? []).find((e) => e.id === b.from);
+  if (!from) return { ok: false, error: `branch '${id}' forks from unknown event '${b.from}'` };
+
+  const promoted = source.map((be, i) => {
+    const p = {
+      id: be.id,
+      title: be.title,
+      rank: 0,
+      era: from.era,
+      status: "proposal",
+      summary: be.summary,
+      details: be.details ?? [],
+      depends_on: [i === 0 ? b.from : source[i - 1].id],
+      games: [],
+      concepts: [],
+      open_questions: be.open_questions ?? [],
+    };
+    if (be.game_seed) p.game_seed = be.game_seed;
+    return p;
+  });
+
+  const ordered = [...data.events].sort((a, c) => a.rank - c.rank);
+  const replacedAt = (b.replaces ?? []).map((r) => ordered.findIndex((e) => e.id === r)).filter((i) => i >= 0);
+  const insertAt = replacedAt.length ? Math.min(...replacedAt) : ordered.findIndex((e) => e.id === b.from) + 1;
+  ordered.splice(insertAt, 0, ...promoted);
+  ordered.forEach((e, i) => {
+    e.rank = (i + 1) * 10;
+  });
+  data.events = ordered;
+
+  const tip = promoted[promoted.length - 1].id;
+  for (const r of b.replaces ?? []) {
+    const ev = data.events.find((e) => e.id === r);
+    if (ev) {
+      ev.status = "alternate";
+      ev.details = [...(ev.details ?? []), `Replaced by branch ${b.id} (${promoted.map((p) => p.id).join(", ")}).`];
+    }
+    for (const e of data.events) {
+      if (e.id === r || !Array.isArray(e.depends_on) || !e.depends_on.includes(r)) continue;
+      e.depends_on = [...new Set(e.depends_on.flatMap((d) => (d === r ? [tip] : [d])))];
+    }
+  }
+
+  b.status = "adopted";
+  b.decision = { status: "adopted", merged: promoted.map((p) => p.id), rationale: "promoted by scripts/timeline.mjs; canon still needs a creator decision" };
+  return { ok: true, merged: b.decision.merged };
 }
 
 function loadTimeline(path = DATA_PATH) {
@@ -323,6 +400,8 @@ function main(argv) {
         console.log(`${e.title} (${e.id}) -- ${e.status}, rank ${e.rank}, era ${e.era}`);
         console.log(e.summary);
         for (const d of e.details ?? []) console.log(`- ${d}`);
+        if (e.game_seed) console.log(`game seed: ${e.game_seed}`);
+        for (const q of e.open_questions ?? []) console.log(`? ${q}`);
         const touching = data.branches.filter((b) => b.from === id || (b.replaces ?? []).includes(id) || (b.events ?? []).some((x) => x.id === id));
         if (touching.length) console.log(`branches: ${touching.map((b) => b.id).join(", ")}`);
         break;
@@ -330,13 +409,21 @@ function main(argv) {
       const b = data.branches.find((x) => x.id === id);
       if (b) {
         console.log(`${b.question} (${b.id}) -- ${b.status}, from ${b.from}`);
-        for (const be of b.events ?? []) console.log(`- ${be.title} (${be.id}): ${be.summary}`);
+        for (const be of b.events ?? []) {
+          console.log(`- ${be.title} (${be.id}): ${be.summary}`);
+          for (const d of be.details ?? []) console.log(`  - ${d}`);
+          if (be.game_seed) console.log(`  game seed: ${be.game_seed}`);
+          for (const q of be.open_questions ?? []) console.log(`  ? ${q}`);
+        }
         break;
       }
       const be = data.branches.flatMap((bb) => (bb.events ?? []).map((x) => ({ bb, x }))).find(({ x }) => x.id === id);
       if (be) {
         console.log(`${be.x.title} (${be.x.id}) -- ${be.x.status}, in ${be.bb.id}`);
         console.log(be.x.summary);
+        for (const d of be.x.details ?? []) console.log(`- ${d}`);
+        if (be.x.game_seed) console.log(`game seed: ${be.x.game_seed}`);
+        for (const q of be.x.open_questions ?? []) console.log(`? ${q}`);
         break;
       }
       console.error(`no event or branch '${id}'`);
@@ -365,48 +452,21 @@ function main(argv) {
     case "promote": {
       const id = args[0];
       if (!id) return usage();
-      const b = data.branches.find((x) => x.id === id);
-      if (!b) {
-        console.error(`no branch '${id}'`);
+      const result = promoteBranch(data, id);
+      if (!result.ok) {
+        console.error(result.error);
         process.exitCode = 1;
         break;
       }
-      if (b.status === "adopted") {
-        console.error(`'${id}' is already adopted`);
+      const { errors } = validateTimeline(data);
+      if (errors.length) {
+        for (const e of errors) console.error(`error: ${e}`);
         process.exitCode = 1;
         break;
       }
-      let rank = Math.max(0, ...data.events.map((e) => e.rank));
-      const merged = [];
-      const era = data.events.find((e) => e.id === b.from)?.era ?? "Branch";
-      for (const be of b.events ?? []) {
-        if (data.events.some((e) => e.id === be.id)) {
-          console.error(`event '${be.id}' already exists on the main line`);
-          process.exitCode = 1;
-          return;
-        }
-        rank += 10;
-        data.events.push({
-          id: be.id,
-          title: be.title,
-          rank,
-          era,
-          status: "proposal",
-          summary: be.summary,
-          details: be.details ?? [],
-          depends_on: [b.from],
-          games: [],
-          concepts: [],
-          open_questions: be.open_questions ?? [],
-        });
-        merged.push(be.id);
-      }
-      b.status = "adopted";
-      b.decision = { status: "adopted", merged, rationale: "promoted by scripts/timeline.mjs; canon still needs a creator decision" };
-      b.events = [];
       writeFileSync(DATA_PATH, `${JSON.stringify(data, null, 2)}\n`);
       writeFileSync(VIEW_PATH, renderMarkdown(data));
-      console.log(`promoted ${merged.length} event(s) from ${id}; canon still needs a creator decision`);
+      console.log(`promoted ${result.merged.length} event(s) from ${id}; canon still needs a creator decision`);
       break;
     }
     default:
