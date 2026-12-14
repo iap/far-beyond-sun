@@ -192,6 +192,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (rec.ws && rec.ws !== ws) {
       const old = rec.ws;
       rec.ws = ws; // bind first: the old socket's close handler must see it is no longer the owner
+      socketPlayer.delete(old); // stop broadcasting to a superseded socket before it closes
       sendError(old, "session_replaced", "another connection resumed this session");
       old.close(4001, "session_replaced");
     }
