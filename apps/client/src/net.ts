@@ -42,6 +42,7 @@ export class RoomClient {
     ws.onerror = () => this.handlers.onStatus("connection error");
     ws.onclose = () => {
       this.authed = false;
+      this.handlers.onStatus("reconnecting…");
       if (!this.stopped) setTimeout(() => this.connect(), 1000);
     };
   }

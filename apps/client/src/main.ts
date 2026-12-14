@@ -40,17 +40,24 @@ const client = new RoomClient(wsUrl(), {
 client.connect();
 
 let lastSent = 0;
+let lastDx = 0;
+let lastDy = 0;
 function frame(now: number): void {
   const dx = keyboard.dx();
   const dy = keyboard.dy();
-  if ((dx !== 0 || dy !== 0) && now - lastSent >= 50) {
+  // Send on change too: releasing every key must reach the server, or the
+  // player keeps moving with the last direction.
+  const changed = dx !== lastDx || dy !== lastDy;
+  if ((changed || dx !== 0 || dy !== 0) && now - lastSent >= 50) {
     client.sendInput(dx, dy);
     lastSent = now;
+    lastDx = dx;
+    lastDy = dy;
   }
   renderer.update(now, me);
   const player = platform.player();
   const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
-  hud.textContent = `${status || "online"} · ${characterName || "no character"} · ${who}`;
+  hud.textContent = `${status || (me ? "online" : "connecting…")} · ${characterName || "no character"} · ${who}`;
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
