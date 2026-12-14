@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
-import { SPEED, TICK_HZ, SIM_VERSION, addPlayer, createRoom, removePlayer, setDirection, snapshot, stepRoom } from "../shared/sim";
+import { SPEED, TICK_HZ, addPlayer, createRoom, removePlayer, setDirection, snapshot, stepRoom } from "../shared/sim";
 import {
   PROTOCOL_VERSION,
   isClientMessage,
@@ -75,7 +75,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const room = createRoom();
   const sessions = new Map<string, SessionRecord>();
   const characters: CharacterStore = { byId: new Map(), byPlayer: new Map() };
-  const cmdLog = createCommandLog(`mmorpg-room-sim-${SIM_VERSION}`, TICK_HZ);
+  const cmdLog = createCommandLog();
   const clients = new Set<WebSocket>();
   const alive = new Map<WebSocket, boolean>();
   const acks = new Map<PlayerId, number>();
@@ -218,6 +218,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   }
 
   wss.on("connection", (ws, req) => {
+    ws.on("error", () => {
+      // Nothing to do here: the 'close' event that follows does the cleanup.
+      // Registered first so a socket rejected below can never emit unhandled.
+    });
     if (!originAllowed(req.headers.origin)) {
       fail(ws, "origin", "origin not allowed");
       return;
@@ -229,9 +233,6 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     let joined = false;
 
     ws.on("pong", () => alive.set(ws, true));
-    ws.on("error", () => {
-      // Nothing to do here: the 'close' event that follows does the cleanup.
-    });
 
     const helloTimer = setTimeout(() => {
       if (playerId === undefined) fail(ws, "hello_timeout", "no hello within the deadline");
@@ -281,6 +282,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         fail(ws, "not_authenticated", "send hello first");
         return;
       }
+      // A replaced connection may still have messages queued: it no longer owns the session.
+      if (sessionRecord?.ws !== ws) return;
       if (rateLimited(playerId)) return;
 
       if (parsed.t === "ping") {

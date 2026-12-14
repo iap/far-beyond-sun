@@ -55,6 +55,7 @@
       function connect() {
         const scheme = location.protocol === "https:" ? "wss" : "ws";
         ws = new WebSocket(`${scheme}://${location.host}`);
+        let replaced = false;
         ws.onopen = () => {
           const token = localStorage.getItem(TOKEN_KEY) || undefined;
           ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello", token }));
@@ -76,13 +77,21 @@
             tick = m.tick;
           } else if (m.t === "error") {
             status = `error: ${m.code}`;
+            if (m.code === "session_replaced") replaced = true;
             if (m.code === "invalid_token" || m.code === "token_expired") {
               localStorage.removeItem(TOKEN_KEY);
               me = null;
             }
           }
         };
-        ws.onclose = () => setTimeout(connect, 1000);
+        ws.onclose = (e) => {
+          // Another tab owns the session now: reconnecting would steal it back forever.
+          if (replaced || e.code === 4001) {
+            status = "session replaced in another tab";
+            return;
+          }
+          setTimeout(connect, 1000);
+        };
       }
       connect();
 
