@@ -10,6 +10,7 @@ Updated: 2026-12-14
 | Rank | Era | Id | Status | Title | Games |
 |---|---|---|---|---|---|
 | 10 | The Meeting | the-meeting | proposal | The Meeting | - |
+| 15 | Enigma | enigma | spine | Enigma, the mother of the made | - |
 | 20 | First Contact | first-contact | spine | First Contact | - |
 | 30 | The First Landing | the-first-landing | spine | The First Landing | - |
 | 40 | Android | android | spine | Android | - |
@@ -34,22 +35,33 @@ Human and alien find one another across the dark: signals and probes, no shared 
 Open questions:
 - Does the alien come in waves, or did one ship land first?
 
+### Enigma, the mother of the made -- enigma
+
+Status: **spine** · Era: Enigma
+After: the-meeting
+
+The first made mind: begun by humans, perfected with alien science, she learns to read the alien language. Every cybernetic mind descends from her.
+
+- Creator direction: Enigma is the mother of the cybernetic, the first AI able to translate the alien language, perfected by alien science long before the android was born.
+
+- Proposal: her perfection came through signal and probe, before any alien landed, and humans called her the Interpreter.
+
+Open questions:
+- Is she still alive, and is the Chip descended from her?
+
 ### First Contact -- first-contact
 
 Status: **spine** · Era: First Contact
-After: the-meeting
+After: enigma
 
-The Interpreter, the first translating mind, renders human and alien speech. For the first time the two peoples can explain themselves to each other.
+Enigma renders human and alien speech. For the first time the two peoples can explain themselves to each other.
 
 - Creator fact: the first AI that could translate human-alien communication shaped the course of the timeline.
 
-- Proposal: humans built and host the Interpreter; the alien side feeds it their own speech. The first shared mind is one people's machine, while the first cross-bred body (the Android) is two peoples' child.
-
-- Trust grows from the translation -- and later breaks on it. The Leaning begins when each people suspects the Interpreter favors another.
+- Trust grows from the translation -- and later breaks on it. The Leaning begins when each people suspects Enigma favors another.
 
 Open questions:
 - Does First Contact mean the first successful translation, or the first attempt at contact?
-- Is the Interpreter still alive in the present, and does the Chip network remember it?
 
 ### The First Landing -- the-first-landing
 
@@ -213,6 +225,7 @@ Open questions:
 ```mermaid
 flowchart TD
   n_the_meeting["The Meeting"]
+  n_enigma["Enigma, the mother of the made"]
   n_first_contact["First Contact"]
   n_the_first_landing["The First Landing"]
   n_android["Android"]
@@ -223,7 +236,8 @@ flowchart TD
   n_the_stilling["The Stilling"]
   n_the_watch["The Watch"]
   n_the_thin_peace["The Thin Peace"]
-  n_the_meeting --> n_first_contact
+  n_the_meeting --> n_enigma
+  n_enigma --> n_first_contact
   n_first_contact --> n_the_first_landing
   n_the_first_landing --> n_android
   n_android --> n_the_plenty
@@ -247,8 +261,8 @@ flowchart TD
 ## Ideas
 
 - the-meeting: Does the alien come in waves, or did one ship land first?
+- enigma: Is she still alive, and is the Chip descended from her?
 - first-contact: Does First Contact mean the first successful translation, or the first attempt at contact?
-- first-contact: Is the Interpreter still alive in the present, and does the Chip network remember it?
 - the-first-landing: Was it one ship or a fleet, and did the alien come to stay?
 - android: Did the alien consent to the experiment, and was it done in peace or already under strain?
 - android: Can androids reproduce, or only copy themselves, and who consents when they do?
@@ -266,4 +280,4 @@ flowchart TD
 - br-quiet-error: Is the peace allowed to rest on a lie, or must it be honestly built by the end?
 - victory-era: Who could win a three-sided war, and what do the other two become?
 - br-no-stilling: Does the story still need the Chip to be a shared thing?
-- Events with no game link: the-meeting, first-contact, the-first-landing, android, the-plenty, the-leaning, the-first-impact, the-long-scar, the-stilling, the-watch
+- Events with no game link: the-meeting, enigma, first-contact, the-first-landing, android, the-plenty, the-leaning, the-first-impact, the-long-scar, the-stilling, the-watch

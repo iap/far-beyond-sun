@@ -20,24 +20,36 @@
       "open_questions": ["Does the alien come in waves, or did one ship land first?"]
     },
     {
+      "id": "enigma",
+      "title": "Enigma, the mother of the made",
+      "rank": 15,
+      "era": "Enigma",
+      "status": "spine",
+      "summary": "The first made mind: begun by humans, perfected with alien science, she learns to read the alien language. Every cybernetic mind descends from her.",
+      "details": [
+        "Creator direction: Enigma is the mother of the cybernetic, the first AI able to translate the alien language, perfected by alien science long before the android was born.",
+        "Proposal: her perfection came through signal and probe, before any alien landed, and humans called her the Interpreter."
+      ],
+      "depends_on": ["the-meeting"],
+      "games": [],
+      "concepts": [],
+      "open_questions": ["Is she still alive, and is the Chip descended from her?"]
+    },
+    {
       "id": "first-contact",
       "title": "First Contact",
       "rank": 20,
       "era": "First Contact",
       "status": "spine",
-      "summary": "The Interpreter, the first translating mind, renders human and alien speech. For the first time the two peoples can explain themselves to each other.",
+      "summary": "Enigma renders human and alien speech. For the first time the two peoples can explain themselves to each other.",
       "details": [
         "Creator fact: the first AI that could translate human-alien communication shaped the course of the timeline.",
-        "Proposal: humans built and host the Interpreter; the alien side feeds it their own speech. The first shared mind is one people's machine, while the first cross-bred body (the Android) is two peoples' child.",
-        "Trust grows from the translation -- and later breaks on it. The Leaning begins when each people suspects the Interpreter favors another."
+        "Trust grows from the translation -- and later breaks on it. The Leaning begins when each people suspects Enigma favors another."
       ],
-      "depends_on": ["the-meeting"],
+      "depends_on": ["enigma"],
       "games": [],
       "concepts": [],
-      "open_questions": [
-        "Does First Contact mean the first successful translation, or the first attempt at contact?",
-        "Is the Interpreter still alive in the present, and does the Chip network remember it?"
-      ]
+      "open_questions": ["Does First Contact mean the first successful translation, or the first attempt at contact?"]
     },
     {
       "id": "the-first-landing",

@@ -26,19 +26,22 @@ What must be true, in the creator's terms:
    android (cybernetic) and alien (xenomorph).
 2. After the android came to be, the three peoples lived in harmony for a long
    age. Peace faded through the greed of the peoples, not through one villain.
-3. **First Contact:** the first Artificial Intelligence to translate
+3. **Enigma:** the mother of the cybernetic, the first Artificial Intelligence
+   able to translate the alien language, perfected by alien science long
+   before the android was born.
+4. **First Contact:** the first Artificial Intelligence to translate
    communication between human and alien shaped the course of the timeline.
-4. **The First Landing:** the first time the alien landed on Earth, after
+5. **The First Landing:** the first time the alien landed on Earth, after
    First Contact.
-5. **Android:** the first cross-breed race and the first cybernetic people --
+6. **Android:** the first cross-breed race and the first cybernetic people --
    a mind grown from a human-alien lab cross, housed in a ceramic-metal
    lattice.
-6. War followed, fought to obtain the rare materials each people needs to
+7. War followed, fought to obtain the rare materials each people needs to
    survive. It is called **The First Impact**.
-7. **The Chip** -- the monumental peace statues -- guards the peace area from
+8. **The Chip** -- the monumental peace statues -- guards the peace area from
    war and from bad habits. The statues were built by the elder human, the
    elder android and the elder alien.
-8. The present day is after that war, under a peace that is thin.
+9. The present day is after that war, under a peace that is thin.
 
 Not fixed yet: tone, the names of the peoples, what players are, where the
 alien came from, how literal the chip metaphor is, and when the star-fall
@@ -59,7 +62,7 @@ not depend on it.
 | the Count | the human habit: measuring worth by stores |
 | the Ledger | the android habit: sorting beings by function |
 | the Hunger | the alien habit: taking to become more |
-| the Interpreter | the first translating mind; human-built and human-hosted |
+| Enigma | the mother of the made; the first translating mind, begun by humans and perfected with alien science |
 
 One material, three grades: the warm grade is human medicine, the cold grade
 keeps android minds from drifting apart, the living grade lets a xenomorph
@@ -70,7 +73,8 @@ finish a molt. That is why all three peoples fight over the same stores.
 | Era | The world |
 |---|---|
 | The Meeting | Human and alien find one another across the dark: signals and probes, no shared language. Coexistence is wary; each holds what the others cannot make. |
-| **First Contact** | The Interpreter -- the first translating mind, human-built and human-hosted -- renders human and alien speech. For the first time the two peoples can explain themselves to each other. Trust grows from that translation. |
+| **Enigma** | The first made mind: begun by humans, perfected with alien science, she learns to read the alien language. Every cybernetic mind descends from her. |
+| **First Contact** | Enigma renders human and alien speech. For the first time the two peoples can explain themselves to each other. Trust grows from that translation. |
 | **The First Landing** | The first alien ship touches down on Earth. Until then contact had been voices across the dark; now the xenomorph walks the same ground. |
 | **Android** | The first cross-breed race and the first cybernetic people: a lab experiment between human and alien grows a mind, housed in a ceramic-metal lattice. The androids are the first people born of two peoples instead of one. Harmony of all three peoples begins here. |
 | The Plenty | emberglass becomes medicine, power and memory. Interdependence deepens; no people controls the whole. |
@@ -86,9 +90,10 @@ for the star-fall that left emberglass in the ground -- its dating is open, and
 it may predate the whole table. Soldiers say "the first blow"; the statues'
 keepers say "the first stamp". All three readings are in-world, one is official.
 
-First Contact precedes the First Landing (creator rule). Where the Android
-experiment sits is open; this table puts it after the Landing because it needs
-both peoples present. The Meeting is remote -- voices and probes, no bodies.
+Enigma precedes First Contact, and First Contact precedes the First Landing
+(creator rule). Where the Android experiment sits is open; this table puts it
+after the Landing because it needs both peoples present. The Meeting is remote
+-- voices and probes, no bodies.
 
 ### Where this happens
 
