@@ -25,10 +25,10 @@
       "rank": 15,
       "era": "Enigma",
       "status": "spine",
-      "summary": "The first made mind: begun by humans, perfected with alien science, she learns to read the alien language. Every cybernetic mind descends from her.",
+      "summary": "The mother of the cybernetic: the first AI able to translate the alien language, perfected with alien science long before the android was born.",
       "details": [
         "Creator direction: Enigma is the mother of the cybernetic, the first AI able to translate the alien language, perfected by alien science long before the android was born.",
-        "Proposal: her perfection came through signal and probe, before any alien landed, and humans called her the Interpreter."
+        "Proposal: humans began her, her perfection came through signal and probe before any alien landed, humans called her the Interpreter, and every cybernetic mind descends from her."
       ],
       "depends_on": ["the-meeting"],
       "games": [],
