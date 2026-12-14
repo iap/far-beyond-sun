@@ -1,3 +1,15 @@
+/**
+ * Whether this frame's direction must be sent to the server.
+ *
+ * A change must always be sent - including the release to (0, 0) - or the
+ * server keeps the last direction and the player never stops. While moving the
+ * direction is resent, so a release lost during a reconnect cannot strand the
+ * player either.
+ */
+export function shouldSendInput(dx: number, dy: number, lastDx: number, lastDy: number): boolean {
+  return dx !== lastDx || dy !== lastDy || dx !== 0 || dy !== 0;
+}
+
 /** Keyboard state sampled once per frame; the caller decides when to send. */
 export class Keyboard {
   private readonly keys = new Set<string>();

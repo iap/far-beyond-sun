@@ -25,6 +25,9 @@ export class RoomClient {
   private seq = 0;
   private authed = false;
   private stopped = false;
+  /** Cleared by an error reconnecting cannot fix: a version mismatch or a session another tab owns. */
+  private canRetry = true;
+  private retryTimer?: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly url: string,
@@ -32,23 +35,44 @@ export class RoomClient {
   ) {}
 
   connect(): void {
+    if (this.retryTimer !== undefined) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+    this.canRetry = true;
     const ws = new WebSocket(this.url);
     this.ws = ws;
     ws.onopen = () => {
       const token = localStorage.getItem(TOKEN_KEY) ?? undefined;
       ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello", token }));
     };
-    ws.onmessage = (event) => this.handle(JSON.parse(event.data as string) as ServerMessage);
+    ws.onmessage = (event) => {
+      let msg: ServerMessage;
+      try {
+        msg = JSON.parse(event.data as string) as ServerMessage;
+      } catch {
+        this.handlers.onStatus("bad message from server");
+        return;
+      }
+      this.handle(msg);
+    };
     ws.onerror = () => this.handlers.onStatus("connection error");
     ws.onclose = () => {
       this.authed = false;
-      this.handlers.onStatus("reconnecting…");
-      if (!this.stopped) setTimeout(() => this.connect(), 1000);
+      if (this.ws !== ws) return; // a newer socket owns the connection
+      if (!this.stopped && this.canRetry) {
+        this.handlers.onStatus("reconnecting…");
+        this.retryTimer = setTimeout(() => this.connect(), 1000);
+      }
     };
   }
 
   stop(): void {
     this.stopped = true;
+    if (this.retryTimer !== undefined) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
     this.ws?.close();
   }
 
@@ -59,6 +83,7 @@ export class RoomClient {
 
   private handle(msg: ServerMessage): void {
     if (msg.v !== PROTOCOL_VERSION) {
+      this.canRetry = false;
       this.handlers.onStatus("protocol mismatch");
       this.ws?.close();
       return;
@@ -72,6 +97,8 @@ export class RoomClient {
     } else if (msg.t === "error") {
       this.handlers.onStatus(`error: ${msg.code}`);
       if (msg.code === "invalid_token" || msg.code === "token_expired") localStorage.removeItem(TOKEN_KEY);
+      // Retrying would steal the session back from the tab that owns it, forever.
+      if (msg.code === "session_replaced") this.canRetry = false;
     }
   }
 }

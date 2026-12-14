@@ -1,7 +1,7 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
 import { RoomClient } from "./net";
 import { ArenaRenderer } from "./renderer";
-import { Keyboard } from "./input";
+import { Keyboard, shouldSendInput } from "./input";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 const hud = document.querySelector<HTMLDivElement>("#hud")!;
@@ -45,10 +45,7 @@ let lastDy = 0;
 function frame(now: number): void {
   const dx = keyboard.dx();
   const dy = keyboard.dy();
-  // Send on change too: releasing every key must reach the server, or the
-  // player keeps moving with the last direction.
-  const changed = dx !== lastDx || dy !== lastDy;
-  if ((changed || dx !== 0 || dy !== 0) && now - lastSent >= 50) {
+  if (shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
     client.sendInput(dx, dy);
     lastSent = now;
     lastDx = dx;
