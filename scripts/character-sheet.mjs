@@ -33,7 +33,6 @@ export const MIN_TYPE = 14;
 /** Apple HIG type roles, in sheet units. Nothing here is below the skill's floor. */
 export const TYPE = {
   micro: 14, // table rows, notes
-  subheadline: 15, // title-block values
   callout: 16, // dimension labels
   title3: 20, // panel titles
   title1: 28, // character name
@@ -223,7 +222,7 @@ function panel(box, code, title, ratio) {
   return parts.join("\n");
 }
 
-function rule(x0, y, x1, cls = "det") {
+function rule(x0, y, x1, cls = "chrome") {
   return `<line class="${cls}" x1="${num(x0)}" y1="${num(y)}" x2="${num(x1)}" y2="${num(y)}"/>`;
 }
 
@@ -754,7 +753,7 @@ function turnaroundPanel(record, d) {
   views.forEach(([label, fn, takesRecord], i) => {
     const c = figCtx(H, centers[i], ground, d.body);
     p.push(fn(c, takesRecord ? record : undefined));
-    p.push(text(centers[i], ground + 26, label, { size: TYPE.subheadline, anchor: "middle", fill: INK.detail, weight: 600, tracking: 2 }));
+    p.push(text(centers[i], ground + 26, label, { size: TYPE.micro, anchor: "middle", fill: INK.detail, weight: 600, tracking: 2 }));
   });
   // depth is the one axis no vertical dimension can show
   const sc = figCtx(H, centers[1], ground, d.body);
@@ -853,7 +852,7 @@ function rigPanel(d) {
   return p.join("\n");
 }
 
-function legendPanel() {
+function legendPanel(form) {
   const box = L.legend;
   const p = [panel(box, "F", "LEGEND")];
   const x = box.x + 16;
@@ -870,8 +869,11 @@ function legendPanel() {
     p.push(`<line class="${cls}" x1="${x}" y1="${y - 4}" x2="${x + 54}" y2="${y - 4}" stroke-width="${w}"${dash}/>`);
     p.push(text(x + 66, y, label, { size: TYPE.micro, fill: INK.detail, tracking: 1 }));
   });
-  p.push(hexagon(x + 27, box.y + 134, 5, "ember"));
-  p.push(text(x + 66, box.y + 138, "EMBERGLASS (HEAT)", { size: TYPE.micro, fill: INK.detail, tracking: 1 }));
+  // Only the marks this sheet actually draws: emberglass exists on the android form.
+  if (form === "android") {
+    p.push(hexagon(x + 27, box.y + 134, 5, "ember"));
+    p.push(text(x + 66, box.y + 138, "EMBERGLASS (HEAT)", { size: TYPE.micro, fill: INK.detail, tracking: 1 }));
+  }
   return p.join("\n");
 }
 
@@ -920,7 +922,7 @@ function titleBlock(record, d, checks) {
   const p = [`<rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" fill="${INK.panel}" stroke="${INK.edge}" stroke-width="1"/>`];
   p.push(text(box.x + 18, box.y + 34, "CHARACTER RECORD", { size: TYPE.micro, fill: INK.dim, weight: 600, tracking: 1.5 }));
   p.push(text(box.x + 18, box.y + 72, clip(record.print.name, 32, box.w - 36), { size: TYPE.title1, weight: 700 }));
-  p.push(rule(box.x + 18, box.y + 88, box.x + box.w - 18, "dimline"));
+  p.push(rule(box.x + 18, box.y + 88, box.x + box.w - 18, "chrome"));
   const acc = record.screen.acceptance;
   const sideOrder = [record.screen.side, ...SIDES.filter((s) => s !== record.screen.side)];
   const rows = [
@@ -947,7 +949,7 @@ function titleBlock(record, d, checks) {
       // Side is reused, not separated: both are on every sheet; the record's side
       // only decides which chip is filled, the other stays outlined.
       fit(v, 15, box.w - 18 - 170 - (k === "SIDE" ? 2 * 18 + 10 : 0), 0, `title block value "${k}"`);
-      p.push(text(box.x + 170, y, v, { size: TYPE.subheadline, fill: INK.line }));
+      p.push(text(box.x + 170, y, v, { size: TYPE.micro, fill: INK.line }));
       if (k === "SIDE")
         sideOrder.forEach((s, i) => {
           const active = s === record.screen.side;
@@ -958,7 +960,7 @@ function titleBlock(record, d, checks) {
     }
   });
   // Equipment is not form: it gets its own block, never a mark on the body.
-  p.push(rule(box.x + 18, box.y + 372, box.x + box.w - 18, "dimline"));
+  p.push(rule(box.x + 18, box.y + 372, box.x + box.w - 18, "chrome"));
   p.push(
     text(box.x + 18, box.y + 390, `EQUIPMENT  (NOT FORM)  -  ${record.screen.items.length}`, { size: TYPE.micro, fill: INK.dim, weight: 600, tracking: 1 }),
   );
@@ -975,7 +977,7 @@ function header() {
   p.push(text(32, 44, "FAR BEYOND THE SUN  -  WORLD DOCS", { size: TYPE.micro, fill: INK.dim, weight: 600, tracking: 1.5 }));
   p.push(text(32, 82, "CHARACTER RECORD SHEET", { size: TYPE.largeTitle, weight: 700 }));
   p.push(text(1568, 44, "GENERATED FROM THE CHARACTER RECORD", { size: TYPE.micro, fill: INK.dim, anchor: "end", tracking: 2 }));
-  p.push(rule(32, 100, 1568, "dimline"));
+  p.push(rule(32, 100, 1568, "chrome"));
   return p.join("\n");
 }
 
@@ -998,6 +1000,7 @@ function style() {
 .lead{fill:none;stroke:${INK.dim};stroke-width:1}
 .dot{fill:${INK.dim}}
 .ground{stroke:${INK.detail};stroke-width:1.6}
+.chrome{fill:none;stroke:${INK.edge};stroke-width:1}
 .ember{fill:none;stroke:${INK.warm};stroke-width:1.3}
 </style>`;
 }
@@ -1006,7 +1009,15 @@ export function renderSheet(record) {
   const errors = validateRecord(record);
   if (errors.length) throw new Error(`invalid record:\n- ${errors.join("\n- ")}`);
   const d = derive(record);
-  const body = [header(), heroPanel(record, d), jointMapPanel(d), turnaroundPanel(record, d), rigPanel(d), specPanel(d), legendPanel()].join("\n");
+  const body = [
+    header(),
+    heroPanel(record, d),
+    jointMapPanel(d),
+    turnaroundPanel(record, d),
+    rigPanel(d),
+    specPanel(d),
+    legendPanel(record.print.body.form),
+  ].join("\n");
   const checks = acceptanceChecks(d, body);
   const failed = checks.filter((c) => !c.ok);
   if (failed.length) throw new Error(`derived acceptance failed: ${failed.map((c) => `${c.key} ${c.value}`).join(", ")}`);
