@@ -6,9 +6,11 @@
 //   node scripts/character-sheet.mjs [record.json] [outDir]
 //   node scripts/character-sheet.mjs --check        fail if the SVG is stale
 //
-// The record shape is engine/src/protocol.ts Character, plus an optional
-// `appearance` block. `appearance` is a proposal: the wire protocol does not
-// carry it, and nothing here is canon until the creator keeps it.
+// The record shape is validated by validateRecord below: a `print` layer
+// (slug, name, archetype, emblem, body{form, gender, heightM}) that reaches
+// paper, and a `screen` layer (id, level, xp, items, stats, side, acceptance)
+// that is runtime state and review. docs/world/characters/README.md shows a
+// worked example; an engine Character alone is not a valid record.
 import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1069,12 +1071,13 @@ function main() {
   const args = process.argv.slice(2);
   const check = args.includes("--check");
   const rest = args.filter((a) => a !== "--check");
-  // --check with no record checks the whole set: one record is not the artifact.
-  if (check && rest.length === 0) {
+  // No record means the whole set, for render and --check alike: one record
+  // is not the artifact, and the stale-file message points at this command.
+  if (rest.length === 0) {
     const dir = dirname(DEFAULT_RECORD);
     const codes = readdirSync(dir)
       .filter((f) => f.endsWith(".json"))
-      .map((f) => one(join(dir, f), dir, true));
+      .map((f) => one(join(dir, f), dir, check));
     process.exitCode = codes.some(Boolean) ? 1 : 0;
     return;
   }

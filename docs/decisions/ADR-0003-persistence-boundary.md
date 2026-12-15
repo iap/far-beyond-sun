@@ -3,9 +3,10 @@
 Status: **accepted** (creator direction, accepted on consolidation, 2026-12-16)
 Date: 2026-12-14
 Implementation: boundary accepted; the durable store is not yet landed. The
-server still runs the in-memory implementation behind this seam
-(`apps/server/README.md`), so a restart still wipes state until the SQLite
-store and its restart test land.
+server still keeps sessions, characters and id counters in direct in-memory
+maps inside `startServer` — the `Store` interface below is the planned seam,
+not code that exists yet — so a restart still wipes state until the interface,
+the SQLite store and its restart test land.
 Related: [0001](ADR-0001-authoritative-server.md),
 [../architecture/MMORPG-RUNTIME.md](../architecture/MMORPG-RUNTIME.md),
 [../concepts/far-beyond-the-sun.md](../concepts/far-beyond-the-sun.md)
