@@ -25,6 +25,7 @@ import { record, type CommandLog } from "./command-log";
 import {
   ACTIVITY_CAPACITY,
   ACTIVITY_KIND,
+  ACTIVITY_TICKS,
   CHAT_HISTORY,
   HUB_CAPACITY,
   HUB_ID,
@@ -57,7 +58,7 @@ const MAX_CATCH_UP_MS = 250;
 
 export interface StartOptions {
   port?: number;
-  /** Players in the hub. Activities cap at ACTIVITY_CAPACITY each. */
+  /** Players in the hub. Each activity caps at `activityCapacity`. */
   maxPlayers?: number;
   /** Exact allowed origins. Omitted: only this server's own localhost origins. */
   allowedOrigins?: string[];
@@ -91,7 +92,6 @@ interface SessionRecord {
 
 interface CharacterStore {
   byId: Map<CharacterId, Character>;
-  byPlayer: Map<PlayerId, CharacterId>;
 }
 
 const ARCHETYPES = [{ id: "spark", stats: { hp: 100, damage: 10, speed: SPEED } }];
@@ -101,7 +101,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const maxPlayers = opts.maxPlayers ?? HUB_CAPACITY;
   const helloTimeoutMs = opts.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
   const sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
-  const activityTicks = opts.activityTicks ?? 30 * TICK_HZ;
+  const activityTicks = opts.activityTicks ?? ACTIVITY_TICKS;
   const activityCapacity = opts.activityCapacity ?? ACTIVITY_CAPACITY;
 
   const hub = createHub();
@@ -110,7 +110,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const sessions = new Map<string, SessionRecord>();
   const sessionByPlayer = new Map<PlayerId, SessionRecord>();
   const socketsByPlayer = new Map<PlayerId, WebSocket>();
-  const characters: CharacterStore = { byId: new Map(), byPlayer: new Map() };
+  const characters: CharacterStore = { byId: new Map() };
   const clients = new Set<WebSocket>();
   const alive = new Map<WebSocket, boolean>();
   const acks = new Map<PlayerId, number>();
@@ -183,7 +183,6 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     sessions.delete(token);
     sessionByPlayer.delete(rec.session.playerId);
     characters.byId.delete(rec.session.characterId);
-    characters.byPlayer.delete(rec.session.playerId);
   }
 
   function createCharacter(id: CharacterId, n: number): Character {
@@ -420,7 +419,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         return;
       }
       const id = `act-${nextActivity++}`;
-      target = createActivity(id, nextActivity, activityTicks);
+      target = createActivity(id, activityTicks);
       activities.set(id, target);
       rooms.set(id, target);
     }
@@ -442,7 +441,6 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       const playerId = `p_${nextPlayer++}`;
       const characterId = `c_${nextCharacter++}`;
       characters.byId.set(characterId, createCharacter(characterId, nextCharacter - 1));
-      characters.byPlayer.set(playerId, characterId);
       rec = {
         session: { token: randomBytes(32).toString("base64url"), playerId, characterId, roomId: HUB_ID },
         expiresAt: Date.now() + sessionTtlMs,
@@ -549,6 +547,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         const room = rooms.get(rec.session.roomId)!;
         send(ws, { v: PROTOCOL_VERSION, t: "welcome", session: rec.session, character, tick: room.world.tick, snapshot: snapshot(room.world) });
         sendRoom(ws, room);
+        // The history was kept for joiners and reconnects, not only for live chat.
+        for (const line of room.chat) send(ws, { v: PROTOCOL_VERSION, t: "chat", from: line.from, text: line.text, tick: line.tick });
         broadcastRoomInfo(room, playerId);
         // A finished activity may still hold this player while the hub was full.
         if (room.kind === "activity" && room.activity?.finished) tryEnterHub(rec);

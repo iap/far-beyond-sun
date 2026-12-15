@@ -111,7 +111,17 @@ export function isClientMessage(value: unknown): value is ClientMessage {
     return m.token === undefined || (typeof m.token === "string" && m.token.length > 0 && m.token.length <= MAX_TOKEN_LENGTH);
   }
   if (m.t === "input") {
-    return typeof m.seq === "number" && Number.isInteger(m.seq) && m.seq > 0 && typeof m.dx === "number" && typeof m.dy === "number";
+    // A number that is not a safe integer or not finite would poison the
+    // monotonic sequence or the direction for the rest of the session.
+    return (
+      typeof m.seq === "number" &&
+      Number.isSafeInteger(m.seq) &&
+      m.seq > 0 &&
+      typeof m.dx === "number" &&
+      Number.isFinite(m.dx) &&
+      typeof m.dy === "number" &&
+      Number.isFinite(m.dy)
+    );
   }
   if (m.t === "chat") {
     return typeof m.text === "string" && m.text.length > 0 && m.text.length <= MAX_CHAT_LENGTH;

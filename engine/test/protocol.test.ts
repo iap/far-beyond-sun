@@ -25,6 +25,9 @@ describe("wire protocol", () => {
     expect(isClientMessage({ v, t: "input", seq: 0, dx: 0, dy: 0 })).toBe(false);
     expect(isClientMessage({ v, t: "input", seq: 1.5, dx: 0, dy: 0 })).toBe(false);
     expect(isClientMessage({ v, t: "input", seq: 1, dx: "1", dy: 0 })).toBe(false);
+    expect(isClientMessage({ v, t: "input", seq: Number.MAX_SAFE_INTEGER + 1, dx: 0, dy: 0 })).toBe(false);
+    expect(isClientMessage({ v, t: "input", seq: 1, dx: Number.NaN, dy: 0 })).toBe(false);
+    expect(isClientMessage({ v, t: "input", seq: 1, dx: 0, dy: Number.POSITIVE_INFINITY })).toBe(false);
     expect(isClientMessage({ v, t: "group", with: "" })).toBe(false);
     expect(isClientMessage({ v, t: "group_accept", from: 2 })).toBe(false);
     expect(isClientMessage({ v, t: "group_decline", from: "" })).toBe(false);

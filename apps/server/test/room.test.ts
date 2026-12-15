@@ -222,6 +222,16 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => b.messages.some((m) => m.t === "chat" && m.text === "hello room"));
   });
 
+  it("replays the recent chat to a player who joins later", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "earlier words" }));
+    await waitFor(() => a.messages.some((m) => m.t === "chat" && m.text === "earlier words"));
+
+    const b = await connect(server.port);
+    await waitFor(() => b.messages.some((m) => m.t === "chat" && m.text === "earlier words"));
+  });
+
   it("launches a group into an activity and returns to the hub with xp", async () => {
     server = await startServer({ port: 0, activityTicks: 90 });
     const a = await connect(server.port);
@@ -362,7 +372,7 @@ describe("mmorpg room prototype", () => {
   });
 
   it("keeps an activity score across a disconnect", () => {
-    const room = createActivity("act-1", 1, 600);
+    const room = createActivity("act-1", 600);
     joinRoom(room, "p_1");
     room.activity!.scores.set("p_1", 7);
     leaveRoom(room, "p_1");
@@ -371,7 +381,7 @@ describe("mmorpg room prototype", () => {
   });
 
   it("steps three rooms with sixteen players under the 8 ms p99 budget", () => {
-    const rooms = [createHub(), createActivity("act-1", 1, 600), createActivity("act-2", 2, 600)];
+    const rooms = [createHub(), createActivity("act-1", 600), createActivity("act-2", 600)];
     let n = 0;
     for (const room of rooms) {
       const count = room.kind === "hub" ? 8 : 4;

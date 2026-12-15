@@ -45,6 +45,8 @@ export class RoomClient {
   private stopped = false;
   /** Cleared by an error reconnecting cannot fix: a version mismatch or a session another tab owns. */
   private canRetry = true;
+  /** Grows while the server stays unreachable, so a full room is not hammered once a second. */
+  private retryDelay = 1000;
   private retryTimer?: ReturnType<typeof setTimeout>;
 
   constructor(
@@ -80,7 +82,8 @@ export class RoomClient {
       if (this.ws !== ws) return; // a newer socket owns the connection
       if (!this.stopped && this.canRetry) {
         this.handlers.onStatus("reconnecting…");
-        this.retryTimer = setTimeout(() => this.connect(), 1000);
+        this.retryTimer = setTimeout(() => this.connect(), this.retryDelay);
+        this.retryDelay = Math.min(this.retryDelay * 2, 10_000);
       }
     };
   }
@@ -133,6 +136,7 @@ export class RoomClient {
     }
     if (msg.t === "welcome") {
       this.authed = true;
+      this.retryDelay = 1000; // a working connection resets the backoff
       localStorage.setItem(TOKEN_KEY, msg.session.token);
       this.handlers.onWelcome(msg.session, msg.character);
     } else if (msg.t === "room") {

@@ -1,4 +1,5 @@
 import {
+  ARENA,
   SIM_VERSION,
   TICK_HZ,
   addPlayer,
@@ -15,7 +16,8 @@ export const HUB_ID: RoomId = "hub-1";
 export const ACTIVITY_KIND = "spar";
 export const ACTIVITY_CAPACITY = 4;
 export const HUB_CAPACITY = 8;
-export const ARENA_CENTER = 500;
+/** The beacon sits at the arena center, so it follows the engine's size. */
+export const ARENA_CENTER = ARENA / 2;
 export const BEACON_RADIUS = 80;
 export const ACTIVITY_TICKS = 30 * TICK_HZ;
 export const MAX_ACTIVITIES = 2;
@@ -31,7 +33,6 @@ export interface ChatLine {
 
 export interface ActivityState {
   kind: string;
-  seed: number;
   /** In this room's own tick, so the room stays self-contained. */
   endsAtTick: number;
   /** Beacons held, one point per tick inside the beacon. */
@@ -66,7 +67,7 @@ export function createHub(): Room {
   };
 }
 
-export function createActivity(id: RoomId, seed: number, ticks: number): Room {
+export function createActivity(id: RoomId, ticks: number): Room {
   return {
     id,
     kind: "activity",
@@ -76,7 +77,7 @@ export function createActivity(id: RoomId, seed: number, ticks: number): Room {
     invites: new Map(),
     chat: [],
     log: createCommandLog(`mmorpg-room-sim-${SIM_VERSION}`, TICK_HZ),
-    activity: { kind: ACTIVITY_KIND, seed, endsAtTick: ticks, scores: new Map(), finished: false },
+    activity: { kind: ACTIVITY_KIND, endsAtTick: ticks, scores: new Map(), finished: false },
   };
 }
 
