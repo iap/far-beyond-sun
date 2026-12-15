@@ -1,0 +1,31 @@
+{
+  "print": {
+    "slug": "wanderer-01",
+    "name": "Wanderer-1",
+    "archetype": "spark",
+    "body": {
+      "form": "human",
+      "gender": "male",
+      "heightM": 1.8
+    },
+    "emblem": "spark"
+  },
+  "screen": {
+    "id": "c_1",
+    "side": "blue",
+    "level": 1,
+    "xp": 0,
+    "items": [],
+    "stats": {
+      "hp": 100,
+      "damage": 10,
+      "speed": 220
+    },
+    "acceptance": {
+      "silhouette": "pass",
+      "camera": "pass",
+      "lod": "n/a",
+      "reviewer": "iap"
+    }
+  }
+}

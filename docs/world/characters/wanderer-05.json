@@ -1,0 +1,31 @@
+{
+  "print": {
+    "slug": "wanderer-05",
+    "name": "Wanderer-5",
+    "archetype": "spark",
+    "body": {
+      "form": "alien",
+      "gender": "male",
+      "heightM": 1.8
+    },
+    "emblem": "spark"
+  },
+  "screen": {
+    "id": "c_5",
+    "side": "blue",
+    "level": 1,
+    "xp": 0,
+    "items": [],
+    "stats": {
+      "hp": 100,
+      "damage": 10,
+      "speed": 220
+    },
+    "acceptance": {
+      "silhouette": "pass",
+      "camera": "pass",
+      "lod": "n/a",
+      "reviewer": "iap"
+    }
+  }
+}

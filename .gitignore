@@ -35,6 +35,9 @@ venv/
 *.tgz
 *.zip
 
+# Generated sheet previews (local renders, not checked by --check)
+docs/world/characters/*.png
+
 # OpenGame
 .opengame/
 

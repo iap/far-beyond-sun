@@ -44,6 +44,11 @@ jobs:
           npm run timeline:check
           node scripts/timeline.mjs render --check
 
+      - name: Check the character sheets
+        run: |
+          npm run test:character-sheet
+          npm run character-sheet:check
+
   lint-workflows:
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -22,7 +22,10 @@
     "timeline": "node scripts/timeline.mjs",
     "timeline:check": "node scripts/timeline.mjs check",
     "timeline:render": "node scripts/timeline.mjs render",
-    "test:timeline": "node --test scripts/timeline.test.mjs"
+    "test:timeline": "node --test scripts/timeline.test.mjs",
+    "character-sheet": "node scripts/character-sheet.mjs",
+    "character-sheet:check": "node scripts/character-sheet.mjs --check",
+    "test:character-sheet": "node --test scripts/character-sheet.test.mjs"
   },
   "devDependencies": {
     "prettier": "^3.6.2"
