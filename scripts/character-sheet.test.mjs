@@ -1,9 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { DEFAULT_RECORD, PX_PER_M, TYPE, acceptanceChecks, clip, derive, estW, jointsOf, renderSheet, validateRecord } from "./character-sheet.mjs";
+import {
+  DEFAULT_RECORD,
+  PX_PER_M,
+  TYPE,
+  acceptanceChecks,
+  clip,
+  derive,
+  estW,
+  jointsOf,
+  renderSheet,
+  validateRecord,
+  writeAtomic,
+} from "./character-sheet.mjs";
 
 const record = () => JSON.parse(readFileSync(DEFAULT_RECORD, "utf8"));
 const withBody = (body) => {
@@ -14,6 +27,15 @@ const withScreen = (screen) => {
   const r = record();
   return { ...r, screen: { ...r.screen, ...screen } };
 };
+
+test("writeAtomic writes the full content and leaves no temp file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sheet-atomic-"));
+  const path = join(dir, "wanderer-01.svg");
+  writeAtomic(path, "<svg>one</svg>");
+  writeAtomic(path, "<svg>two</svg>");
+  assert.equal(readFileSync(path, "utf8"), "<svg>two</svg>");
+  assert.deepEqual(readdirSync(dir), ["wanderer-01.svg"]);
+});
 
 test("the committed record is valid", () => {
   assert.deepEqual(validateRecord(record()), []);

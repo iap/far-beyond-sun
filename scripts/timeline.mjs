@@ -11,11 +11,18 @@
 //   node scripts/timeline.mjs promote <branch-id>   merge a branch as proposals
 //
 // Only the creator grants canon: promote never sets status to canon.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Write via a sibling temp file + rename, so a crash never truncates the target. */
+export function writeAtomic(path, content) {
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, content);
+  renameSync(tmp, path);
+}
 export const DATA_PATH = process.env.TIMELINE_DATA ? resolve(process.env.TIMELINE_DATA) : join(ROOT, "docs/world/timeline.json");
 export const VIEW_PATH = process.env.TIMELINE_VIEW ? resolve(process.env.TIMELINE_VIEW) : join(ROOT, "docs/world/TIMELINE.md");
 
@@ -402,7 +409,7 @@ function main(argv) {
         } else console.log("TIMELINE.md is up to date");
         return;
       }
-      writeFileSync(VIEW_PATH, md);
+      writeAtomic(VIEW_PATH, md);
       console.log(`wrote ${VIEW_PATH.slice(ROOT.length + 1)}`);
       break;
     }
@@ -478,8 +485,8 @@ function main(argv) {
         process.exitCode = 1;
         break;
       }
-      writeFileSync(DATA_PATH, `${JSON.stringify(data, null, 2)}\n`);
-      writeFileSync(VIEW_PATH, renderMarkdown(data));
+      writeAtomic(DATA_PATH, `${JSON.stringify(data, null, 2)}\n`);
+      writeAtomic(VIEW_PATH, renderMarkdown(data));
       console.log(`promoted ${result.merged.length} event(s) from ${id}; canon still needs a creator decision`);
       break;
     }

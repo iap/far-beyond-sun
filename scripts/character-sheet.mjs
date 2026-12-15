@@ -9,11 +9,18 @@
 // The record shape is engine/src/protocol.ts Character, plus an optional
 // `appearance` block. `appearance` is a proposal: the wire protocol does not
 // carry it, and nothing here is canon until the creator keeps it.
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Write via a sibling temp file + rename, so a crash never truncates the target. */
+export function writeAtomic(path, content) {
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, content);
+  renameSync(tmp, path);
+}
 export const DEFAULT_RECORD = join(ROOT, "docs/world/characters/wanderer-01.json");
 
 /** Sheet scale: every view is drawn from this, and labels its own ratio. */
@@ -1053,7 +1060,7 @@ function one(recordPath, outDir, check) {
     console.log(`fresh: ${out}`);
     return 0;
   }
-  writeFileSync(out, svg);
+  writeAtomic(out, svg);
   console.log(`wrote ${out}`);
   return 0;
 }
