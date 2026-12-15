@@ -1,0 +1,31 @@
+{
+  "print": {
+    "slug": "wanderer-06",
+    "name": "Wanderer-6",
+    "archetype": "spark",
+    "body": {
+      "form": "alien",
+      "gender": "female",
+      "heightM": 1.66
+    },
+    "emblem": "spark"
+  },
+  "screen": {
+    "id": "c_6",
+    "side": "blue",
+    "level": 1,
+    "xp": 0,
+    "items": [],
+    "stats": {
+      "hp": 100,
+      "damage": 10,
+      "speed": 220
+    },
+    "acceptance": {
+      "silhouette": "pass",
+      "camera": "pass",
+      "lod": "n/a",
+      "reviewer": "iap"
+    }
+  }
+}
