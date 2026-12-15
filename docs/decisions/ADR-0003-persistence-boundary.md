@@ -1,0 +1,83 @@
+# ADR 0003: Persistence boundary for the world server
+
+Status: **proposed**
+Date: 2026-12-14
+Related: [0001](ADR-0001-authoritative-server.md),
+[../architecture/MMORPG-RUNTIME.md](../architecture/MMORPG-RUNTIME.md),
+[../concepts/far-beyond-the-sun.md](../concepts/far-beyond-the-sun.md)
+
+## Context
+
+The authoritative server keeps sessions, characters, xp and every room's
+command log in memory: a restart wipes them (`apps/server/README.md`). The first
+slice was deliberately in-memory, but the prototype now levels characters, and
+the client keeps a bearer token in `localStorage` that outlives the process. The
+id counters (`p_1`, `c_1`, `act_1`) also restart from one, so ids would collide
+the moment anything is written to disk. The boundary has to be decided before
+the data structures harden.
+
+## Decision
+
+**Persist the world layer; keep rooms ephemeral.**
+
+Durable, surviving a restart:
+
+- Character records: id, owning player id, name, archetype, level, xp, items,
+  stats.
+- Sessions: the token stored as a hash (SHA-256), with player id, character id,
+  room hint and expiry.
+- Monotonic counters for player, character, activity and group ids.
+
+Ephemeral, rebuilt on restart:
+
+- Rooms, groups, invites, chat, activity scores and in-flight command logs. A
+  finished room's log may be flushed to disk for audit, but no gameplay
+  decision reads it back.
+
+Rules:
+
+- **One writer.** Only the authoritative server touches the store; clients
+  never do.
+- **One seam.** The store sits behind a small interface so the slice can ship
+  with an in-memory implementation and switch to SQLite without touching the
+  room code:
+
+  ```ts
+  interface Store {
+    nextId(kind: "player" | "character" | "activity" | "group"): number;
+    loadCharacter(id: CharacterId): Character | undefined;
+    saveCharacter(character: Character): void;
+    createSession(tokenHash: string, session: Session, expiresAt: number): void;
+    findSession(tokenHash: string): { session: Session; expiresAt: number } | undefined;
+    revokeSession(tokenHash: string): void;
+  }
+  ```
+
+- **No regressions.** A restart must not lower a level, remove an owned item or
+  invalidate a live token.
+- **Secrets stay secrets.** Tokens are hashed at rest, never logged, never in a
+  URL.
+- **Write at boundaries, not per tick.** Sessions and characters are saved on
+  hello, result and disconnect; the 60 Hz loop never touches the store.
+
+## Consequences
+
+- Progress and login survive a deploy; rooms do not, which matches the concept
+  (activities are instanced, the world persists).
+- The server gains one dependency and a schema version to migrate.
+- Tests keep using the in-memory store; the durable one needs a restart test
+  that kills and restarts the process.
+- Durable counters mean ids never collide across restarts.
+- Character writes are small and infrequent, so tick performance is unchanged.
+
+## Alternatives
+
+- **Stay in-memory:** rejected past the slice; every restart is data loss and
+  every token a dead end.
+- **Snapshot the whole process to a JSON file:** simple, but it rewrites
+  everything per save, has no transaction or concurrent-writer story, and one
+  corrupt file loses all state.
+- **PostgreSQL now:** right for many shards, but one process and one slice do
+  not earn it; SQLite behind the same interface is a later swap.
+- **Persist rooms and match state too:** rejected; match state is derived,
+  ephemeral and already reproducible from the command log.
