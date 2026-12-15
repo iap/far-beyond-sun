@@ -19,9 +19,11 @@ send intent only.
 
 ## What it does not do
 
-- No persistence: tokens, characters and xp live in memory and die with the
+- No persistence yet: tokens, characters and xp live in memory and die with the
   process. The client keeps its token in `localStorage`, gets `invalid_token`
-  after a restart and starts a new identity.
+  after a restart and starts a new identity. The boundary is decided in
+  ADR 0003 (durable world layer behind a `Store` seam, rooms ephemeral); the
+  durable implementation and its restart test are still to land.
 - No matchmaking queue, guilds or trade; grouping is by explicit player id from
   the hub.
 - One activity kind only, and no client prediction, delta compression or

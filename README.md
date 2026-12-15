@@ -33,7 +33,7 @@ repository.
 | `apps/<name>/` | Deployable client and server |
 | `prototypes/<slug>/` | Concept prototypes (none today) |
 | `games/<slug>/` | Where a promoted game ships (none today) |
-| `scripts/` | Repository tooling (the story timeline) |
+| `scripts/` | Repository tooling (story timeline, character record sheets) |
 
 ## Development
 

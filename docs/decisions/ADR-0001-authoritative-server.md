@@ -1,6 +1,6 @@
 # ADR 0001: Server-authoritative MMORPG simulation
 
-Status: **proposed**
+Status: **accepted** (creator direction, accepted on consolidation, 2026-12-16)
 Date: 2026-12-14
 Related: [../architecture/MMORPG-RUNTIME.md](../architecture/MMORPG-RUNTIME.md)
 

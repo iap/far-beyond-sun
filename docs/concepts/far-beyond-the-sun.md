@@ -68,7 +68,10 @@ together, talk, form a group and launch an activity, then come back changed.
 - One hub map and one activity arena.
 - One character archetype with one ability.
 - Basic chat and grouping.
-- In-memory state only. No database in the slice; a restart wipes it.
+- In-memory state only for now; a restart wipes it. The persistence boundary
+  is decided (ADR 0003: durable world layer behind a Store seam, ephemeral
+  rooms) but the durable store is not yet implemented, so metric 1's
+  "persistent progress" is not measurable until it lands.
 - Explicitly out of scope: open world, guilds, trade, auction house, quests,
   matchmaking queue, accounts beyond a server-issued token, client prediction
   beyond the local player.

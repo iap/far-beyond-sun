@@ -1,7 +1,11 @@
 # ADR 0003: Persistence boundary for the world server
 
-Status: **proposed**
+Status: **accepted** (creator direction, accepted on consolidation, 2026-12-16)
 Date: 2026-12-14
+Implementation: boundary accepted; the durable store is not yet landed. The
+server still runs the in-memory implementation behind this seam
+(`apps/server/README.md`), so a restart still wipes state until the SQLite
+store and its restart test land.
 Related: [0001](ADR-0001-authoritative-server.md),
 [../architecture/MMORPG-RUNTIME.md](../architecture/MMORPG-RUNTIME.md),
 [../concepts/far-beyond-the-sun.md](../concepts/far-beyond-the-sun.md)
