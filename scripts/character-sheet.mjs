@@ -325,7 +325,7 @@ function legFront(c, s, view = "front") {
   p.push(poly(limb(c, [s * 0.052, F.knee], [s * 0.046, F.ankle], 0.062 * k, 0.04 * k)));
   const ax = s * 0.046;
   p.push(
-    `<path class="sil" d="M${num(sx(c, ax - 0.036))},${num(sy(c, 0))} L${num(sx(c, ax - 0.036))},${num(sy(c, F.ankle))} L${num(sx(c, ax + 0.036))},${num(sy(c, F.ankle))} L${num(sx(c, ax + 0.036))},${num(sy(c, 0))}"/>`,
+    `<path class="sil" d="M${num(sx(c, ax - 0.02))},${num(sy(c, F.ankle))} L${num(sx(c, ax - 0.036))},${num(sy(c, 0.012))} Q${num(sx(c, ax - 0.036))},${num(sy(c, 0))} ${num(sx(c, ax - 0.028))},${num(sy(c, 0))} L${num(sx(c, ax + 0.028))},${num(sy(c, 0))} Q${num(sx(c, ax + 0.036))},${num(sy(c, 0))} ${num(sx(c, ax + 0.036))},${num(sy(c, 0.012))} L${num(sx(c, ax + 0.02))},${num(sy(c, F.ankle))}"/>`,
   );
   if (form === "human") {
     if (view === "front") {
@@ -356,26 +356,33 @@ function legFront(c, s, view = "front") {
 
 function handFront(c, s, back = false) {
   const hx = s * c.body.handX;
+  const X = (f) => sx(c, hx + f);
+  const Y = (f) => sy(c, f);
   const p = [];
-  // open palm: the wrist is open, the finger roots continue its lower edge
-  p.push(
-    `<path class="sil" d="M${num(sx(c, hx - 0.014))},${num(sy(c, 0.468))} L${num(sx(c, hx - 0.016))},${num(sy(c, 0.432))} L${num(sx(c, hx + 0.016))},${num(sy(c, 0.432))} L${num(sx(c, hx + 0.014))},${num(sy(c, 0.468))} Z"/>`,
-  );
-  // four fingers as capsules of different length, rooted on the palm edge
-  const tips = [0.404, 0.397, 0.4, 0.408];
-  for (let i = 0; i < 4; i++) {
-    const fx = hx + (-0.012 + i * 0.008);
-    p.push(
-      `<rect class="det" x="${num(sx(c, fx - 0.0035))}" y="${num(sy(c, 0.432))}" width="${num(0.007 * c.H)}" height="${num((0.432 - tips[i]) * c.H)}" rx="${num(0.0035 * c.H)}"/>`,
-    );
-    if (back)
+  // One outline: wrist, palm, then four fingers with notches between them.
+  const root = 0.433;
+  const notch = 0.424;
+  const fx = [-0.0125, -0.0045, 0.0035, 0.0115];
+  const tips = [0.406, 0.399, 0.396, 0.402];
+  const hw = 0.0032;
+  let d = `M${num(X(-0.013))},${num(Y(0.468))} L${num(X(-0.0155))},${num(Y(root))}`;
+  fx.forEach((x, i) => {
+    d += ` L${num(X(x - hw))},${num(Y(tips[i] + 0.004))} Q${num(X(x))},${num(Y(tips[i] - 0.004))} ${num(X(x + hw))},${num(Y(tips[i] + 0.004))}`;
+    d += i < fx.length - 1 ? ` L${num(X(x + hw))},${num(Y(notch))} L${num(X(fx[i + 1] - hw))},${num(Y(notch))}` : ` L${num(X(x + hw))},${num(Y(root))}`;
+  });
+  d += ` L${num(X(0.013))},${num(Y(0.468))} Z`;
+  p.push(`<path class="sil" d="${d}"/>`);
+  if (back) {
+    // dorsal side: wrist crease and knuckle arcs, no palm lines
+    p.push(`<line class="det" x1="${num(X(-0.013))}" y1="${num(Y(0.458))}" x2="${num(X(0.013))}" y2="${num(Y(0.458))}"/>`);
+    for (const x of fx)
       p.push(
-        `<path class="det" d="M${num(sx(c, fx - 0.0035))},${num(sy(c, 0.428))} Q${num(sx(c, fx))},${num(sy(c, 0.424))} ${num(sx(c, fx + 0.0035))},${num(sy(c, 0.428))}"/>`,
+        `<path class="det" d="M${num(X(x - hw))},${num(Y(root - 0.004))} Q${num(X(x))},${num(Y(root - 0.009))} ${num(X(x + hw))},${num(Y(root - 0.004))}"/>`,
       );
   }
-  // thumb: two segments on the medial side
+  // thumb: a closed shape rooted on the palm edge, not a floating stroke
   p.push(
-    `<path class="det" stroke-width="${num(0.004 * c.H)}" stroke-linecap="round" d="M${num(sx(c, hx - s * 0.014))},${num(sy(c, 0.45))} L${num(sx(c, hx - s * 0.024))},${num(sy(c, 0.438))} L${num(sx(c, hx - s * 0.026))},${num(sy(c, 0.425))}"/>`,
+    `<path class="sil" d="M${num(X(-s * 0.0155))},${num(Y(0.456))} L${num(X(-s * 0.024))},${num(Y(0.445))} Q${num(X(-s * 0.029))},${num(Y(0.438))} ${num(X(-s * 0.0255))},${num(Y(0.431))} L${num(X(-s * 0.0145))},${num(Y(0.442))} Z"/>`,
   );
   return p.join("\n");
 }
