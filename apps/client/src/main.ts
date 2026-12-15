@@ -107,7 +107,10 @@ let lastSent = 0;
 let lastDx = 0;
 let lastDy = 0;
 function frame(now: number): void {
-  const typing = document.activeElement === chatInput;
+  // Any focused form control owns the keyboard: arrows in the target select
+  // must not also move the character.
+  const focus = document.activeElement;
+  const typing = focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement;
   const dx = typing ? 0 : keyboard.dx();
   const dy = typing ? 0 : keyboard.dy();
   if (shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
