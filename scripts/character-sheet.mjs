@@ -18,7 +18,7 @@ export const DEFAULT_RECORD = join(ROOT, "docs/world/characters/wanderer-01.json
 
 /** Sheet scale: every view is drawn from this, and labels its own ratio. */
 export const PX_PER_M = 300;
-export const CANVAS = { w: 1600, h: 1180 };
+export const CANVAS = { w: 1600, h: 1000 };
 /** The hero panel fits a figure up to this height at the sheet scale. */
 export const MAX_HEIGHT_M = 1.86;
 export const SIDES = ["blue", "red"];
@@ -63,7 +63,6 @@ const L = {
   legend: { x: 616, y: 828, w: 384, h: 140 },
   turn: { x: 1016, y: 112, w: 552, h: 388 },
   title: { x: 1016, y: 516, w: 552, h: 452 },
-  detail: { x: 32, y: 1000, w: 1536, h: 148 },
 };
 
 const num = (v) => String(Math.round(v * 100) / 100);
@@ -968,30 +967,6 @@ function titleBlock(record, d, checks) {
   return p.join("\n");
 }
 
-function detailPanel(d) {
-  const box = L.detail;
-  const p = [panel(box, "G", "DETAIL", "2:1")];
-  const H2 = d.h * 2;
-  const hc = figCtx(H2, box.x + 130, box.y + 92 + 0.44 * H2, d.body);
-  p.push(text(box.x + 70, box.y + 52, "HAND - FRONT", { size: TYPE.micro, fill: INK.dim, tracking: 1 }));
-  p.push(handFront(hc, 1));
-  p.push(dimV(box.x + 40, sy(hc, 0.468), sy(hc, 0.396), "0.072 H", { ext: 14, size: TYPE.micro }));
-  const fc = figCtx(H2, box.x + 520, box.y + 112, d.body);
-  p.push(text(box.x + 450, box.y + 52, "FOOT - SIDE", { size: TYPE.micro, fill: INK.dim, tracking: 1 }));
-  p.push(footSideInset(fc));
-  p.push(dimV(box.x + 400, sy(fc, 0.04), sy(fc, 0), "0.04 H", { ext: 14, size: TYPE.micro }));
-  return p.join("\n");
-}
-
-function footSideInset(c) {
-  return [
-    `<path class="sil" d="M${num(sx(c, -0.03))},${num(sy(c, 0.04))} L${num(sx(c, 0.045))},${num(sy(c, 0.034))} L${num(sx(c, 0.075))},${num(sy(c, 0.008))} L${num(sx(c, 0.075))},${num(sy(c, 0))} L${num(sx(c, 0.05))},${num(sy(c, 0))} Q${num(sx(c, 0.02))},${num(sy(c, 0.014))} ${num(sx(c, -0.01))},${num(sy(c, 0.002))} L${num(sx(c, -0.03))},${num(sy(c, 0))} Z"/>`,
-    `<line class="det" x1="${num(sx(c, -0.018))}" y1="${num(sy(c, 0))}" x2="${num(sx(c, -0.018))}" y2="${num(sy(c, 0.032))}"/>`,
-    `<line class="det" x1="${num(sx(c, 0.055))}" y1="${num(sy(c, 0.03))}" x2="${num(sx(c, 0.055))}" y2="${num(sy(c, 0.002))}"/>`,
-    `<line class="det" x1="${num(sx(c, 0.062))}" y1="${num(sy(c, 0.025))}" x2="${num(sx(c, 0.062))}" y2="${num(sy(c, 0.002))}"/>`,
-  ].join("\n");
-}
-
 function header() {
   const p = [];
   p.push(text(32, 44, "FAR BEYOND THE SUN  -  WORLD DOCS", { size: TYPE.micro, fill: INK.dim, weight: 600, tracking: 1.5 }));
@@ -1028,9 +1003,7 @@ export function renderSheet(record) {
   const errors = validateRecord(record);
   if (errors.length) throw new Error(`invalid record:\n- ${errors.join("\n- ")}`);
   const d = derive(record);
-  const body = [header(), heroPanel(record, d), jointMapPanel(d), turnaroundPanel(record, d), rigPanel(d), specPanel(d), legendPanel(), detailPanel(d)].join(
-    "\n",
-  );
+  const body = [header(), heroPanel(record, d), jointMapPanel(d), turnaroundPanel(record, d), rigPanel(d), specPanel(d), legendPanel()].join("\n");
   const checks = acceptanceChecks(d, body);
   const failed = checks.filter((c) => !c.ok);
   if (failed.length) throw new Error(`derived acceptance failed: ${failed.map((c) => `${c.key} ${c.value}`).join(", ")}`);

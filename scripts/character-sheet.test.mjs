@@ -62,8 +62,8 @@ test("every font size is a declared TYPE role", () => {
 
 test("panel letters are unique and in zone order", () => {
   const svg = renderSheet(record());
-  const letters = [...svg.matchAll(/<tspan fill="#67e8f9">([A-G])<\/tspan>/g)].map((m) => m[1]);
-  assert.deepEqual(letters, ["A", "B", "C", "D", "E", "F", "G"]);
+  const letters = [...svg.matchAll(/<tspan fill="#67e8f9">([A-F])<\/tspan>/g)].map((m) => m[1]);
+  assert.deepEqual(letters, ["A", "B", "C", "D", "E", "F"]);
 });
 
 test("a record the panel cannot fit fails loudly", () => {
