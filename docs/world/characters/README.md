@@ -6,8 +6,8 @@ draws.
 
 - `wanderer-0N.json` - six records: each form (`human`, `android`, `alien`)
   in each gender (`male`, `female`). The same base character; values from the
-  defaults `apps/server/src/index.ts` creates (`spark`, 100 hp, 10 damage,
-  220 u/s). Proposals, not canon.
+  server's default character (`spark`, 100 hp, 10 damage, 220 u/s).
+  Proposals, not canon.
 - `wanderer-0N.svg` - generated from the matching record; never hand-edited.
 - Generator: `scripts/character-sheet.mjs`. Tests:
   `scripts/character-sheet.test.mjs`.

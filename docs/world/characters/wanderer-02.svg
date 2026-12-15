@@ -48,7 +48,7 @@
 <path class="sil" d="M283.68,244.13 L292.69,283.97 L310.87,351.2 L293.44,391.04 L317.59,415.94 L362.41,415.94 L386.56,391.04 L369.13,351.2 L387.31,283.97 L396.32,244.13 L353.94,232.68 L353.94,218.23 L326.06,218.23 L326.06,232.68 Z"/>
 <polygon class="sil" points="274.45,250.01 264.84,334.92 284.58,337.6 297.89,253.19"/>
 <polygon class="sil" points="264.76,335.84 263.76,418.11 278.69,418.75 284.66,336.68"/>
-<path class="sil" d="M264.25,416.94 L263.01,434.37 L262.91,445.82 Q264.5,449.8 266.1,445.82 L266.1,438.85 L266.89,438.85 L266.89,449.31 Q268.49,453.29 270.08,449.31 L270.08,438.85 L270.88,438.85 L270.88,450.8 Q272.47,454.78 274.06,450.8 L274.06,438.85 L274.86,438.85 L274.86,447.81 Q276.46,451.8 278.05,447.81 L278.05,434.37 L277.2,416.94 Z"/>
+<path class="sil" d="M277.2,416.94 L278.45,434.37 L278.55,445.82 Q276.95,449.8 275.36,445.82 L275.36,438.85 L274.56,438.85 L274.56,449.31 Q272.97,453.29 271.38,449.31 L271.38,438.85 L270.58,438.85 L270.58,450.8 Q268.99,454.78 267.39,450.8 L267.39,438.85 L266.59,438.85 L266.59,447.81 Q265,451.8 263.41,447.81 L263.41,434.37 L264.25,416.94 Z"/>
 <path class="sil" d="M278.45,422.91 L282.68,428.39 Q285.17,431.88 283.43,435.36 L277.95,429.88 Z"/>
 <circle class="det" cx="274.71" cy="336.26" r="7.97"/>
 <circle class="det" cx="286.17" cy="251.6" r="15.94"/>
@@ -84,19 +84,19 @@
 <line class="con" x1="108" y1="152" x2="220" y2="152"/>
 <line class="dimline" x1="104" y1="222.23" x2="112" y2="214.23"/>
 <line class="con" x1="108" y1="218.23" x2="220" y2="218.23"/>
-<text x="101" y="185.12" transform="rotate(-90 101 185.12)" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="600" fill="#7f9cba" text-anchor="middle" class="dimtxt">0.22</text>
+<text x="101" y="185.12" transform="rotate(-90 101 185.12)" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="600" fill="#7f9cba" text-anchor="middle" class="dimtxt">0.22 M</text>
 <line class="dimline" x1="108" y1="218.23" x2="108" y2="391.04"/>
 <line class="dimline" x1="104" y1="222.23" x2="112" y2="214.23"/>
 <line class="con" x1="108" y1="218.23" x2="220" y2="218.23"/>
 <line class="dimline" x1="104" y1="395.04" x2="112" y2="387.04"/>
 <line class="con" x1="108" y1="391.04" x2="220" y2="391.04"/>
-<text x="101" y="304.64" transform="rotate(-90 101 304.64)" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="600" fill="#7f9cba" text-anchor="middle" class="dimtxt">0.58</text>
+<text x="101" y="304.64" transform="rotate(-90 101 304.64)" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="600" fill="#7f9cba" text-anchor="middle" class="dimtxt">0.58 M</text>
 <line class="dimline" x1="108" y1="391.04" x2="108" y2="650"/>
 <line class="dimline" x1="104" y1="395.04" x2="112" y2="387.04"/>
 <line class="con" x1="108" y1="391.04" x2="220" y2="391.04"/>
 <line class="dimline" x1="104" y1="654" x2="112" y2="646"/>
 <line class="con" x1="108" y1="650" x2="220" y2="650"/>
-<text x="101" y="520.52" transform="rotate(-90 101 520.52)" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="600" fill="#7f9cba" text-anchor="middle" class="dimtxt">0.86</text>
+<text x="101" y="520.52" transform="rotate(-90 101 520.52)" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="600" fill="#7f9cba" text-anchor="middle" class="dimtxt">0.86 M</text>
 <text x="120" y="185.12" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start" letter-spacing="1">HEAD</text>
 <text x="120" y="304.64" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start" letter-spacing="1">TORSO</text>
 <text x="120" y="520.52" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start" letter-spacing="1">LEG</text>
@@ -116,23 +116,25 @@
 <line class="ground" x1="636" y1="450" x2="980" y2="450"/>
 <path class="con" d="M777.84,247.07 L782.35,266.99 L791.43,300.6 L782.72,320.52 L794.8,332.97 L817.21,332.97 L829.28,320.52 L820.57,300.6 L829.66,266.99 L834.16,247.07 L812.97,241.34 L812.97,234.12 L799.03,234.12 L799.03,241.34 Z"/>
 <ellipse class="con" cx="806" cy="217.56" rx="11.95" ry="16.56"/>
-<line class="dimline" x1="656" y1="450" x2="656" y2="201.62"/>
-<line class="dimline" x1="650" y1="450" x2="662" y2="450"/>
-<line class="dimline" x1="650" y1="416.88" x2="662" y2="416.88"/>
-<text x="646" y="421.88" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="end">1H</text>
-<line class="dimline" x1="650" y1="383.77" x2="662" y2="383.77"/>
-<text x="646" y="388.77" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="end">2H</text>
-<line class="dimline" x1="650" y1="350.65" x2="662" y2="350.65"/>
-<text x="646" y="355.65" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="end">3H</text>
-<line class="dimline" x1="650" y1="317.53" x2="662" y2="317.53"/>
-<text x="646" y="322.53" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="end">4H</text>
-<line class="dimline" x1="650" y1="284.41" x2="662" y2="284.41"/>
-<text x="646" y="289.41" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="end">5H</text>
-<line class="dimline" x1="650" y1="251.3" x2="662" y2="251.3"/>
-<text x="646" y="256.3" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="end">6H</text>
-<line class="dimline" x1="650" y1="218.18" x2="662" y2="218.18"/>
-<text x="646" y="223.18" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="end">7H</text>
-<text x="646" y="206.62" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="end">7.5H</text>
+<line class="dimline" x1="646" y1="450" x2="646" y2="201.62"/>
+<line class="dimline" x1="640" y1="450" x2="650" y2="450"/>
+<line class="dimline" x1="640" y1="416.88" x2="650" y2="416.88"/>
+<text x="654" y="421.88" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start">1HD</text>
+<line class="dimline" x1="640" y1="383.77" x2="650" y2="383.77"/>
+<text x="654" y="388.77" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start">2HD</text>
+<line class="dimline" x1="640" y1="350.65" x2="650" y2="350.65"/>
+<text x="654" y="355.65" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start">3HD</text>
+<line class="dimline" x1="640" y1="317.53" x2="650" y2="317.53"/>
+<text x="654" y="322.53" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start">4HD</text>
+<line class="dimline" x1="640" y1="284.41" x2="650" y2="284.41"/>
+<text x="654" y="289.41" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start">5HD</text>
+<line class="dimline" x1="640" y1="251.3" x2="650" y2="251.3"/>
+<text x="654" y="256.3" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start">6HD</text>
+<line class="dimline" x1="640" y1="218.18" x2="650" y2="218.18"/>
+<text x="654" y="223.18" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start">7HD</text>
+<line class="dimline" x1="640" y1="201.62" x2="650" y2="201.62"/>
+<text x="654" y="206.62" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start">7.5HD</text>
+<text x="632" y="474" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#7f9cba" text-anchor="start">HD = HEAD</text>
 <line class="det" x1="779.08" y1="250.8" x2="773.36" y2="293.13"/>
 <line class="det" x1="773.36" y1="293.13" x2="771.61" y2="334.22"/>
 <line class="det" x1="792.78" y1="320.52" x2="793.05" y2="380.28"/>
@@ -146,7 +148,7 @@
 <line class="det" x1="806" y1="234.12" x2="806" y2="201"/>
 <line class="det" x1="806" y1="234.12" x2="806" y2="275.7"/>
 <line class="det" x1="806" y1="275.7" x2="806" y2="300.6"/>
-<line class="det" x1="806" y1="300.6" x2="819.22" y2="320.52"/>
+<line class="det" x1="806" y1="300.6" x2="806" y2="320.52"/>
 <circle class="det" cx="792.78" cy="320.52" r="3"/>
 <circle class="det" cx="819.22" cy="320.52" r="3"/>
 <circle class="det" cx="806" cy="300.6" r="4"/>
@@ -191,7 +193,7 @@
 <path class="sil" d="M1061.84,247.07 L1066.35,266.99 L1075.43,300.6 L1066.72,320.52 L1078.8,332.97 L1101.21,332.97 L1113.28,320.52 L1104.57,300.6 L1113.66,266.99 L1118.16,247.07 L1096.97,241.34 L1096.97,234.12 L1083.03,234.12 L1083.03,241.34 Z"/>
 <polygon class="sil" points="1057.22,250.01 1052.42,292.46 1062.29,293.8 1068.94,251.59"/>
 <polygon class="sil" points="1052.38,292.92 1051.88,334.06 1059.34,334.37 1062.33,293.34"/>
-<path class="sil" d="M1052.13,333.47 L1051.5,342.18 L1051.45,347.91 Q1052.25,349.9 1053.05,347.91 L1053.05,344.42 L1053.45,344.42 L1053.45,349.65 Q1054.24,351.65 1055.04,349.65 L1055.04,344.42 L1055.44,344.42 L1055.44,350.4 Q1056.24,352.39 1057.03,350.4 L1057.03,344.42 L1057.43,344.42 L1057.43,348.91 Q1058.23,350.9 1059.02,348.91 L1059.02,342.18 L1058.6,333.47 Z"/>
+<path class="sil" d="M1058.6,333.47 L1059.22,342.18 L1059.27,347.91 Q1058.48,349.9 1057.68,347.91 L1057.68,344.42 L1057.28,344.42 L1057.28,349.65 Q1056.48,351.65 1055.69,349.65 L1055.69,344.42 L1055.29,344.42 L1055.29,350.4 Q1054.49,352.39 1053.7,350.4 L1053.7,344.42 L1053.3,344.42 L1053.3,348.91 Q1052.5,350.9 1051.7,348.91 L1051.7,342.18 L1052.13,333.47 Z"/>
 <path class="sil" d="M1059.22,336.46 L1061.34,339.2 Q1062.59,340.94 1061.71,342.68 L1058.97,339.94 Z"/>
 <circle class="det" cx="1057.36" cy="293.13" r="3.98"/>
 <circle class="det" cx="1063.08" cy="250.8" r="7.97"/>
@@ -221,7 +223,7 @@
 <polygon class="sil" points="1282.04,315.77 1286.65,380.44 1300.34,380.12 1301.96,315.31"/>
 <polygon class="sil" points="1286.65,380.11 1287.27,438.67 1296.73,438.92 1300.34,380.45"/>
 <path class="sil" d="M1284.53,450 L1284.53,440.04 L1306.94,440.04 L1310.68,450"/>
-<path class="sil" d="M1296.98,239.6 L1306.19,247.07 L1309.74,275.7 L1303.65,300.6 L1308.3,320.52 L1296.98,332.97 L1284.53,332.97 L1275.7,320.52 L1280.78,300.6 L1275.44,275.7 L1277.06,247.07 L1287.02,239.6 Z"/>
+<path class="sil" d="M1296.98,234.12 L1306.19,247.07 L1309.74,275.7 L1303.65,300.6 L1308.3,320.52 L1296.98,332.97 L1284.53,332.97 L1275.7,320.52 L1280.78,300.6 L1275.44,275.7 L1277.06,247.07 L1287.02,234.12 Z"/>
 <polygon class="sil" points="1287.66,251.29 1292.27,293.55 1301.69,292.71 1298.83,250.31"/>
 <polygon class="sil" points="1292.26,293.42 1295.99,334.43 1302.95,334 1301.7,292.84"/>
 <ellipse class="sil" cx="1299.97" cy="340.44" rx="3.49" ry="6.47"/>
@@ -255,12 +257,12 @@
 <path class="sil" d="M1465.84,247.07 L1470.35,266.99 L1479.43,300.6 L1470.72,320.52 L1482.8,332.97 L1505.21,332.97 L1517.28,320.52 L1508.57,300.6 L1517.66,266.99 L1522.16,247.07 L1500.97,241.34 L1500.97,234.12 L1487.03,234.12 L1487.03,241.34 Z"/>
 <polygon class="sil" points="1461.22,250.01 1456.42,292.46 1466.29,293.8 1472.94,251.59"/>
 <polygon class="sil" points="1456.38,292.92 1455.88,334.06 1463.34,334.37 1466.33,293.34"/>
-<path class="sil" d="M1456.13,333.47 L1455.5,342.18 L1455.45,347.91 Q1456.25,349.9 1457.05,347.91 L1457.05,344.42 L1457.45,344.42 L1457.45,349.65 Q1458.24,351.65 1459.04,349.65 L1459.04,344.42 L1459.44,344.42 L1459.44,350.4 Q1460.24,352.39 1461.03,350.4 L1461.03,344.42 L1461.43,344.42 L1461.43,348.91 Q1462.23,350.9 1463.02,348.91 L1463.02,342.18 L1462.6,333.47 Z"/>
-<line class="det" x1="1456.13" y1="335.96" x2="1462.6" y2="335.96"/>
-<path class="det" d="M1455.45,343.18 Q1456.25,344.42 1457.05,343.18"/>
-<path class="det" d="M1457.45,343.18 Q1458.24,344.42 1459.04,343.18"/>
-<path class="det" d="M1459.44,343.18 Q1460.24,344.42 1461.03,343.18"/>
-<path class="det" d="M1461.43,343.18 Q1462.23,344.42 1463.02,343.18"/>
+<path class="sil" d="M1462.6,333.47 L1463.22,342.18 L1463.27,347.91 Q1462.48,349.9 1461.68,347.91 L1461.68,344.42 L1461.28,344.42 L1461.28,349.65 Q1460.48,351.65 1459.69,349.65 L1459.69,344.42 L1459.29,344.42 L1459.29,350.4 Q1458.49,352.39 1457.7,350.4 L1457.7,344.42 L1457.3,344.42 L1457.3,348.91 Q1456.5,350.9 1455.7,348.91 L1455.7,342.18 L1456.13,333.47 Z"/>
+<line class="det" x1="1462.6" y1="335.96" x2="1456.13" y2="335.96"/>
+<path class="det" d="M1463.27,343.18 Q1462.48,344.42 1461.68,343.18"/>
+<path class="det" d="M1461.28,343.18 Q1460.48,344.42 1459.69,343.18"/>
+<path class="det" d="M1459.29,343.18 Q1458.49,344.42 1457.7,343.18"/>
+<path class="det" d="M1457.3,343.18 Q1456.5,344.42 1455.7,343.18"/>
 <path class="sil" d="M1463.22,336.46 L1465.34,339.2 Q1466.59,340.94 1465.71,342.68 L1462.97,339.94 Z"/>
 <circle class="det" cx="1461.36" cy="293.13" r="3.98"/>
 <circle class="det" cx="1467.08" cy="250.8" r="7.97"/>
@@ -384,7 +386,7 @@
 <text x="322" y="922" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#a9c1dc" text-anchor="start">SUM</text>
 <text x="48" y="944" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#e6f0ff" text-anchor="start">SHOULDER (J)</text>
 <text x="282" y="944" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#e6f0ff" text-anchor="end">107.67</text>
-<text x="322" y="944" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#a9c1dc" text-anchor="start">2 x 0.108 H</text>
+<text x="322" y="944" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#a9c1dc" text-anchor="start">2 x 0.1081 H</text>
 <rect x="616" y="828" width="384" height="140" fill="#0a1828" stroke="#1d3a55" stroke-width="1"/>
 <text x="630" y="856" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="20" font-weight="700" letter-spacing="1.5" fill="#e6f0ff"><tspan fill="#67e8f9">F</tspan>  LEGEND</text>
 <line class="sil" x1="632" y1="872" x2="686" y2="872" stroke-width="3"/>
@@ -420,7 +422,7 @@
 <text x="1034" y="746" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#7f9cba" text-anchor="start" letter-spacing="1">STATUS</text>
 <text x="1186" y="746" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="400" fill="#e6f0ff" text-anchor="start">PROPOSAL - NOT CANON</text>
 <text x="1034" y="767" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#7f9cba" text-anchor="start" letter-spacing="1">SOURCE</text>
-<text x="1186" y="767" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="400" fill="#e6f0ff" text-anchor="start">apps/server/src/index.ts</text>
+<text x="1186" y="767" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="400" fill="#e6f0ff" text-anchor="start">docs/world/characters/wanderer-02.json</text>
 <text x="1034" y="788" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#7f9cba" text-anchor="start" letter-spacing="1">DOC / REV</text>
 <text x="1186" y="788" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="400" fill="#e6f0ff" text-anchor="start">FBS-CHR-0001 / A</text>
 <text x="1034" y="809" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#7f9cba" text-anchor="start" letter-spacing="1">DERIVED</text>

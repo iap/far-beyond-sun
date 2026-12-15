@@ -345,6 +345,7 @@ function legFront(c, s, view = "front") {
   }
   if (form === "alien") {
     for (const f of [0.47, 0.4, 0.22, 0.15]) p.push(cross(c, s * 0.048, f, f > 0.28 ? 0.028 : 0.018));
+    if (view === "back") p.push(cross(c, s * 0.048, 0.02, 0.018));
     if (view === "front")
       p.push(
         `<path class="det" d="M${num(sx(c, ax - 0.02))},${num(sy(c, 0.035))} L${num(sx(c, ax - 0.03))},${num(sy(c, 0.004))} M${num(sx(c, ax))},${num(sy(c, 0.035))} L${num(sx(c, ax))},${num(sy(c, 0))} M${num(sx(c, ax + 0.02))},${num(sy(c, 0.035))} L${num(sx(c, ax + 0.03))},${num(sy(c, 0.004))}"/>`,
@@ -355,7 +356,7 @@ function legFront(c, s, view = "front") {
 
 function handFront(c, s, back = false) {
   const hx = s * c.body.handX;
-  const X = (f) => sx(c, hx + f);
+  const X = (f) => sx(c, hx + s * f);
   const Y = (f) => sy(c, f);
   const p = [];
   // One outline: wrist, palm, then four fingers with notches between them.
@@ -381,7 +382,7 @@ function handFront(c, s, back = false) {
   }
   // thumb: a closed shape rooted on the palm edge, not a floating stroke
   p.push(
-    `<path class="sil" d="M${num(X(-s * 0.0155))},${num(Y(0.456))} L${num(X(-s * 0.024))},${num(Y(0.445))} Q${num(X(-s * 0.029))},${num(Y(0.438))} ${num(X(-s * 0.0255))},${num(Y(0.431))} L${num(X(-s * 0.0145))},${num(Y(0.442))} Z"/>`,
+    `<path class="sil" d="M${num(X(-0.0155))},${num(Y(0.456))} L${num(X(-0.024))},${num(Y(0.445))} Q${num(X(-0.029))},${num(Y(0.438))} ${num(X(-0.0255))},${num(Y(0.431))} L${num(X(-0.0145))},${num(Y(0.442))} Z"/>`,
   );
   return p.join("\n");
 }
@@ -591,7 +592,7 @@ function figSide(c, record) {
   // The profile is the same body seen from the side, not a second set of numbers.
   const b = c.body;
   const profile = [
-    [0.02, 0.845],
+    [0.02, 0.867],
     [b.armpit * 0.6, 0.815],
     [b.armpit * 0.75 * b.depth, 0.7],
     [b.waist * 0.8, 0.6],
@@ -602,7 +603,7 @@ function figSide(c, record) {
     [-b.waist * 0.77, 0.6],
     [-b.armpit * 0.7 * b.depth, 0.7],
     [-0.06, 0.815],
-    [-0.02, 0.845],
+    [-0.02, 0.867],
   ];
   p.push(torsoPath(c, profile));
   p.push(poly(limb(c, [0.005, 0.8], [0.02, 0.63], 0.045 * k, 0.038 * k)));
@@ -692,9 +693,9 @@ function heroPanel(record, d) {
   p.push(`<line class="ground" x1="${num(box.x + 40)}" y1="${num(ground)}" x2="${num(box.x + box.w - 40)}" y2="${num(ground)}"/>`);
   p.push(figFront(c, record));
   p.push(dimV(box.x + box.w - 40, crownY, ground, `TOTAL ${d.m.total} M`, { dir: -1, ext: 100 }));
-  p.push(dimV(box.x + 76, crownY, chinY, d.m.head, { ext: 112 }));
-  p.push(dimV(box.x + 76, chinY, hipY, d.m.torso, { ext: 112 }));
-  p.push(dimV(box.x + 76, hipY, ground, d.m.leg, { ext: 112 }));
+  p.push(dimV(box.x + 76, crownY, chinY, `${d.m.head} M`, { ext: 112 }));
+  p.push(dimV(box.x + 76, chinY, hipY, `${d.m.torso} M`, { ext: 112 }));
+  p.push(dimV(box.x + 76, hipY, ground, `${d.m.leg} M`, { ext: 112 }));
   const mid = (a, b) => (a + b) / 2;
   p.push(text(box.x + 88, mid(crownY, chinY), "HEAD", { size: TYPE.micro, fill: INK.dim, tracking: 1 }));
   p.push(text(box.x + 88, mid(chinY, hipY), "TORSO", { size: TYPE.micro, fill: INK.dim, tracking: 1 }));
@@ -722,7 +723,7 @@ function specPanel(d) {
     ["TORSO", num(d.torsoLen), "H - HEAD - LEG"],
     ["LEG", num(d.legLen), "0.52 H"],
     ["TOTAL", num(d.h), "SUM"],
-    ["SHOULDER (J)", num(d.shoulderW), `2 x ${d.body.shoulderX.toFixed(3)} H`],
+    ["SHOULDER (J)", num(d.shoulderW), `2 x ${Number(d.body.shoulderX.toFixed(4))} H`],
   ];
   rows.forEach((r, i) => {
     const y = box.y + 58 + i * 22;
@@ -799,13 +800,15 @@ function jointMapPanel(d) {
   p.push(`<ellipse class="con" cx="${num(sx(c, 0))}" cy="${num(sy(c, 0.9335))}" rx="${num(c.body.headRx * H)}" ry="${num(0.0665 * H)}"/>`);
   // head-unit ruler: a style preset, not a measurement
   const headH = 0.133 * H;
-  p.push(`<line class="dimline" x1="${num(box.x + 40)}" y1="${num(ground)}" x2="${num(box.x + 40)}" y2="${num(ground - 7.5 * headH)}"/>`);
+  p.push(`<line class="dimline" x1="${num(box.x + 30)}" y1="${num(ground)}" x2="${num(box.x + 30)}" y2="${num(ground - 7.5 * headH)}"/>`);
   for (let k = 0; k <= 7; k++) {
     const y = ground - k * headH;
-    p.push(`<line class="dimline" x1="${num(box.x + 34)}" y1="${num(y)}" x2="${num(box.x + 46)}" y2="${num(y)}"/>`);
-    if (k > 0) p.push(text(box.x + 30, y + 5, `${k}H`, { size: TYPE.micro, anchor: "end", fill: INK.dim }));
+    p.push(`<line class="dimline" x1="${num(box.x + 24)}" y1="${num(y)}" x2="${num(box.x + 34)}" y2="${num(y)}"/>`);
+    if (k > 0) p.push(text(box.x + 38, y + 5, `${k}HD`, { size: TYPE.micro, fill: INK.dim }));
   }
-  p.push(text(box.x + 30, ground - 7.5 * headH + 5, "7.5H", { size: TYPE.micro, anchor: "end", fill: INK.dim }));
+  p.push(`<line class="dimline" x1="${num(box.x + 24)}" y1="${num(ground - 7.5 * headH)}" x2="${num(box.x + 34)}" y2="${num(ground - 7.5 * headH)}"/>`);
+  p.push(text(box.x + 38, ground - 7.5 * headH + 5, "7.5HD", { size: TYPE.micro, fill: INK.dim }));
+  p.push(text(box.x + 16, ground + 24, "HD = HEAD", { size: TYPE.micro, fill: INK.dim }));
   // skeleton
   for (const side of [-1, 1]) {
     p.push(seg(at("SHOULDER", side), at("ELBOW", side)), seg(at("ELBOW", side), at("WRIST", side)));
@@ -815,7 +818,7 @@ function jointMapPanel(d) {
   p.push(seg(at("SHOULDER", -1), at("SHOULDER", 1)));
   p.push(seg(at("HIP", -1), at("HIP", 1)));
   p.push(seg(at("CHIN"), at("CROWN")));
-  p.push(seg(at("CHIN"), at("CHEST")), seg(at("CHEST"), at("WAIST")), seg(at("WAIST"), at("HIP")));
+  p.push(seg(at("CHIN"), at("CHEST")), seg(at("CHEST"), at("WAIST")), seg(at("WAIST"), [sx(c, 0), sy(c, F.hip)]));
   // hubs: the central chain larger; the ground is a datum, not a joint, and is not drawn
   for (const j of joints)
     if (j.id !== "GROUND")
@@ -928,7 +931,7 @@ function titleBlock(record, d, checks) {
     ["HEIGHT", `${d.m.total} M  (APPEARANCE: PROPOSAL)`],
     ["SCALE / UNITS", `${d.pxPerM} PX/M / M, PX`],
     ["STATUS", "PROPOSAL - NOT CANON"],
-    ["SOURCE", "apps/server/src/index.ts"],
+    ["SOURCE", `docs/world/characters/${record.print.slug}.json`],
     ["DOC / REV", "FBS-CHR-0001 / A"],
     ["DERIVED", `PASS: ${checks[0].key} ${checks[0].value}, ${checks[1].key} ${checks[1].value}`],
     ["DERIVED", `PASS: ${checks[2].key} ${checks[2].value}, ${checks[3].key} ${checks[3].value}, ${checks[4].key} ${checks[4].value}`],
