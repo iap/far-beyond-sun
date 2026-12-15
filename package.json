@@ -15,7 +15,7 @@
     "dev": "npm run dev --workspace @far-beyond-the-sun/client",
     "dev:server": "npm run dev --workspace @far-beyond-the-sun/server",
     "build": "npm run build --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present && npm run test:timeline && npm run test:character-sheet",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
