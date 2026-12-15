@@ -265,7 +265,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (!activity || activity.finished) return;
     activity.finished = true;
     const winner = activityWinner(room);
-    for (const playerId of [...room.players].sort()) {
+    // Award every scored participant, including one who disconnected before
+    // the end: their session/character survives until its TTL, and the result
+    // message is simply not sent when no socket is bound.
+    for (const playerId of [...activity.scores.keys()].sort()) {
       const won = playerId === winner;
       const xp = won ? WIN_XP : LOSE_XP;
       const rec = sessionByPlayer.get(playerId);
@@ -482,7 +485,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     rec.expiresAt = Date.now() + sessionTtlMs;
     socketPlayer.set(ws, playerId);
     socketsByPlayer.set(playerId, ws);
+    const resumed = room.players.has(playerId);
     joinRoom(room, playerId);
+    if (resumed) {
+      // A resumed session may still carry the previous connection's direction,
+      // and a fresh idle client sends nothing to stop it. Stop the character
+      // and log the stop so replay reproduces it.
+      setDirection(room.world, playerId, 0, 0);
+      record(room.log, { tick: room.world.tick, type: "input", player: playerId, seq: 0, dx: 0, dy: 0 });
+    }
     acks.set(playerId, 0);
     lastSeq.set(playerId, 0);
     inputWindow.delete(playerId);

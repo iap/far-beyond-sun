@@ -137,7 +137,10 @@ export function activityWinner(room: Room): PlayerId | undefined {
   if (!activity) return undefined;
   let best: PlayerId | undefined;
   let bestScore = -1;
-  for (const playerId of [...room.players].sort()) {
+  // Participants, not just those still connected: a scorer who dropped keeps
+  // the score leaveRoom preserved, so a brief disconnect cannot hand the win
+  // to a lower scorer.
+  for (const playerId of [...activity.scores.keys()].sort()) {
     const score = activity.scores.get(playerId) ?? 0;
     if (score > bestScore) {
       best = playerId;

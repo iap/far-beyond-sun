@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
 import { PROTOCOL_VERSION, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
-import { createActivity, createHub, joinRoom, leaveRoom, scoreActivity } from "../src/rooms";
+import { activityWinner, createActivity, createHub, joinRoom, leaveRoom, scoreActivity } from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
@@ -193,6 +193,22 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "session_replaced"));
   });
 
+  it("stops a resumed character that was moving", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    const me = a.welcome.session.playerId;
+    const startX = a.welcome.snapshot.players.find((p) => p.id === me)!.x;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 1, dx: 1, dy: 0 }));
+    await waitFor(() => (latest(a)?.players.find((p) => p.id === me)?.x ?? startX) > startX + 30);
+
+    // A new connection resumes the session while the old one is still open.
+    const b = await connect(server.port, a.welcome.session.token);
+    const resumedX = b.welcome.snapshot.players.find((p) => p.id === me)!.x;
+    await sleep(400);
+    const laterX = latest(b)!.players.find((p) => p.id === me)!.x;
+    expect(laterX).toBeLessThanOrEqual(resumedX + 15); // at most one snapshot step, not continued motion
+  });
+
   it("rejects an unknown token", async () => {
     server = await startServer({ port: 0 });
     const error = await connectExpectError(server.port, "no-such-token");
@@ -378,6 +394,16 @@ describe("mmorpg room prototype", () => {
     leaveRoom(room, "p_1");
     joinRoom(room, "p_1");
     expect(room.activity!.scores.get("p_1")).toBe(7);
+  });
+
+  it("awards the win to a scorer who disconnected without rejoining", () => {
+    const room = createActivity("act-1", 600);
+    joinRoom(room, "p_1");
+    joinRoom(room, "p_2");
+    room.activity!.scores.set("p_1", 7);
+    room.activity!.scores.set("p_2", 3);
+    leaveRoom(room, "p_1");
+    expect(activityWinner(room)).toBe("p_1");
   });
 
   it("steps three rooms with sixteen players under the 8 ms p99 budget", () => {
