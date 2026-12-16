@@ -49,6 +49,7 @@ import {
 
 const SNAPSHOT_EVERY = 3; // 20 Hz at 60 Hz ticks
 const MAX_INPUTS_PER_SECOND = 40;
+const MAX_SOCIAL_PER_SECOND = 8;
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const MAX_BUFFERED_BYTES = 1024 * 1024;
 const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
@@ -161,6 +162,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const acks = new Map<PlayerId, number>();
   const lastSeq = new Map<PlayerId, number>();
   const inputWindow = new Map<PlayerId, { start: number; count: number }>();
+  /** Chat, group and launch share a smaller budget than movement. */
+  const socialWindow = new Map<PlayerId, { start: number; count: number }>();
   /** Which authenticated player owns a socket; also marks a socket as welcomed. */
   const socketPlayer = new WeakMap<WebSocket, PlayerId>();
   /** Live sockets per normalized client address (admission control). */
@@ -238,15 +241,16 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     ws.close(1008, code);
   }
 
-  function rateLimited(playerId: PlayerId): boolean {
+  /** One fixed-window budget; true once `max` messages arrived in this second. */
+  function windowLimited(windows: Map<PlayerId, { start: number; count: number }>, playerId: PlayerId, max: number): boolean {
     const now = Date.now();
-    const win = inputWindow.get(playerId);
+    const win = windows.get(playerId);
     if (!win || now - win.start > 1000) {
-      inputWindow.set(playerId, { start: now, count: 1 });
+      windows.set(playerId, { start: now, count: 1 });
       return false;
     }
     win.count++;
-    return win.count > MAX_INPUTS_PER_SECOND;
+    return win.count > max;
   }
 
   /**
@@ -790,6 +794,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     acks.set(playerId, 0);
     lastSeq.set(playerId, 0);
     inputWindow.delete(playerId);
+    socialWindow.delete(playerId);
     return rec;
   }
 
@@ -926,7 +931,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       }
       // A replaced connection may still have messages queued: it no longer owns the session.
       if (sessionRecord?.ws !== ws) return;
-      if (rateLimited(playerId)) return;
+      // Separate budgets: a chatty player must not starve their own movement
+      // (input is the latency-critical path), and chat cannot use the whole
+      // input allowance to grow the command log.
+      const isInput = parsed.t === "input";
+      if (windowLimited(isInput ? inputWindow : socialWindow, playerId, isInput ? MAX_INPUTS_PER_SECOND : MAX_SOCIAL_PER_SECOND)) return;
 
       if (parsed.t === "ping") {
         send(ws, { v: PROTOCOL_VERSION, t: "pong", ts: parsed.ts });
@@ -999,6 +1008,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         acks.delete(playerId);
         lastSeq.delete(playerId);
         inputWindow.delete(playerId);
+        socialWindow.delete(playerId);
       } catch (error) {
         console.error(`disconnect cleanup failed: ${String(error)}`);
       }

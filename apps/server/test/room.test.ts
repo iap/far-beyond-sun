@@ -546,6 +546,19 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => b.messages.some((m) => m.t === "chat" && m.text === "hello room"));
   });
 
+  it("caps social messages below movement so chat spam cannot starve input", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    const me = a.welcome.session.playerId;
+    for (let i = 0; i < 12; i++) a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: `spam ${i}` }));
+    await waitFor(() => a.messages.filter((m) => m.t === "chat").length >= 8);
+    await sleep(100);
+    expect(a.messages.filter((m) => m.t === "chat")).toHaveLength(8); // MAX_SOCIAL_PER_SECOND
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 1, dx: 1, dy: 0 }));
+    await waitFor(() => latest(a)?.ack[me] === 1); // movement has its own budget
+  });
+
   it("replays the recent chat to a player who joins later", async () => {
     server = await startServer({ port: 0 });
     const a = await connect(server.port);
