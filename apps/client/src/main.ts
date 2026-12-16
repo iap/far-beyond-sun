@@ -16,6 +16,8 @@ const targetSelect = document.querySelector<HTMLSelectElement>("#target")!;
 const launchButton = document.querySelector<HTMLButtonElement>("#launch")!;
 
 const platform = createPlatform();
+// Start the handshake now (identity arrives during load) but never block the
+// first frame on it: the adapter subscribes synchronously, then resolves.
 void platform.init();
 
 // The renderer and the frame loop start before any network call: OpenGame's
@@ -121,6 +123,27 @@ launchButton.addEventListener("click", () => client.sendLaunch("spar"));
 let lastSent = 0;
 let lastDx = 0;
 let lastDy = 0;
+
+// Host pause/mute (OpenGame poster, tab switch): this is a shared online room,
+// so pause stops only our own input — rendering and incoming snapshots carry
+// on, and local loading is never gated on resume. No audio exists yet; the
+// mute flag is surfaced in the HUD so a future sound path gates on it.
+let hostPaused = false;
+let hostMuted = false;
+platform.onPause((paused) => {
+  hostPaused = paused;
+  if (!paused) {
+    // Resume without a backlog burst: forget the last direction so a key still
+    // held resends once, cleanly, instead of replaying stale input.
+    lastDx = 0;
+    lastDy = 0;
+    lastSent = 0;
+  }
+});
+platform.onMute((muted) => {
+  hostMuted = muted;
+});
+
 function frame(now: number): void {
   // Any focused form control owns the keyboard: arrows in the target select
   // must not also move the character.
@@ -128,7 +151,7 @@ function frame(now: number): void {
   const typing = focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement;
   const dx = typing ? 0 : keyboard.dx();
   const dy = typing ? 0 : keyboard.dy();
-  if (shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
+  if (!hostPaused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
     const seq = client.sendInput(dx, dy);
     if (seq !== undefined) predictor.onSent(seq, dx, dy, now);
     lastSent = now;
@@ -136,9 +159,10 @@ function frame(now: number): void {
     lastDy = dy;
   }
   renderer.update(now, me, predictor.advance(now));
+  platform.ready(); // first playable frame drawn; the adapter forwards once
   const player = platform.player();
   const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
-  hud.textContent = `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"} · ${who}`;
+  hud.textContent = `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"} · ${who}${hostPaused ? " · paused" : ""}${hostMuted ? " · muted" : ""}`;
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
