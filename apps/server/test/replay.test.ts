@@ -241,6 +241,26 @@ describe("command-log replay", () => {
     expect(maybeRotateRoomLog(hub)).toBe(false); // now below the bound
   });
 
+  it("rotates on the byte bound too, keeping replay exact", () => {
+    const world = createRoom();
+    const log = createCommandLog(SIM_TAG, TICK_HZ, 1_000_000, 300); // event bound irrelevant, 300 bytes
+    addPlayer(world, "p_1");
+    record(log, { tick: 0, type: "join", player: "p_1" });
+    for (let i = 0; i < 5; i++) record(log, { tick: 0, type: "chat", player: "p_1", text: "x".repeat(80) });
+    expect(log.events.length).toBeLessThan(log.maxEvents);
+    expect(log.bytes).toBeGreaterThanOrEqual(300);
+    stepRoom(world); // tick 1: a boundary sheds the tick-0 events
+
+    expect(rotateCommandLog(log, world)).toBe(true);
+    expect(log.events).toHaveLength(0);
+    expect(log.bytes).toBe(0); // recomputed exactly, not carried over
+
+    setDirection(world, "p_1", 1, 0);
+    record(log, { tick: 1, type: "input", player: "p_1", seq: 1, dx: 1, dy: 0 });
+    expect(log.bytes).toBeGreaterThan(0);
+    expect(replay(log, world.tick).finalHash).toBe(hashSnapshot(snapshot(world)));
+  });
+
   it("refuses out-of-order and future events instead of silently misreplaying", () => {
     const unordered = createCommandLog();
     record(unordered, { tick: 2, type: "join", player: "p_a" });
