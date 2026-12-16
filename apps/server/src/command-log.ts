@@ -4,6 +4,12 @@ export const LOG_VERSION = 2;
 /** Tag of the simulation that produced a log; replay refuses anything else. */
 export const SIM_TAG = `mmorpg-room-sim-${SIM_VERSION}`;
 export const DEFAULT_MAX_EVENTS = 1_000_000;
+/**
+ * Approximate retained bytes before rotation. The event bound alone is not a
+ * memory bound: a chat event carries up to MAX_CHAT_LENGTH text, so a million
+ * of them is hundreds of megabytes.
+ */
+export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 
 /**
  * One applied command in a room. Rejected input is not recorded.
@@ -65,12 +71,36 @@ export interface CommandLog {
   base: LogBase;
   /** How many times this log has rotated its checkpoint forward. */
   rotations: number;
-  /** Soft bound: rotation happens at the next tick boundary once reached. */
+  /** Soft bounds: rotation happens at the next tick boundary once either is reached. */
   maxEvents: number;
+  maxBytes: number;
+  /** Approximate JSON bytes of the retained events (see `eventWeight`). */
+  bytes: number;
 }
 
-export function createCommandLog(simVersion: string = SIM_TAG, tickHz: number = TICK_HZ, maxEvents: number = DEFAULT_MAX_EVENTS): CommandLog {
-  return { v: LOG_VERSION, simVersion, tickHz, events: [], base: { tick: 0, nextSlot: 0, players: [] }, rotations: 0, maxEvents };
+export function createCommandLog(
+  simVersion: string = SIM_TAG,
+  tickHz: number = TICK_HZ,
+  maxEvents: number = DEFAULT_MAX_EVENTS,
+  maxBytes: number = DEFAULT_MAX_BYTES,
+): CommandLog {
+  return { v: LOG_VERSION, simVersion, tickHz, events: [], base: { tick: 0, nextSlot: 0, players: [] }, rotations: 0, maxEvents, maxBytes, bytes: 0 };
+}
+
+/**
+ * Approximate serialized size of one event: a fixed overhead for the field
+ * names and punctuation, plus each string's length (the dominant cost) and a
+ * number's worst-case text. Exact JSON length is not needed for a budget;
+ * it only has to be monotone and close.
+ */
+function eventWeight(input: LogInput): number {
+  let weight = 48;
+  for (const value of Object.values(input)) {
+    if (typeof value === "string") weight += value.length;
+    else if (typeof value === "number") weight += 16;
+    else if (value !== null && typeof value === "object") weight += JSON.stringify(value).length;
+  }
+  return weight;
 }
 
 /**
@@ -86,6 +116,7 @@ export function createCommandLog(simVersion: string = SIM_TAG, tickHz: number = 
  */
 export function record(log: CommandLog, input: LogInput): void {
   log.events.push({ ...input, index: log.events.length });
+  log.bytes += eventWeight(input);
 }
 
 /**
@@ -99,12 +130,14 @@ export function record(log: CommandLog, input: LogInput): void {
  * Returns false (and changes nothing) while the log is below its bound.
  */
 export function rotateCommandLog(log: CommandLog, world: RoomState): boolean {
-  if (log.events.length < log.maxEvents) return false;
+  if (log.events.length < log.maxEvents && log.bytes < log.maxBytes) return false;
   const players: LogBasePlayer[] = [...world.players.values()]
     .map((p) => ({ id: p.id, x: p.x, y: p.y, dirX: p.dirX, dirY: p.dirY }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   log.base = { tick: world.tick, nextSlot: world.nextSlot, players };
   log.events = log.events.filter((e) => e.tick >= world.tick).map((e, index) => ({ ...e, index }));
+  // Recompute exactly from what is kept: the running estimate is approximate.
+  log.bytes = log.events.reduce((sum, e) => sum + eventWeight(e), 0);
   log.rotations++;
   return true;
 }

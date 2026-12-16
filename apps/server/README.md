@@ -61,7 +61,8 @@ The server records applied commands with the room tick in each room's log
 re-executed by `src/replay.ts`, activity `created`/`result` events reproduce
 scores, winner and xp awards, and `chat`/group/`launch` events are audit-only
 (replay does not rebuild social state from them). Logs rotate at a tick
-checkpoint past their event bound (`base`: tick, spawn slot, player states),
+checkpoint past their event or byte bound (`base`: tick, spawn slot, player
+states),
 so memory stays bounded and a rotated segment still replays exactly from its
 checkpoint; malformed segments (out-of-order or future events) are refused.
 `src/canonical.ts` hashes snapshots with sorted keys and sorted player ids,
