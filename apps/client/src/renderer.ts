@@ -89,17 +89,26 @@ export class ArenaRenderer {
     while (this.snapshots.length > 8) this.snapshots.shift();
   }
 
-  update(now: number, me: string | undefined): void {
+  /**
+   * Draw one frame. Remote players interpolate between snapshots; the local
+   * player, when `local` prediction is supplied, is drawn exactly there
+   * instead of 100 ms in the past.
+   */
+  update(now: number, me: string | undefined, local?: { x: number; y: number }): void {
     const target = now - INTERPOLATION_MS;
     const { prev, next, alpha } = this.pick(target);
     const byId = new Map(next.players.map((p) => [p.id, p]));
     let i = 0;
     for (const p of prev.players) {
       const n = byId.get(p.id);
-      this.place(i++, p.id, n ? p.x + (n.x - p.x) * alpha : p.x, n ? p.y + (n.y - p.y) * alpha : p.y, me);
+      const pos = p.id === me && local ? local : { x: n ? p.x + (n.x - p.x) * alpha : p.x, y: n ? p.y + (n.y - p.y) * alpha : p.y };
+      this.place(i++, p.id, pos.x, pos.y, me);
       byId.delete(p.id);
     }
-    for (const n of byId.values()) this.place(i++, n.id, n.x, n.y, me);
+    for (const n of byId.values()) {
+      const pos = n.id === me && local ? local : n;
+      this.place(i++, n.id, pos.x, pos.y, me);
+    }
     this.matrix.makeScale(0, 0, 0);
     for (; i < MAX_PLAYERS; i++) this.instances.setMatrixAt(i, this.matrix);
     this.instances.instanceMatrix.needsUpdate = true;

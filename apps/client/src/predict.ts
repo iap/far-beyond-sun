@@ -1,0 +1,101 @@
+import { ARENA, PLAYER_RADIUS, SPEED } from "@far-beyond-the-sun/engine";
+
+/**
+ * Local-player prediction (MMORPG-RUNTIME Phase 3, ADR 0001).
+ *
+ * Remote players are interpolated in the renderer; the local hero is not:
+ * waiting 100 ms behind the newest snapshot plus the 50 ms input throttle
+ * put input-to-visual well past the concept's 150 ms kill criterion.
+ *
+ * This module predicts only the local player, render-side only — the server
+ * stays authoritative and the snapshot always wins on reconciliation:
+ * confirmed inputs (seq <= ack) are dropped, still-unconfirmed inputs are
+ * replayed from the authoritative position over their sent durations, and
+ * between snapshots the latest sent direction is integrated per frame.
+ * Integration mirrors the engine step exactly (normalise over-length
+ * directions, clamp inside the arena), so prediction matches the server's
+ * arithmetic whenever the input stream matches.
+ */
+
+export interface Position {
+  x: number;
+  y: number;
+}
+
+interface SentInput {
+  seq: number;
+  dx: number;
+  dy: number;
+  /** performance.now() timestamp when the input was sent. */
+  at: number;
+}
+
+/** One integration segment, using the engine's own constants and clamps. */
+export function integrate(pos: Position, dx: number, dy: number, dtSeconds: number): Position {
+  const len = Math.hypot(dx, dy);
+  const nx = len > 1 ? dx / len : dx;
+  const ny = len > 1 ? dy / len : dy;
+  const clamp = (v: number) => Math.min(Math.max(v, PLAYER_RADIUS), ARENA - PLAYER_RADIUS);
+  return { x: clamp(pos.x + nx * SPEED * dtSeconds), y: clamp(pos.y + ny * SPEED * dtSeconds) };
+}
+
+/** Upper bound on one advance, so a backgrounded tab cannot teleport on return. */
+const MAX_ADVANCE_MS = 250;
+
+export class LocalPredictor {
+  private predicted: Position | undefined;
+  private pending: SentInput[] = [];
+  private dir = { dx: 0, dy: 0 };
+  private lastAdvance: number | undefined;
+
+  reset(): void {
+    this.predicted = undefined;
+    this.pending = [];
+    this.dir = { dx: 0, dy: 0 };
+    this.lastAdvance = undefined;
+  }
+
+  /** Record an input that was actually sent (seq assigned by the transport). */
+  onSent(seq: number, dx: number, dy: number, at: number): void {
+    // Catch the prediction up to the send time with the previous direction,
+    // so the new direction is never credited for time before it existed.
+    if (this.predicted && this.lastAdvance !== undefined && at > this.lastAdvance) {
+      const dtMs = Math.min(at - this.lastAdvance, MAX_ADVANCE_MS);
+      this.predicted = integrate(this.predicted, this.dir.dx, this.dir.dy, dtMs / 1000);
+      this.lastAdvance = at;
+    }
+    this.pending.push({ seq, dx, dy, at });
+    this.dir = { dx, dy };
+  }
+
+  /**
+   * Reconcile against an authoritative snapshot: drop acked inputs, replay
+   * the rest from the authoritative position up to the arrival time.
+   */
+  onSnapshot(x: number, y: number, ackSeq: number, receivedAt: number): void {
+    this.pending = this.pending.filter((i) => i.seq > ackSeq);
+    let pos: Position = { x, y };
+    for (let i = 0; i < this.pending.length; i++) {
+      const input = this.pending[i];
+      const end = i + 1 < this.pending.length ? this.pending[i + 1].at : receivedAt;
+      pos = integrate(pos, input.dx, input.dy, Math.max(0, end - input.at) / 1000);
+    }
+    this.predicted = pos;
+    this.lastAdvance = receivedAt;
+  }
+
+  /** Advance the prediction to `now`, integrating the latest sent direction. */
+  advance(now: number): Position | undefined {
+    if (!this.predicted) return undefined;
+    if (this.lastAdvance === undefined) this.lastAdvance = now;
+    const dtMs = Math.min(Math.max(0, now - this.lastAdvance), MAX_ADVANCE_MS);
+    this.lastAdvance = now;
+    this.predicted = integrate(this.predicted, this.dir.dx, this.dir.dy, dtMs / 1000);
+    return this.predicted;
+  }
+
+  /** The current predicted position, if a snapshot has ever reconciled one. */
+  get position(): Position | undefined {
+    return this.predicted;
+  }
+}

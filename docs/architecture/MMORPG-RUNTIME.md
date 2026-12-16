@@ -82,9 +82,10 @@ creator's server (Node)
 - **Phase 1 (done):** a standalone game ships as an offline, deployable client.
 - **Phase 2 (done):** `engine/` holds the pure shared rules and the versioned
   protocol; the client and the server both consume it.
-- **Phase 3 (in progress):** `apps/server` is the authoritative room and the
-  client interpolates its snapshots. The remaining step is local prediction
-  and reconciliation against the server's `ack`, then a second activity room.
+- **Phase 3 (in progress):** `apps/server` is the authoritative room, the
+  client interpolates remote snapshots and predicts the local player with
+  reconciliation against the server's `ack` (`apps/client/src/predict.ts`).
+  The remaining step is a second activity room.
 
 The split is earned by a real second consumer (the server); do not add
 packages without one.
