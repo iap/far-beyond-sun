@@ -94,6 +94,34 @@ describe("SqliteStore", () => {
     second.close();
   });
 
+  it("quarantines corrupt and drifted rows instead of throwing", () => {
+    const file = path();
+    const goodHash = hashToken("good-token");
+    const corruptHash = hashToken("secret-token-value");
+    const first = new SqliteStore(file);
+    first.saveCharacter(character());
+    first.saveCharacter(character({ id: "c_2", name: "Wanderer-2" }));
+    first.createSession(goodHash, session({ token: "good-token", characterId: "c_2" }), 1234);
+    first.createSession(corruptHash, session(), 1234);
+    first.close();
+
+    const raw = new DatabaseSync(file);
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run("{not json", "c_1");
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run(JSON.stringify({ id: "c_2", name: 42 }), "c_2");
+    raw.prepare("UPDATE sessions SET data = ? WHERE token_hash = ?").run('{"playerId":"p_1"}', corruptHash);
+    raw.close();
+
+    const store = new SqliteStore(file);
+    expect(store.loadCharacter("c_1")).toBeUndefined(); // invalid JSON: quarantined, no throw
+    expect(store.loadCharacter("c_2")).toBeUndefined(); // valid JSON, drifted shape: quarantined
+    expect(store.findSession(corruptHash)).toBeUndefined();
+    expect(() => store.touchSession(corruptHash, 9999, "hub-1")).not.toThrow();
+    // Good rows survive the sweep that meets the corrupt ones.
+    expect(store.listSessions().map((s) => s.tokenHash)).toEqual([goodHash]);
+    expect(store.findSession(goodHash)?.session.characterId).toBe("c_2");
+    store.close();
+  });
+
   it("refuses a newer schema version instead of guessing", () => {
     const file = path();
     const store: SqliteStore = new SqliteStore(file);

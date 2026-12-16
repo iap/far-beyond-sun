@@ -53,6 +53,60 @@ function cloneCharacter(character: Character): Character {
   return { ...character, items: [...character.items], stats: { ...character.stats } };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function finiteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/**
+ * Decode a persisted character, or return undefined when the row is not valid
+ * JSON or does not match the current shape. A corrupt or drifted row must
+ * quarantine (one player fails cleanly) rather than throw inside a socket
+ * handler or the sweeper and take the whole process down.
+ */
+function parseCharacter(data: string): Character | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(value)) return undefined;
+  const { id, name, archetype, level, xp, items, stats } = value;
+  if (typeof id !== "string" || typeof name !== "string" || typeof archetype !== "string") return undefined;
+  if (!finiteNumber(level) || !finiteNumber(xp)) return undefined;
+  if (!Array.isArray(items) || !items.every((item) => typeof item === "string")) return undefined;
+  if (!isRecord(stats) || !finiteNumber(stats.hp) || !finiteNumber(stats.damage) || !finiteNumber(stats.speed)) return undefined;
+  return {
+    id,
+    name,
+    archetype,
+    level,
+    xp,
+    items: [...items],
+    stats: { hp: stats.hp, damage: stats.damage, speed: stats.speed },
+  };
+}
+
+/** Decode a persisted session; same quarantine contract as `parseCharacter`. */
+function parseSession(data: string): Session | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(value)) return undefined;
+  const { token, playerId, characterId, roomId } = value;
+  if (typeof token !== "string" || typeof playerId !== "string" || typeof characterId !== "string" || typeof roomId !== "string") {
+    return undefined;
+  }
+  return { token, playerId, characterId, roomId };
+}
+
 export class InMemoryStore implements Store {
   private counters = new Map<IdKind, number>();
   private characters = new Map<CharacterId, Character>();
@@ -137,7 +191,13 @@ export class SqliteStore implements Store {
 
   loadCharacter(id: CharacterId): Character | undefined {
     const row = this.db.prepare("SELECT data FROM characters WHERE id = ?").get(id) as { data: string } | undefined;
-    return row ? (JSON.parse(row.data) as Character) : undefined;
+    if (!row) return undefined;
+    const character = parseCharacter(row.data);
+    if (!character) {
+      console.error(`SqliteStore: quarantining corrupt character row ${id}`);
+      this.db.prepare("DELETE FROM characters WHERE id = ?").run(id);
+    }
+    return character;
   }
 
   saveCharacter(character: Character): void {
@@ -161,13 +221,26 @@ export class SqliteStore implements Store {
   findSession(tokenHash: string): StoredSession | undefined {
     const row = this.db.prepare("SELECT data, expires_at FROM sessions WHERE token_hash = ?").get(tokenHash) as
       { data: string; expires_at: number } | undefined;
-    return row ? { session: JSON.parse(row.data) as Session, expiresAt: Number(row.expires_at) } : undefined;
+    if (!row) return undefined;
+    const session = parseSession(row.data);
+    if (!session) {
+      console.error(`SqliteStore: quarantining corrupt session row ${tokenHash}`);
+      this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+      return undefined;
+    }
+    return { session, expiresAt: Number(row.expires_at) };
   }
 
   touchSession(tokenHash: string, expiresAt: number, roomId: Session["roomId"]): void {
     const row = this.db.prepare("SELECT data FROM sessions WHERE token_hash = ?").get(tokenHash) as { data: string } | undefined;
     if (!row) return;
-    const session = { ...(JSON.parse(row.data) as Session), roomId };
+    const parsed = parseSession(row.data);
+    if (!parsed) {
+      console.error(`SqliteStore: quarantining corrupt session row ${tokenHash}`);
+      this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+      return;
+    }
+    const session = { ...parsed, roomId };
     this.db.prepare("UPDATE sessions SET data = ?, expires_at = ? WHERE token_hash = ?").run(JSON.stringify(session), expiresAt, tokenHash);
   }
 
@@ -176,13 +249,22 @@ export class SqliteStore implements Store {
   }
 
   listSessions(): Array<StoredSession & { tokenHash: string }> {
-    return (
-      this.db.prepare("SELECT token_hash, data, expires_at FROM sessions").all() as Array<{
-        token_hash: string;
-        data: string;
-        expires_at: number;
-      }>
-    ).map((row) => ({ tokenHash: row.token_hash, session: JSON.parse(row.data) as Session, expiresAt: Number(row.expires_at) }));
+    const rows = this.db.prepare("SELECT token_hash, data, expires_at FROM sessions").all() as Array<{
+      token_hash: string;
+      data: string;
+      expires_at: number;
+    }>;
+    const sessions: Array<StoredSession & { tokenHash: string }> = [];
+    for (const row of rows) {
+      const session = parseSession(row.data);
+      if (!session) {
+        console.error(`SqliteStore: quarantining corrupt session row ${row.token_hash}`);
+        this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(row.token_hash);
+        continue;
+      }
+      sessions.push({ tokenHash: row.token_hash, session, expiresAt: Number(row.expires_at) });
+    }
+    return sessions;
   }
 
   close(): void {

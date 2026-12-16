@@ -184,10 +184,16 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (sessionByPlayer.get(rec.session.playerId) === rec) sessionByPlayer.delete(rec.session.playerId);
   }
 
-  /** Sweeper path: the session may exist only in the store (after a restart). */
-  function dropStoredSession(tokenHash: string, playerId: PlayerId, characterId: CharacterId): void {
+  /**
+   * Sweeper/hello path: the session may exist only in the store (after a restart).
+   * Expiry and capacity eviction revoke the credential only; the character is
+   * progression and survives (ADR 0003: a restart must not lower a level or
+   * remove an owned item). It stays unreachable until an account/recovery path
+   * exists, but no timer ever destroys it. `dropSession` above is the only
+   * character-deleting path, for a never-used identity refused at hello.
+   */
+  function dropStoredSession(tokenHash: string, playerId: PlayerId): void {
     store.revokeSession(tokenHash);
-    store.deleteCharacter(characterId);
     const live = sessionByPlayer.get(playerId);
     if (live && live.ws === undefined) sessionByPlayer.delete(playerId);
   }
@@ -274,8 +280,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     activity.finished = true;
     const winner = activityWinner(room);
     // Award every scored participant, including one who disconnected before
-    // the end: their session/character survives until its TTL, and the result
-    // message is simply not sent when no socket is bound.
+    // the end: their credential survives until its TTL (expiry revokes the
+    // session, never the character), and the result message is simply not
+    // sent when no socket is bound.
     for (const playerId of [...activity.scores.keys()].sort()) {
       const won = playerId === winner;
       const xp = won ? WIN_XP : LOSE_XP;
@@ -469,7 +476,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       }
       const live = sessionByPlayer.get(stored.session.playerId);
       if (live?.ws === undefined && Date.now() > stored.expiresAt) {
-        dropStoredSession(hashToken(token), stored.session.playerId, stored.session.characterId);
+        dropStoredSession(hashToken(token), stored.session.playerId);
         fail(ws, "token_expired", "the session expired; reconnect without a token");
         return undefined;
       }
@@ -700,7 +707,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     for (const stored of store.listSessions()) {
       const live = sessionByPlayer.get(stored.session.playerId);
       if (live?.ws !== undefined || now <= stored.expiresAt) continue;
-      dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
+      dropStoredSession(stored.tokenHash, stored.session.playerId);
     }
     if (store.listSessions().length > 4 * maxPlayers) {
       const idle = store
@@ -709,7 +716,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         .sort((a, b) => a.expiresAt - b.expiresAt);
       for (const stored of idle) {
         if (store.listSessions().length <= 4 * maxPlayers) break;
-        dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
+        dropStoredSession(stored.tokenHash, stored.session.playerId);
       }
     }
   }, SWEEP_EVERY_MS);

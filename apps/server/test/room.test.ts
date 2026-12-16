@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
+import { InMemoryStore } from "../src/store";
 import { PROTOCOL_VERSION, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
 import { activityWinner, createActivity, createHub, joinRoom, leaveRoom, scoreActivity } from "../src/rooms";
 
@@ -239,6 +240,20 @@ describe("mmorpg room prototype", () => {
     server = await startServer({ port: 0 });
     const error = await connectExpectError(server.port, "no-such-token");
     expect(error.code).toBe("invalid_token");
+  });
+
+  it("revokes an expired session but keeps its character", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, sessionTtlMs: 60 });
+    const a = await connect(server.port);
+    const { token, characterId } = a.welcome.session;
+
+    a.ws.close(); // disconnect refreshes expiry to now + TTL, as a real idle player would have
+    await sleep(200);
+    const error = await connectExpectError(server.port, token);
+    expect(error.code).toBe("token_expired");
+    expect(store.listSessions()).toHaveLength(0); // the credential is gone...
+    expect(store.loadCharacter(characterId)).toEqual(a.welcome.character); // ...the progression is not
   });
 
   it("times out a connection that never sends hello", async () => {
