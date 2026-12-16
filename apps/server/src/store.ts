@@ -23,6 +23,8 @@ export type IdKind = "player" | "character" | "activity" | "group";
 export interface StoredSession {
   session: Session;
   expiresAt: number;
+  /** When the session first issued a token; rotation preserves it (absolute lifetime). */
+  createdAt: number;
 }
 
 export interface Store {
@@ -31,7 +33,8 @@ export interface Store {
   loadCharacter(id: CharacterId): Character | undefined;
   saveCharacter(character: Character): void;
   deleteCharacter(id: CharacterId): void;
-  createSession(tokenHash: string, session: Session, expiresAt: number): void;
+  /** `createdAt` defaults to now; rotation must pass the original value. */
+  createSession(tokenHash: string, session: Session, expiresAt: number, createdAt?: number): void;
   findSession(tokenHash: string): StoredSession | undefined;
   /** Refresh expiry and room hint at a boundary (hello, move, disconnect). */
   touchSession(tokenHash: string, expiresAt: number, roomId: Session["roomId"]): void;
@@ -161,18 +164,19 @@ export class InMemoryStore implements Store {
     this.characters.delete(id);
   }
 
-  createSession(tokenHash: string, session: Session, expiresAt: number): void {
-    this.sessions.set(tokenHash, { session: blankToken(session), expiresAt });
+  createSession(tokenHash: string, session: Session, expiresAt: number, createdAt: number = Date.now()): void {
+    this.sessions.set(tokenHash, { session: blankToken(session), expiresAt, createdAt });
   }
 
   findSession(tokenHash: string): StoredSession | undefined {
     const found = this.sessions.get(tokenHash);
-    return found ? { session: { ...found.session }, expiresAt: found.expiresAt } : undefined;
+    return found ? { session: { ...found.session }, expiresAt: found.expiresAt, createdAt: found.createdAt } : undefined;
   }
 
   touchSession(tokenHash: string, expiresAt: number, roomId: Session["roomId"]): void {
     const found = this.sessions.get(tokenHash);
-    if (found) this.sessions.set(tokenHash, { session: { ...found.session, roomId }, expiresAt });
+    // Keep createdAt: a touch slides the idle expiry, never the session's age.
+    if (found) this.sessions.set(tokenHash, { ...found, session: { ...found.session, roomId }, expiresAt });
   }
 
   revokeSession(tokenHash: string): void {
@@ -184,6 +188,7 @@ export class InMemoryStore implements Store {
       tokenHash,
       session: { ...stored.session },
       expiresAt: stored.expiresAt,
+      createdAt: stored.createdAt,
     }));
   }
 
@@ -233,7 +238,7 @@ function releaseStoreLock(lockPath: string | undefined): void {
   }
 }
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 export class SqliteStore implements Store {
   private db: DatabaseSync;
@@ -285,9 +290,19 @@ export class SqliteStore implements Store {
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS counters (kind TEXT PRIMARY KEY, value INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS characters (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL DEFAULT 0);
       `);
-      if (version === 0) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      if (version < SCHEMA_VERSION) {
+        // v2 adds created_at (absolute session lifetime). Checked, not assumed:
+        // a crash between ALTER and the version bump must not wedge the next
+        // start on "duplicate column name".
+        const columns = (this.db.prepare("PRAGMA table_info(sessions)").all() as Array<{ name: string }>).map((c) => c.name);
+        if (!columns.includes("created_at")) this.db.exec("ALTER TABLE sessions ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0");
+        // Legacy rows have no known age: give them a fresh window rather than
+        // expiring every live player on upgrade.
+        this.db.prepare("UPDATE sessions SET created_at = ? WHERE created_at = 0").run(Date.now());
+        this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      }
     } catch (error) {
       try {
         this.db.close();
@@ -328,17 +343,17 @@ export class SqliteStore implements Store {
     this.db.prepare("DELETE FROM characters WHERE id = ?").run(id);
   }
 
-  createSession(tokenHash: string, session: Session, expiresAt: number): void {
+  createSession(tokenHash: string, session: Session, expiresAt: number, createdAt: number = Date.now()): void {
     this.db
       .prepare(
-        "INSERT INTO sessions (token_hash, data, expires_at) VALUES (?, ?, ?) ON CONFLICT(token_hash) DO UPDATE SET data = excluded.data, expires_at = excluded.expires_at",
+        "INSERT INTO sessions (token_hash, data, expires_at, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(token_hash) DO UPDATE SET data = excluded.data, expires_at = excluded.expires_at, created_at = excluded.created_at",
       )
-      .run(tokenHash, JSON.stringify(blankToken(session)), expiresAt);
+      .run(tokenHash, JSON.stringify(blankToken(session)), expiresAt, createdAt);
   }
 
   findSession(tokenHash: string): StoredSession | undefined {
-    const row = this.db.prepare("SELECT data, expires_at FROM sessions WHERE token_hash = ?").get(tokenHash) as
-      { data: string; expires_at: number } | undefined;
+    const row = this.db.prepare("SELECT data, expires_at, created_at FROM sessions WHERE token_hash = ?").get(tokenHash) as
+      { data: string; expires_at: number; created_at: number } | undefined;
     if (!row) return undefined;
     const session = parseSession(row.data);
     if (!session) {
@@ -346,7 +361,7 @@ export class SqliteStore implements Store {
       this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
       return undefined;
     }
-    return { session, expiresAt: Number(row.expires_at) };
+    return { session, expiresAt: Number(row.expires_at), createdAt: Number(row.created_at) };
   }
 
   touchSession(tokenHash: string, expiresAt: number, roomId: Session["roomId"]): void {
@@ -367,10 +382,11 @@ export class SqliteStore implements Store {
   }
 
   listSessions(): Array<StoredSession & { tokenHash: string }> {
-    const rows = this.db.prepare("SELECT token_hash, data, expires_at FROM sessions").all() as Array<{
+    const rows = this.db.prepare("SELECT token_hash, data, expires_at, created_at FROM sessions").all() as Array<{
       token_hash: string;
       data: string;
       expires_at: number;
+      created_at: number;
     }>;
     const sessions: Array<StoredSession & { tokenHash: string }> = [];
     for (const row of rows) {
@@ -380,7 +396,7 @@ export class SqliteStore implements Store {
         this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(row.token_hash);
         continue;
       }
-      sessions.push({ tokenHash: row.token_hash, session, expiresAt: Number(row.expires_at) });
+      sessions.push({ tokenHash: row.token_hash, session, expiresAt: Number(row.expires_at), createdAt: Number(row.created_at) });
     }
     return sessions;
   }

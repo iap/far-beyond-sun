@@ -54,6 +54,8 @@ const MAX_MESSAGE_BYTES = 64 * 1024;
 const MAX_BUFFERED_BYTES = 1024 * 1024;
 const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
 const DEFAULT_SESSION_TTL_MS = 30 * 60 * 1000;
+/** Absolute lifetime: age caps a token even when it is kept warm by use. */
+const DEFAULT_MAX_SESSION_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const SWEEP_EVERY_MS = 15_000;
 const DEFAULT_MAX_CONNECTIONS = 256;
 const DEFAULT_MAX_CONNECTIONS_PER_IP = 8;
@@ -76,6 +78,8 @@ export interface StartOptions {
   allowedOrigins?: string[];
   helloTimeoutMs?: number;
   sessionTtlMs?: number;
+  /** Absolute session age cap, enforced at hello and in the sweep (rotation preserves age). */
+  maxSessionAgeMs?: number;
   /** Length of one activity, in ticks. Tests shorten it. */
   activityTicks?: number;
   /** Players per activity. Tests shrink it; the hub option covers the other room. */
@@ -122,6 +126,8 @@ interface SessionRecord {
   session: Session;
   ws?: WebSocket;
   expiresAt: number;
+  /** Origin of this session chain; rotation keeps it (absolute lifetime). */
+  createdAt: number;
 }
 
 const ARCHETYPES = [{ id: "spark", stats: { hp: 100, damage: 10, speed: SPEED } }];
@@ -135,6 +141,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const maxPlayers = opts.maxPlayers ?? HUB_CAPACITY;
   const helloTimeoutMs = opts.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
   const sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
+  const maxSessionAgeMs = opts.maxSessionAgeMs ?? DEFAULT_MAX_SESSION_AGE_MS;
   const activityTicks = opts.activityTicks ?? ACTIVITY_TICKS;
   const activityCapacity = opts.activityCapacity ?? ACTIVITY_CAPACITY;
   const maxConnections = opts.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
@@ -694,9 +701,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
             roomId: HUB_ID,
           },
           expiresAt: Date.now() + sessionTtlMs,
+          createdAt: Date.now(),
         };
         store.saveCharacter(createCharacter(created.session.characterId, characterN));
-        store.createSession(hashToken(created.session.token), created.session, created.expiresAt);
+        store.createSession(hashToken(created.session.token), created.session, created.expiresAt, created.createdAt);
         return created;
       });
       sessionByPlayer.set(rec.session.playerId, rec);
@@ -716,6 +724,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         fail(ws, "token_expired", "the session expired; reconnect without a token");
         return undefined;
       }
+      // Absolute age cap: sliding expiry alone lets a used token live forever.
+      if (!presentedIsLiveToken && Date.now() - stored.createdAt > maxSessionAgeMs) {
+        dropStoredSession(hashToken(token), stored.session.playerId, stored.session.characterId);
+        fail(ws, "token_expired", "the session is too old; reconnect without a token");
+        return undefined;
+      }
       // Check the character before anything rotates: a session whose
       // character is gone can never be used (e.g. the row was quarantined as
       // corrupt), so answer invalid_token now and leave no grace row behind.
@@ -726,7 +740,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         return undefined;
       }
       // Rehydrate the runtime record (the presented token is the plaintext).
-      rec = live ?? { session: { ...stored.session, token }, expiresAt: stored.expiresAt };
+      rec = live ?? { session: { ...stored.session, token }, expiresAt: stored.expiresAt, createdAt: stored.createdAt };
       if (!live) sessionByPlayer.set(stored.session.playerId, rec);
     }
 
@@ -761,7 +775,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         const rotated: Session = { ...previous, token: randomBytes(32).toString("base64url") };
         store.transaction(() => {
           store.touchSession(hashToken(token), Date.now() + tokenGraceMs, previous.roomId);
-          store.createSession(hashToken(rotated.token), rotated, expiresAt);
+          store.createSession(hashToken(rotated.token), rotated, expiresAt, rec.createdAt);
         });
         rec.session = rotated;
       }
@@ -1085,7 +1099,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       // A live connection protects only its own row: rotated-away grace rows
       // must still expire, or a leaked token would live as long as the owner.
       const isLiveToken = live?.ws !== undefined && stored.tokenHash === hashToken(live.session.token);
-      if (isLiveToken || now <= stored.expiresAt) continue;
+      if (isLiveToken || (now <= stored.expiresAt && now - stored.createdAt <= maxSessionAgeMs)) continue;
       dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
       dropped.add(stored.tokenHash);
     }
@@ -1158,6 +1172,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     maxConnections: numberEnv("MAX_CONNECTIONS"),
     maxConnectionsPerIp: numberEnv("MAX_CONNECTIONS_PER_IP"),
     maxMessagesPerSecond: numberEnv("MAX_MESSAGES_PER_SECOND"),
+    maxSessionAgeMs: numberEnv("MAX_SESSION_AGE_MS"),
     trustProxy: numberEnv("TRUST_PROXY", true),
   });
   console.log(
