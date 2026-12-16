@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -168,5 +168,33 @@ describe("SqliteStore", () => {
     raw.exec("PRAGMA user_version = 99");
     raw.close();
     expect(() => new SqliteStore(file)).toThrow(/schema version 99/);
+  });
+
+  it("runs in WAL mode, refuses a second writer, and releases the lock on close", () => {
+    const file = path();
+    const first = new SqliteStore(file);
+    first.saveCharacter(character());
+    expect(() => new SqliteStore(file)).toThrow(/already in use/);
+    first.close();
+    expect(() => first.close()).not.toThrow(); // idempotent
+
+    const raw = new DatabaseSync(file);
+    const mode = raw.prepare("PRAGMA journal_mode").get() as { journal_mode: string };
+    expect(mode.journal_mode).toBe("wal");
+    raw.close();
+
+    const reopened = new SqliteStore(file); // lock was released by close()
+    expect(reopened.loadCharacter("c_1")).toEqual(character());
+    reopened.close();
+  });
+
+  it("takes over a stale lock left by a dead process", () => {
+    const file = path();
+    writeFileSync(`${file}.lock`, "999999\n"); // no such process on this machine
+    const store = new SqliteStore(file);
+    store.saveCharacter(character());
+    expect(store.loadCharacter("c_1")).toEqual(character());
+    store.close();
+    expect(existsSync(`${file}.lock`)).toBe(false);
   });
 });

@@ -13,6 +13,7 @@
  * the caller saves it back.
  */
 import { createHash } from "node:crypto";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Character, CharacterId, Session } from "@far-beyond-the-sun/engine";
 
@@ -191,11 +192,54 @@ export class InMemoryStore implements Store {
   }
 }
 
+/**
+ * Exclusive single-writer lock for a durable store file (ADR 0003: one
+ * writer). A second live process naming the same file fails fast with a
+ * clear message instead of split-braining two room states over one store;
+ * a lock left by a dead process is taken over. In-memory paths skip locking.
+ */
+function acquireStoreLock(path: string): string | undefined {
+  if (path === ":memory:") return undefined;
+  const lockPath = `${path}.lock`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      writeFileSync(lockPath, `${process.pid}\n`, { flag: "wx" });
+      return lockPath;
+    } catch (error) {
+      if ((error as { code?: string }).code !== "EEXIST") throw error;
+      const pid = Number(readFileSync(lockPath, "utf8").trim());
+      let alive = false;
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid, 0);
+          alive = true;
+        } catch (probe) {
+          alive = (probe as { code?: string }).code === "EPERM";
+        }
+      }
+      if (alive) throw new Error(`store file ${path} is already in use by process ${pid} (one writer only, ADR 0003)`);
+      unlinkSync(lockPath); // stale lock from a dead process
+    }
+  }
+  throw new Error(`could not acquire store lock ${lockPath}`);
+}
+
+function releaseStoreLock(lockPath: string | undefined): void {
+  if (!lockPath) return;
+  try {
+    if (Number(readFileSync(lockPath, "utf8").trim()) === process.pid) unlinkSync(lockPath);
+  } catch {
+    // Already gone.
+  }
+}
+
 const SCHEMA_VERSION = 1;
 
 export class SqliteStore implements Store {
   private db: DatabaseSync;
   private txDepth = 0;
+  private closed = false;
+  private lockPath: string | undefined;
 
   transaction<T>(fn: () => T): T {
     if (this.txDepth > 0) return fn(); // nested calls join the outer transaction
@@ -218,18 +262,42 @@ export class SqliteStore implements Store {
   }
 
   constructor(path: string) {
-    this.db = new DatabaseSync(path);
-    const version = (this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
-    if (version > SCHEMA_VERSION) {
-      this.db.close();
-      throw new Error(`unsupported store schema version ${version} (this server speaks ${SCHEMA_VERSION})`);
+    this.lockPath = acquireStoreLock(path);
+    try {
+      this.db = new DatabaseSync(path);
+    } catch (error) {
+      releaseStoreLock(this.lockPath);
+      this.lockPath = undefined;
+      throw error;
     }
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS counters (kind TEXT PRIMARY KEY, value INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS characters (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL);
-    `);
-    if (version === 0) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    try {
+      // WAL: readers never block the writer. busy_timeout: a locked database
+      // waits briefly instead of throwing SQLITE_BUSY into a socket handler.
+      this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
+      const integrity = this.db.prepare("PRAGMA quick_check").get() as { quick_check?: string } | undefined;
+      if (integrity?.quick_check !== "ok") {
+        throw new Error(`store file ${path} failed its integrity check (${integrity?.quick_check ?? "no result"})`);
+      }
+      const version = (this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+      if (version > SCHEMA_VERSION) {
+        throw new Error(`unsupported store schema version ${version} (this server speaks ${SCHEMA_VERSION})`);
+      }
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS counters (kind TEXT PRIMARY KEY, value INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS characters (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL);
+      `);
+      if (version === 0) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    } catch (error) {
+      try {
+        this.db.close();
+      } catch {
+        // Already closed.
+      }
+      releaseStoreLock(this.lockPath);
+      this.lockPath = undefined;
+      throw error;
+    }
   }
 
   nextId(kind: IdKind): number {
@@ -318,6 +386,13 @@ export class SqliteStore implements Store {
   }
 
   close(): void {
-    this.db.close();
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      this.db.close();
+    } finally {
+      releaseStoreLock(this.lockPath);
+      this.lockPath = undefined;
+    }
   }
 }

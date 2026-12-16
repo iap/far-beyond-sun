@@ -92,7 +92,11 @@ npm start --workspace @far-beyond-the-sun/server
   `VITE_WS_URL=wss://game.example.com` before `npm run build` (see
   `apps/client/.env.example`). A production build without it refuses to
   connect and says so in the HUD; changing the URL requires a rebuild.
-- Keep `DATA_FILE` on a durable volume and back up that one file. Restarting
+- Keep `DATA_FILE` on a durable volume. The store runs in WAL mode, so back
+  up with SQLite tooling (`.backup` / `VACUUM INTO`) or copy the database
+  together with its `-wal`/`-shm` sidecars while the server is stopped; only
+  one process may open a given file (enforced by a pid lock beside it).
+  Restarting
   with the same file resumes sessions and characters (ADR 0003); rooms do
   not survive, by design.
 

@@ -37,7 +37,7 @@ repository.
 
 ## Development
 
-Requires Node LTS and npm.
+Requires Node 24 (see `.nvmrc`) and npm.
 
 ```bash
 npm install          # installs every workspace's dependencies

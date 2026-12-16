@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
-import { InMemoryStore } from "../src/store";
+import { InMemoryStore, hashToken } from "../src/store";
 import { PROTOCOL_VERSION, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
 import { activityWinner, createActivity, createHub, joinRoom, leaveRoom, scoreActivity } from "../src/rooms";
 
@@ -249,11 +249,81 @@ describe("mmorpg room prototype", () => {
     const { token, characterId } = a.welcome.session;
 
     a.ws.close(); // disconnect refreshes expiry to now + TTL, as a real idle player would have
+    // Give the character progression: expiry must still never destroy it.
+    const progressed = { ...a.welcome.character, xp: 50 };
+    store.saveCharacter(progressed);
     await sleep(200);
     const error = await connectExpectError(server.port, token);
     expect(error.code).toBe("token_expired");
     expect(store.listSessions()).toHaveLength(0); // the credential is gone...
-    expect(store.loadCharacter(characterId)).toEqual(a.welcome.character); // ...the progression is not
+    expect(store.loadCharacter(characterId)).toEqual(progressed); // ...the progression is not
+  });
+
+  it("deletes a never-played character together with its expired session", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, sessionTtlMs: 60 });
+    const a = await connect(server.port);
+    const { token, characterId } = a.welcome.session;
+
+    a.ws.close();
+    await sleep(200);
+    const error = await connectExpectError(server.port, token);
+    expect(error.code).toBe("token_expired");
+    expect(store.listSessions()).toHaveLength(0);
+    // No xp, no items, level 1: nothing to preserve, and keeping the row
+    // would let anonymous hello spam grow the store without bound.
+    expect(store.loadCharacter(characterId)).toBeUndefined();
+  });
+
+  it("evicts never-played identities before a progressed character under capacity pressure", async () => {
+    const store = new InMemoryStore();
+    // Hub cap 1 (session cap 4 * 1); sweep often so eviction runs promptly.
+    server = await startServer({ port: 0, store, maxPlayers: 1, sweepIntervalMs: 25, sessionTtlMs: 60_000 });
+    const port = server.port;
+    const makeIdentity = async () => {
+      const c = await connect(port);
+      const identity = { token: c.welcome.session.token, characterId: c.welcome.session.characterId, character: c.welcome.character };
+      c.ws.close();
+      await sleep(60); // let the server process the disconnect (hub slot + idle state)
+      return identity;
+    };
+
+    const progressed = await makeIdentity();
+    store.saveCharacter({ ...progressed.character, xp: 80 });
+    const neverPlayed = [await makeIdentity(), await makeIdentity(), await makeIdentity(), await makeIdentity()];
+
+    // The 25ms sweeper may already have evicted by the time all five exist.
+    await waitFor(() => store.listSessions().length === 4);
+    expect(store.loadCharacter(progressed.characterId)?.xp).toBe(80); // progressed survives
+    expect(store.loadCharacter(neverPlayed[0].characterId)).toBeUndefined(); // oldest never-played evicted whole
+
+    const resumed = await connect(server.port, progressed.token);
+    expect(resumed.welcome.character.xp).toBe(80);
+    const error = await connectExpectError(server.port, neverPlayed[0].token);
+    expect(error.code).toBe("invalid_token");
+  });
+
+  it("refuses connections beyond the admission cap", async () => {
+    server = await startServer({ port: 0, maxConnections: 2 });
+    await connect(server.port);
+    await connect(server.port);
+
+    const code = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${server!.port}`);
+      sockets.push(ws);
+      ws.on("close", (closeCode) => resolve(closeCode));
+      ws.on("error", reject);
+    });
+    expect(code).toBe(1013);
+  });
+
+  it("answers invalid_token (not internal) for a session whose character is gone", async () => {
+    const store = new InMemoryStore();
+    store.createSession(hashToken("dead-token"), { token: "", playerId: "p_dead", characterId: "c_missing", roomId: "hub-1" }, Date.now() + 60_000);
+    server = await startServer({ port: 0, store });
+    const error = await connectExpectError(server.port, "dead-token");
+    expect(error.code).toBe("invalid_token"); // client clears the token and starts fresh
+    expect(store.listSessions()).toHaveLength(0); // dead credential revoked, not retried forever
   });
 
   it("times out a connection that never sends hello", async () => {

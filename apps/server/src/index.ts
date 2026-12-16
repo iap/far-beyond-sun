@@ -54,6 +54,7 @@ const MAX_BUFFERED_BYTES = 1024 * 1024;
 const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
 const DEFAULT_SESSION_TTL_MS = 30 * 60 * 1000;
 const SWEEP_EVERY_MS = 15_000;
+const DEFAULT_MAX_CONNECTIONS = 256;
 const HEARTBEAT_MS = 30_000;
 const MAX_STEPS_PER_CALLBACK = 5;
 const MAX_CATCH_UP_MS = 250;
@@ -74,6 +75,14 @@ export interface StartOptions {
   store?: Store;
   /** SQLite file for the durable store. Tests pass a temp path for restart coverage. */
   dataFile?: string;
+  /**
+   * Total inbound socket cap (admission control against connection floods).
+   * Per-IP caps are deliberately not built in: behind a reverse proxy every
+   * player shares the proxy's address, so trust decisions belong to deploy.
+   */
+  maxConnections?: number;
+  /** Sweeper interval. Tests shorten it to exercise capacity eviction. */
+  sweepIntervalMs?: number;
 }
 
 /** An immutable view of a room's command log, safe to replay after the server moves on. */
@@ -99,7 +108,8 @@ interface SessionRecord {
 const ARCHETYPES = [{ id: "spark", stats: { hp: 100, damage: 10, speed: SPEED } }];
 
 export async function startServer(opts: StartOptions = {}): Promise<RunningServer> {
-  const requestedPort = opts.port ?? Number(process.env.PORT ?? 8787);
+  const envPort = process.env.PORT?.trim(); // "" must mean unset, not ephemeral 0
+  const requestedPort = opts.port ?? Number(envPort ? envPort : 8787);
   if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
     throw new Error(`invalid port ${requestedPort}: set PORT to an integer between 0 and 65535`);
   }
@@ -108,6 +118,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
   const activityTicks = opts.activityTicks ?? ACTIVITY_TICKS;
   const activityCapacity = opts.activityCapacity ?? ACTIVITY_CAPACITY;
+  const maxConnections = opts.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
+  const sweepIntervalMs = opts.sweepIntervalMs ?? SWEEP_EVERY_MS;
 
   const hub = createHub();
   const activities = new Map<RoomId, Room>();
@@ -201,7 +213,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   }
 
   function flushDeferredWrites(): void {
-    for (const write of deferredWrites.splice(0)) write();
+    // One failing write (disk full, locked store) must not drop the writes
+    // queued behind it or escape the timer callback and crash every room.
+    for (const write of deferredWrites.splice(0)) {
+      try {
+        write();
+      } catch (error) {
+        console.error(`deferred store write failed: ${String(error)}`);
+      }
+    }
   }
 
   function dropSession(rec: SessionRecord): void {
@@ -212,16 +232,29 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (sessionByPlayer.get(rec.session.playerId) === rec) sessionByPlayer.delete(rec.session.playerId);
   }
 
+  /** A character with no xp, level or items holds no progression worth keeping. */
+  function isNeverPlayed(character: Character | undefined): boolean {
+    return !character || (character.xp === 0 && character.level <= 1 && character.items.length === 0);
+  }
+
   /**
    * Sweeper/hello path: the session may exist only in the store (after a restart).
-   * Expiry and capacity eviction revoke the credential only; the character is
-   * progression and survives (ADR 0003: a restart must not lower a level or
-   * remove an owned item). It stays unreachable until an account/recovery path
-   * exists, but no timer ever destroys it. `dropSession` above is the only
-   * character-deleting path, for a never-used identity refused at hello.
+   * Expiry and capacity eviction revoke the credential; a character **with
+   * progression** survives untouched (ADR 0003: a restart must not lower a
+   * level or remove an owned item) — unreachable until an account/recovery
+   * path exists, but never destroyed by a timer. A never-played identity is
+   * deleted whole instead, so anonymous hello spam cannot accumulate durable
+   * rows forever or evict real players' credentials ahead of its own.
    */
-  function dropStoredSession(tokenHash: string, playerId: PlayerId): void {
-    store.revokeSession(tokenHash);
+  function dropStoredSession(tokenHash: string, playerId: PlayerId, characterId: CharacterId): void {
+    if (isNeverPlayed(store.loadCharacter(characterId))) {
+      store.transaction(() => {
+        store.revokeSession(tokenHash);
+        store.deleteCharacter(characterId);
+      });
+    } else {
+      store.revokeSession(tokenHash);
+    }
     const live = sessionByPlayer.get(playerId);
     if (live && live.ws === undefined) sessionByPlayer.delete(playerId);
   }
@@ -535,7 +568,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       }
       const live = sessionByPlayer.get(stored.session.playerId);
       if (live?.ws === undefined && Date.now() > stored.expiresAt) {
-        dropStoredSession(hashToken(token), stored.session.playerId);
+        dropStoredSession(hashToken(token), stored.session.playerId, stored.session.characterId);
         fail(ws, "token_expired", "the session expired; reconnect without a token");
         return undefined;
       }
@@ -591,6 +624,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       fail(ws, "origin", "origin not allowed");
       return;
     }
+    if (clients.size >= maxConnections) {
+      // Admission control: shed load before timers or store writes can pile up.
+      try {
+        ws.close(1013, "server full");
+      } catch {
+        // Already closing.
+      }
+      return;
+    }
     clients.add(ws);
     alive.set(ws, true);
     let sessionRecord: SessionRecord | undefined;
@@ -627,14 +669,27 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           sendError(ws, "already_authenticated", "hello was already accepted");
           return;
         }
-        const rec = handleHello(ws, parsed.token);
+        let rec: SessionRecord | undefined;
+        try {
+          rec = handleHello(ws, parsed.token);
+        } catch (error) {
+          console.error(`hello failed: ${String(error)}`);
+          fail(ws, "internal", "internal error");
+          return;
+        }
         if (!rec) return; // the failure was already reported
         sessionRecord = rec;
         playerId = rec.session.playerId;
         clearTimeout(helloTimer);
         const character = store.loadCharacter(rec.session.characterId);
         if (!character) {
-          fail(ws, "internal", "session has no character");
+          // A session without its character can never be used (e.g. the row
+          // was quarantined as corrupt). Revoke it and answer invalid_token
+          // so the client clears the dead credential and starts fresh,
+          // instead of retrying it forever.
+          store.revokeSession(hashToken(rec.session.token));
+          if (sessionByPlayer.get(playerId) === rec) sessionByPlayer.delete(playerId);
+          fail(ws, "invalid_token", "session has no character");
           return;
         }
         const room = rooms.get(rec.session.roomId)!;
@@ -703,7 +758,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       if (sessionRecord.ws !== ws) return; // a newer connection owns this session now
       sessionRecord.ws = undefined;
       sessionRecord.expiresAt = Date.now() + sessionTtlMs;
-      store.touchSession(hashToken(sessionRecord.session.token), sessionRecord.expiresAt, sessionRecord.session.roomId);
+      try {
+        store.touchSession(hashToken(sessionRecord.session.token), sessionRecord.expiresAt, sessionRecord.session.roomId);
+      } catch (error) {
+        console.error(`session touch on disconnect failed: ${String(error)}`);
+      }
       socketsByPlayer.delete(playerId);
       const room = rooms.get(sessionRecord.session.roomId);
       if (room) {
@@ -779,21 +838,26 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     for (const stored of storedSessions) {
       const live = sessionByPlayer.get(stored.session.playerId);
       if (live?.ws !== undefined || now <= stored.expiresAt) continue;
-      dropStoredSession(stored.tokenHash, stored.session.playerId);
+      dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
       dropped.add(stored.tokenHash);
     }
     let remaining = storedSessions.length - dropped.size;
     if (remaining > 4 * maxPlayers) {
+      // Never-played identities evict first (oldest first among them); a
+      // character with progression is evicted only when nothing else is
+      // idle, and even then only its credential goes (see dropStoredSession).
       const idle = storedSessions
         .filter((s) => !dropped.has(s.tokenHash) && sessionByPlayer.get(s.session.playerId)?.ws === undefined)
-        .sort((a, b) => a.expiresAt - b.expiresAt);
+        .map((s) => ({ s, neverPlayed: isNeverPlayed(store.loadCharacter(s.session.characterId)) }))
+        .sort((a, b) => (a.neverPlayed === b.neverPlayed ? a.s.expiresAt - b.s.expiresAt : a.neverPlayed ? -1 : 1))
+        .map(({ s }) => s);
       for (const stored of idle) {
         if (remaining <= 4 * maxPlayers) break;
-        dropStoredSession(stored.tokenHash, stored.session.playerId);
+        dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
         remaining--;
       }
     }
-  }, SWEEP_EVERY_MS);
+  }, sweepIntervalMs);
   sweeper.unref();
 
   function commandLog(roomId: RoomId = HUB_ID): FrozenLog | undefined {
@@ -810,15 +874,21 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     };
   }
 
-  async function close(): Promise<void> {
-    clearInterval(timer);
-    clearInterval(heartbeat);
-    clearInterval(sweeper);
-    for (const ws of wss.clients) ws.terminate();
-    clients.clear();
-    await new Promise<void>((resolve) => wss.close(() => resolve()));
-    await new Promise<void>((resolve) => http.close(() => resolve()));
-    store.close();
+  let closePromise: Promise<void> | undefined;
+  function close(): Promise<void> {
+    // Idempotent: a second signal (or a test racing cleanup) returns the same
+    // shutdown instead of re-closing the store and rejecting.
+    closePromise ??= (async () => {
+      clearInterval(timer);
+      clearInterval(heartbeat);
+      clearInterval(sweeper);
+      for (const ws of wss.clients) ws.terminate();
+      clients.clear();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      store.close();
+    })();
+    return closePromise;
   }
 
   return { port, close, commandLog };
@@ -836,7 +906,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   );
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {
-      void server.close().then(() => process.exit(0));
+      void server.close().then(
+        () => process.exit(0),
+        () => process.exit(1),
+      );
     });
   }
 }
