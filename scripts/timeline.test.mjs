@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { DATA_PATH, promoteBranch, renderMarkdown, validateTimeline } from "./timeline.mjs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DATA_PATH, promoteBranch, renderMarkdown, validateTimeline, writeAtomic } from "./timeline.mjs";
 
 const committed = () => JSON.parse(readFileSync(DATA_PATH, "utf8"));
 
@@ -123,6 +125,16 @@ test("a merged id must match a main-line event", () => {
   b.events[0].id = "not-an-event";
   const { errors } = validateTimeline(data);
   assert.ok(errors.some((e) => e.includes("does not match a main-line event")));
+});
+
+test("writeAtomic writes the full content and leaves no temp file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "timeline-atomic-"));
+  const path = join(dir, "TIMELINE.md");
+  writeAtomic(path, "one");
+  writeAtomic(path, "two-two");
+  assert.equal(readFileSync(path, "utf8"), "two-two");
+  assert.deepEqual(readdirSync(dir), ["TIMELINE.md"]);
+  assert.equal(existsSync(`${path}.tmp-${process.pid}`), false);
 });
 
 test("decision.merged is only valid on an adopted branch", () => {

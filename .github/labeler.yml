@@ -24,6 +24,22 @@ timeline:
           - "scripts/timeline.mjs"
           - "scripts/timeline.test.mjs"
 
+engine:
+  - changed-files:
+      - any-glob-to-any-file: "engine/**"
+
+platform:
+  - changed-files:
+      - any-glob-to-any-file: "platform/**"
+
+server:
+  - changed-files:
+      - any-glob-to-any-file: "apps/server/**"
+
+client:
+  - changed-files:
+      - any-glob-to-any-file: "apps/client/**"
+
 prototype:
   - changed-files:
       - any-glob-to-any-file: "prototypes/**"

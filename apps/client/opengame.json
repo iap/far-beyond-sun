@@ -1,0 +1,11 @@
+{
+  "$schema": "https://opengame.io/schema/opengame.json",
+  "title": "Far Beyond the Sun",
+  "description": "A persistent-world MMORPG demo: meet other players in the hub, move together in a shared authoritative room, and carry one character across activities.",
+  "kind": "game",
+  "build": {
+    "command": "npm run build",
+    "output": "dist"
+  },
+  "sdk": "^0.5"
+}

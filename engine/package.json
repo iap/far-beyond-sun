@@ -1,0 +1,21 @@
+{
+  "name": "@far-beyond-the-sun/engine",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pure deterministic simulation and wire contracts shared by every Far Beyond the Sun client and server",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

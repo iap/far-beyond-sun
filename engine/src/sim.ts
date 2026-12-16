@@ -5,7 +5,7 @@
  * the same pure step runs on both sides, with no DOM, no wall clock and no
  * randomness. `stepRoom` is a pure function of the room state.
  */
-import type { PlayerSnapshot, Snapshot } from "./protocol";
+import type { PlayerId, PlayerSnapshot, Snapshot } from "./protocol";
 
 export const TICK_HZ = 60;
 export const DT = 1 / TICK_HZ;
@@ -13,8 +13,11 @@ export const ARENA = 1000;
 export const PLAYER_RADIUS = 16;
 export const SPEED = 220;
 
+/** Bumped whenever the step or a constant changes, so replay logs fail loudly when stale. */
+export const SIM_VERSION = 1;
+
 export interface PlayerState {
-  id: number;
+  id: PlayerId;
   x: number;
   y: number;
   dirX: number;
@@ -23,7 +26,9 @@ export interface PlayerState {
 
 export interface RoomState {
   tick: number;
-  players: Map<number, PlayerState>;
+  players: Map<PlayerId, PlayerState>;
+  /** Monotonic spawn slot; keeps the two spawn sides stable without using an id. */
+  nextSlot: number;
 }
 
 function clamp(v: number, a: number, b: number): number {
@@ -31,13 +36,14 @@ function clamp(v: number, a: number, b: number): number {
 }
 
 export function createRoom(): RoomState {
-  return { tick: 0, players: new Map() };
+  return { tick: 0, players: new Map(), nextSlot: 0 };
 }
 
-export function addPlayer(room: RoomState, id: number): PlayerState {
+export function addPlayer(room: RoomState, id: PlayerId): PlayerState {
+  const slot = room.nextSlot++;
   const p: PlayerState = {
     id,
-    x: ARENA / 2 + (id % 2 === 0 ? 60 : -60),
+    x: ARENA / 2 + (slot % 2 === 0 ? -60 : 60),
     y: ARENA / 2,
     dirX: 0,
     dirY: 0,
@@ -46,12 +52,12 @@ export function addPlayer(room: RoomState, id: number): PlayerState {
   return p;
 }
 
-export function removePlayer(room: RoomState, id: number): void {
+export function removePlayer(room: RoomState, id: PlayerId): void {
   room.players.delete(id);
 }
 
 /** Normalise and store the latest direction. Returns false for invalid input. */
-export function setDirection(room: RoomState, id: number, dx: number, dy: number): boolean {
+export function setDirection(room: RoomState, id: PlayerId, dx: number, dy: number): boolean {
   const p = room.players.get(id);
   if (!p) return false;
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return false;

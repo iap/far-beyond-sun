@@ -1,6 +1,7 @@
 # MMORPG runtime architecture
 
-Status: **DRAFT for review.** No code depends on this yet.
+Status: **implemented in part.** The authoritative server, shared engine and
+replay test run this shape (`apps/server`, `engine/`); see ADR 0001 (accepted).
 Date: 2026-12-14
 
 ## The question
@@ -32,8 +33,9 @@ the same rules.
   header or the first socket message, never as a cookie.
 - The game must **draw its first frame without the server** (the review sandbox
   has no internet), so an offline fallback is mandatory.
-- There are **no cloud saves**: progress lives in `localStorage`/IndexedDB on the
-  game origin.
+- OpenGame offers **no cloud saves**: durable world state lives on the creator's
+  server (ADR 0003); browser storage on the game origin holds only the session
+  token and caches, never the authoritative character.
 - Packaging forbids requiring accounts or email addresses, payments, crypto, ads
   or session recording. An MMORPG with mandatory accounts may conflict with
   this; resolve it before shipping the client on OpenGame.
@@ -45,9 +47,10 @@ browser client (OpenGame static build, Three.js or other renderer)
         |  wss / https  (token in the first message; exact-Origin allowlist)
         v
 creator's server (Node)
-   world / room simulation  <--  packages/sim (shared, deterministic)
+   world / room simulation  <--  engine/ (shared, deterministic)
         |
-   persistence (PostgreSQL for durable state, in-memory rooms for matches)
+   persistence (ADR 0003 boundary: durable world layer behind a Store seam,
+                SQLite first; rooms/matches ephemeral in memory)
 ```
 
 - **Authority:** clients send commands only; the server decides results.
@@ -76,26 +79,27 @@ creator's server (Node)
 
 ## Workspace shape (staged)
 
-- **Phase 1 (now):** the standalone game stays an offline, deployable client.
-  No server code in the product.
-- **Phase 2:** extract `packages/sim` (pure rules), `packages/protocol`
-  (versioned messages) and `packages/content` (data packs) once a second
-  consumer exists.
-- **Phase 3:** add `apps/server` and make the client consume `packages/sim`
-  for prediction.
+- **Phase 1 (done):** a standalone game ships as an offline, deployable client.
+- **Phase 2 (done):** `engine/` holds the pure shared rules and the versioned
+  protocol; the client and the server both consume it.
+- **Phase 3 (in progress):** `apps/server` is the authoritative room and the
+  client interpolates its snapshots. The remaining step is local prediction
+  and reconciliation against the server's `ack`, then a second activity room.
 
-Do not create empty server packages now. The second consumer earns the split.
+The split is earned by a real second consumer (the server); do not add
+packages without one.
 
 ## Open decisions (creator input needed)
 
 Resolved: Chip War is an instanced side game launched from a lobby, with
-characters from the world (ADR 0002).
+characters from the world (ADR 0002). The server is authoritative (ADR 0001),
+and the persistence boundary is decided (ADR 0003: world layer durable behind
+a Store seam, rooms ephemeral; the durable implementation is still to land).
 
 1. Where the server is hosted.
 2. Players per shard and expected concurrency.
 3. Persistent open world, instanced matches, or both.
 4. Accounts: how to reconcile an MMORPG login with OpenGame's packaging rules.
-5. Persistence technology and what state is durable.
 6. How much client prediction is worth the complexity.
 
 ## Rejected alternatives
@@ -108,8 +112,8 @@ characters from the world (ADR 0002).
 
 ## Consequences
 
-- The engine must stay pure, deterministic and runnable in Node (already true:
-  the headless simulator runs it).
+- The engine must stay pure, deterministic and runnable in Node (the room
+  server and its replay test run it).
 - Protocol versioning is required from the first server message.
 - Two performance budgets: server tick time and client frame time.
 - Two deploy targets: the static OpenGame client and the creator's server.
