@@ -44,28 +44,38 @@ shared engine but never a game.
   OpenGame runtime. Keep those at the edges so a renderer or host can be
   replaced without touching the simulation.
 - Do not edit another game's files for a game-specific change.
-- Keep the world docs in `docs/world/` and the concept registry in
-  `docs/concepts/`; do not duplicate a game's implementation docs there.
+- Keep the world docs in `docs/world/` (canon authority: `docs/world/STORY.md`),
+  the concept registry in `docs/concepts/`, architecture in
+  `docs/architecture/` and decisions in `docs/decisions/` (read the relevant
+  ADR before changing a boundary); `docs/README.md` maps the layers. Do not
+  duplicate a game's implementation docs there.
 
 ## Commands
 
+Requires Node 24 (`.nvmrc`). CI runs exactly these checks:
+
 ```bash
-npm install      # install all workspaces
-npm test         # every workspace's tests + timeline and character-sheet suites
-npm run build    # every workspace's build
+npm install        # install all workspaces
+npm test           # every workspace's tests + timeline and character-sheet suites
+npm run build      # every workspace's build
 npm run typecheck
+npm run format:check
+npm run timeline:check && node scripts/timeline.mjs render --check
+npm run character-sheet:check
 npm run dev        # Three.js client (Vite)
 npm run dev:server # authoritative world server
 ```
 
+`npm test` also covers the replay suite; a single workspace runs with
+`npm test -w <workspace>` (e.g. `npm test -w @far-beyond-the-sun/server`).
 Per game, run from `games/<slug>/`: `npm run dev`, `npm test`,
 `npm run build` (a game may also define `simulate` for headless runs).
 
 ## Repo conventions
 
-- Branches: `feat/`, `fix/`, `docs/`, `chore/`, `refactor/`, `test/`.
-- Commits: `type(scope): summary`, imperative, ≤72 chars. Do not commit unless
-  asked.
+- Branches and commit messages follow `CONTRIBUTING.md` (`feat/ fix/ docs/
+  chore/ refactor/ test/`; `type(scope): summary`, imperative, ≤72 chars). Do
+  not commit unless asked.
 - Report honestly: state what was tested, what failed and what was skipped.
   Never claim a measurement you did not take.
 - Keep changes minimal and aligned with the existing style. Run the available
