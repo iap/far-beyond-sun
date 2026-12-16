@@ -10,6 +10,7 @@
   "sdk": "^0.5.1",
   "controls": ["keyboard", "mouse"],
   "requires": {
-    "renderer": "webgl2"
+    "renderer": "webgl2",
+    "desktopOnly": true
   }
 }
