@@ -26,6 +26,17 @@ describe("shared sim", () => {
     expect(Math.hypot(p.x - x0, p.y - y0)).toBeCloseTo(SPEED * DT, 10);
   });
 
+  it("adds a player idempotently: no position reset, no extra spawn slot", () => {
+    const room = createRoom();
+    const first = addPlayer(room, "p_1");
+    first.x = 123;
+    const again = addPlayer(room, "p_1");
+    expect(again).toBe(first);
+    expect(again.x).toBe(123);
+    expect(room.nextSlot).toBe(1);
+    expect(room.players.size).toBe(1);
+  });
+
   it("stops on release and rejects invalid or unknown input", () => {
     const room = createRoom();
     const p = addPlayer(room, "p_1");

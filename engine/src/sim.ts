@@ -40,6 +40,10 @@ export function createRoom(): RoomState {
 }
 
 export function addPlayer(room: RoomState, id: PlayerId): PlayerState {
+  // Idempotent: a repeated add (replay, reconnect) must not reset the player's
+  // position or consume another spawn slot.
+  const existing = room.players.get(id);
+  if (existing) return existing;
   const slot = room.nextSlot++;
   const p: PlayerState = {
     id,
