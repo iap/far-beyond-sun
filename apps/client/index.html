@@ -20,6 +20,8 @@
         display: block;
         width: 100vw;
         height: 100vh;
+        height: 100dvh; /* follows mobile toolbars; 100vh is the fallback */
+        touch-action: none; /* a drag moves the character, never scrolls the page */
       }
       #hud {
         position: fixed;
@@ -63,6 +65,7 @@
         border: 1px solid #1e3a5f;
         border-radius: 6px;
         padding: 6px 8px;
+        font-size: 16px; /* under 16px iOS Safari zooms on focus */
       }
       button {
         background: #122640;
