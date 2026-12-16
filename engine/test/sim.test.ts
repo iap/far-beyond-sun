@@ -37,6 +37,18 @@ describe("shared sim", () => {
     expect(room.players.size).toBe(1);
   });
 
+  it("normalises huge finite directions instead of collapsing them to (0, 0)", () => {
+    const room = createRoom();
+    const p = addPlayer(room, "p_1");
+    const x0 = p.x;
+    // hypot(1.5e308, 1.5e308) overflows to Infinity; dx/Infinity would be 0.
+    expect(setDirection(room, "p_1", 1.5e308, 1.5e308)).toBe(true);
+    expect(p.dirX).toBeCloseTo(Math.SQRT1_2);
+    expect(p.dirY).toBeCloseTo(Math.SQRT1_2);
+    stepRoom(room);
+    expect(p.x).toBeGreaterThan(x0);
+  });
+
   it("stops on release and rejects invalid or unknown input", () => {
     const room = createRoom();
     const p = addPlayer(room, "p_1");

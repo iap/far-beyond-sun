@@ -13,6 +13,15 @@ describe("integrate", () => {
     expect(diag.x).toBeCloseTo(100 + SPEED / Math.SQRT2);
     expect(diag.y).toBeCloseTo(100 + SPEED / Math.SQRT2);
   });
+
+  it("survives huge finite directions (no hypot overflow) and non-finite input", () => {
+    const huge = integrate({ x: 100, y: 100 }, 1.5e308, 1.5e308, 0.1);
+    expect(huge.x).toBeCloseTo(100 + (SPEED * 0.1) / Math.SQRT2);
+    expect(huge.y).toBeCloseTo(100 + (SPEED * 0.1) / Math.SQRT2);
+
+    expect(integrate({ x: 100, y: 100 }, Number.POSITIVE_INFINITY, 0, 0.1)).toEqual({ x: 100, y: 100 });
+    expect(integrate({ x: 100, y: 100 }, Number.NaN, Number.NaN, 0.1)).toEqual({ x: 100, y: 100 });
+  });
 });
 
 describe("LocalPredictor", () => {
