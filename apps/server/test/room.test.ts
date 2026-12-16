@@ -546,6 +546,30 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => b.messages.some((m) => m.t === "chat" && m.text === "hello room"));
   });
 
+  it("enforces the absolute session age cap even when the expiry is far away", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, maxSessionAgeMs: 50, sessionTtlMs: 60_000 });
+    const a = await connect(server.port);
+    const token = a.welcome.session.token;
+    a.ws.close();
+    await sleep(200);
+    const error = await connectExpectError(server.port, token);
+    expect(error.code).toBe("token_expired");
+  });
+
+  it("keeps a session's creation time across rotation", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, maxSessionAgeMs: 60_000, sessionTtlMs: 60_000 });
+    const a = await connect(server.port);
+    const createdAt = store.listSessions()[0].createdAt;
+    a.ws.close();
+    await sleep(50);
+
+    const b = await connect(server.port, a.welcome.session.token);
+    const rotated = store.listSessions().find((s) => s.tokenHash === hashToken(b.welcome.session.token))!;
+    expect(rotated.createdAt).toBe(createdAt); // rotation must not reset the age
+  });
+
   it("caps social messages below movement so chat spam cannot starve input", async () => {
     server = await startServer({ port: 0 });
     const a = await connect(server.port);

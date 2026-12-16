@@ -35,8 +35,9 @@ send intent only.
   chat and command logs remain ephemeral.
 - No matchmaking queue, guilds or trade; grouping is by explicit player id from
   the hub.
-- No absolute token lifetime: expiry is a sliding idle TTL; rotation shortens
-  the life of superseded tokens, it does not cap the live one by age.
+- Absolute lifetime is capped (`MAX_SESSION_AGE_MS`, default 30 days) but
+  enforced on resume and in the sweep: a continuously connected client is not
+  cut mid-stream, it expires at its next hello.
 - One activity kind only, and no delta compression or interest management.
   (The client does predict its own player locally and reconciles on ack.)
 - No TLS: put it behind a proxy for `wss` in production.
@@ -84,7 +85,9 @@ origins; defaults to this server's own localhost origins and Vite's dev origin),
 `DATA_FILE` (SQLite path for the durable store; unset means in-memory),
 `MAX_CONNECTIONS` (default 256), `MAX_CONNECTIONS_PER_IP` (default 8),
 `MAX_MESSAGES_PER_SECOND` (per socket, default 120, before parsing), and
-`TRUST_PROXY` (default 0: trusted reverse-proxy hops). Behind the proxy set
+`TRUST_PROXY` (default 0: trusted reverse-proxy hops), and `MAX_SESSION_AGE_MS`
+(absolute session lifetime, default 30 days; enforced at hello and in the sweep,
+rotation preserves the original age). Behind the proxy set
 `TRUST_PROXY=1` for a single Caddy/nginx hop, otherwise every player shares
 the proxy's address for admission control; trusting more hops than exist lets
 clients forge `X-Forwarded-For`.

@@ -55,15 +55,17 @@ function exerciseStore(make: () => Store): void {
   it("stores sessions by hash only, touches and revokes them", () => {
     const store = make();
     const hash = hashToken("secret-token-value");
-    store.createSession(hash, session(), 1234);
+    store.createSession(hash, session(), 1234, 1000);
     const found = store.findSession(hash)!;
     expect(found.expiresAt).toBe(1234);
+    expect(found.createdAt).toBe(1000);
     expect(found.session.playerId).toBe("p_1");
     expect(found.session.token).toBe("");
     expect(JSON.stringify(store.listSessions())).not.toContain("secret-token-value");
 
     store.touchSession(hash, 5678, "act-3");
-    expect(store.findSession(hash)).toEqual({ session: { ...session(), token: "", roomId: "act-3" }, expiresAt: 5678 });
+    // A touch slides the expiry but never the creation time (absolute lifetime).
+    expect(store.findSession(hash)).toEqual({ session: { ...session(), token: "", roomId: "act-3" }, expiresAt: 5678, createdAt: 1000 });
 
     store.revokeSession(hash);
     expect(store.findSession(hash)).toBeUndefined();
@@ -186,6 +188,33 @@ describe("SqliteStore", () => {
     const reopened = new SqliteStore(file); // lock was released by close()
     expect(reopened.loadCharacter("c_1")).toEqual(character());
     reopened.close();
+  });
+
+  it("migrates a v1 file in place: adds created_at, backfills, bumps the version", () => {
+    const file = path();
+    // A store as written before absolute lifetimes existed.
+    const legacy = new DatabaseSync(file);
+    legacy.exec(`
+      CREATE TABLE counters (kind TEXT PRIMARY KEY, value INTEGER NOT NULL);
+      CREATE TABLE characters (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL);
+      PRAGMA user_version = 1;
+    `);
+    legacy
+      .prepare("INSERT INTO sessions (token_hash, data, expires_at) VALUES (?, ?, ?)")
+      .run(hashToken("legacy-token"), JSON.stringify({ token: "", playerId: "p_1", characterId: "c_1", roomId: "hub-1" }), Date.now() + 60_000);
+    legacy.close();
+
+    const migrated = new SqliteStore(file);
+    const found = migrated.findSession(hashToken("legacy-token"))!;
+    expect(found.session.playerId).toBe("p_1");
+    expect(found.createdAt).toBeGreaterThan(0); // backfilled with upgrade time, not 0 (instantly ancient)
+    migrated.close();
+
+    const raw = new DatabaseSync(file);
+    const version = (raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+    raw.close();
+    expect(version).toBe(2);
   });
 
   it("takes over a stale lock left by a dead process", () => {
