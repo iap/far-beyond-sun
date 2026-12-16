@@ -16,6 +16,16 @@ The current workspaces are `engine/` (pure simulation and wire contracts),
 room) and `apps/client/` (the Three.js OpenGame build). Chip War is developed
 outside this repository.
 
+## OpenGame agent skills
+
+Vendored OpenGame skills live in `.agents/skills/` (Codex), `.opencode/skills/`,
+`.cursor/rules/` and `.claude/skills/` — installed by
+`opengame skills add . --agent opencode,cursor,claude,codex --skill <names>`.
+Start from `opengame-router` and read only the specialists that apply to the
+next change. Do not edit vendored copies; refresh them with
+`opengame skills add . --replace` (they are excluded from Prettier for this
+reason). Add a specialist the same way when a new kind of work starts.
+
 ## Concept-first rule
 
 A new game or mode starts as a concept document in `docs/concepts/` using the

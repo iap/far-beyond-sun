@@ -1,0 +1,14 @@
+{
+  "name": "opengame-router",
+  "digest": "1a1ce3765fee44a5a90c5541a2f787e7f088d337c223f0cc96a16d32d92f4125",
+  "files": [
+    {
+      "path": "references/process.md",
+      "sha256": "a6f05ed2280c37bad58480aede468ed1ca8202f78707e5aadc4089d821fa09ee"
+    }
+  ],
+  "rule": {
+    "path": "opengame-router.mdc",
+    "sha256": "46f4a7e38536717a3fa4eadcb2e2524ca792b2de5cd6055e5ac7f4c23e7d8c44"
+  }
+}

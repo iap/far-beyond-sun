@@ -1,0 +1,22 @@
+{
+  "name": "opengame-game-feel",
+  "digest": "0239a70c3a4b8581714a22b41a7d908e0ef88bc6ed0c74aa822ffef68f0ca037",
+  "files": [
+    {
+      "path": "helpers/spring.js",
+      "sha256": "f923f88d327bf292832a0bd5fbcb15d773e56e682dd74894e87c98cc6f8ee9b2"
+    },
+    {
+      "path": "references/feel-numbers.md",
+      "sha256": "f9c7eff35ebc5e44cf0231578da495aa53b5b8de1527b8f79528d3bbfe87a092"
+    },
+    {
+      "path": "references/killcam.md",
+      "sha256": "ca93fc9fd64b360224c081c6189342c7ece0a339d878a3ecb5ba8242c4cea641"
+    }
+  ],
+  "rule": {
+    "path": "opengame-game-feel.mdc",
+    "sha256": "8e080c44910e8633657115f70014fc4d51a522a70dabbb604a80c4423b37cec2"
+  }
+}
