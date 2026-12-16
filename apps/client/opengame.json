@@ -8,9 +8,8 @@
     "output": "dist"
   },
   "sdk": "^0.5.1",
-  "controls": ["keyboard"],
+  "controls": ["keyboard", "mouse"],
   "requires": {
-    "renderer": "webgl2",
-    "desktopOnly": true
+    "renderer": "webgl2"
   }
 }

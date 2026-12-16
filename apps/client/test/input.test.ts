@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Keyboard, shouldSendInput } from "../src/input";
+import { Keyboard, PointerStick, STICK_RADIUS, shouldSendInput } from "../src/input";
 
 describe("input send policy", () => {
   it("sends a direction change, including the release", () => {
@@ -17,7 +17,7 @@ describe("input send policy", () => {
   });
 });
 
-type Listener = (event: { key?: string }) => void;
+type Listener = (event: never) => void;
 
 class FakeEventTarget {
   private listeners = new Map<string, Listener[]>();
@@ -28,8 +28,8 @@ class FakeEventTarget {
     this.listeners.set(type, list);
   }
 
-  dispatch(type: string, event: { key?: string } = {}): void {
-    for (const fn of this.listeners.get(type) ?? []) fn(event);
+  dispatch(type: string, event: unknown = {}): void {
+    for (const fn of this.listeners.get(type) ?? []) fn(event as never);
   }
 }
 
@@ -82,5 +82,75 @@ describe("Keyboard held-key lifecycle", () => {
     win.dispatch("keydown", { key: "ArrowLeft" });
     keyboard.clear();
     expect(keyboard.dx()).toBe(0);
+  });
+});
+
+function fakeStick() {
+  const target = new FakeEventTarget();
+  const win = new FakeEventTarget();
+  const doc = new FakeDocument();
+  const stick = new PointerStick(
+    target as unknown as HTMLElement,
+    win as unknown as Window,
+    doc as unknown as Pick<Document, "addEventListener" | "visibilityState">,
+  );
+  return { target, win, doc, stick };
+}
+
+const pointer = (fields: Record<string, unknown>) => ({ preventDefault: () => {}, button: 0, pointerId: 1, ...fields });
+
+describe("PointerStick", () => {
+  it("maps a drag to an analog direction, clamped at the stick radius", () => {
+    const { target, stick } = fakeStick();
+    target.dispatch("pointerdown", pointer({ clientX: 100, clientY: 100 }));
+    expect(stick.active()).toBe(true);
+    expect([stick.dx(), stick.dy()]).toEqual([0, 0]);
+
+    target.dispatch("pointermove", pointer({ clientX: 124, clientY: 100 }));
+    expect(stick.dx()).toBeCloseTo(24 / STICK_RADIUS);
+    expect(stick.dy()).toBe(0);
+
+    target.dispatch("pointermove", pointer({ clientX: 100 + 480, clientY: 100 })); // far past the radius
+    expect(stick.dx()).toBe(1);
+    expect(stick.dy()).toBe(0);
+
+    target.dispatch("pointermove", pointer({ clientX: 100 + 48, clientY: 100 + 48 })); // diagonal clamps to unit
+    expect(Math.hypot(stick.dx(), stick.dy())).toBeCloseTo(1);
+    expect(stick.dx()).toBeCloseTo(Math.SQRT1_2);
+  });
+
+  it("releases on pointerup, pointercancel, blur and hidden", () => {
+    const cases: Array<(ctx: ReturnType<typeof fakeStick>) => void> = [
+      ({ target }) => target.dispatch("pointerup", pointer({})),
+      ({ target }) => target.dispatch("pointercancel", pointer({})),
+      ({ win }) => win.dispatch("blur"),
+      ({ doc }) => {
+        doc.visibilityState = "hidden";
+        doc.dispatch("visibilitychange");
+      },
+    ];
+    for (const release of cases) {
+      const ctx = fakeStick();
+      ctx.target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+      ctx.target.dispatch("pointermove", pointer({ clientX: 40, clientY: 10 }));
+      expect(ctx.stick.dx()).toBeGreaterThan(0);
+      release(ctx);
+      expect(ctx.stick.active()).toBe(false);
+      expect([ctx.stick.dx(), ctx.stick.dy()]).toEqual([0, 0]);
+    }
+  });
+
+  it("keeps the first pointer and ignores a second one or a right-click", () => {
+    const { target, stick } = fakeStick();
+    target.dispatch("pointerdown", pointer({ pointerId: 7, clientX: 0, clientY: 0 }));
+    target.dispatch("pointerdown", pointer({ pointerId: 8, clientX: 50, clientY: 50 }));
+    target.dispatch("pointermove", pointer({ pointerId: 8, clientX: 96, clientY: 0 })); // not the owner
+    expect(stick.dx()).toBe(0);
+    target.dispatch("pointermove", pointer({ pointerId: 7, clientX: 48, clientY: 0 }));
+    expect(stick.dx()).toBe(1);
+
+    const rightClick = fakeStick();
+    rightClick.target.dispatch("pointerdown", pointer({ button: 2 }));
+    expect(rightClick.stick.active()).toBe(false);
   });
 });
