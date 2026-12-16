@@ -1,0 +1,9 @@
+{
+  "name": "opengame-accessibility",
+  "digest": "7fd125e000948ea597eb2d79f3ab7f90522df72b76dc1cc3ffcecff47f68a5eb",
+  "files": [],
+  "rule": {
+    "path": "opengame-accessibility.mdc",
+    "sha256": "c9d20e278b9390908982cf19268f089b0393e46fd9b8e977aa5e21be8e226813"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "opengame-front-end",
+  "digest": "258fa0db783d4494b2a50d298b3c87b39e2f1f29b030b9186e45111430d4d54d",
+  "files": [
+    {
+      "path": "references/launch.md",
+      "sha256": "87326dc9a8e57665482c5ab9886fefe976c8214b942c8acec14d3071b84772e0"
+    },
+    {
+      "path": "references/menus.md",
+      "sha256": "c6ce2aea7eaba12605a96d315b2867cc717864cb9e3d0ff5bbe549499f504bb6"
+    }
+  ],
+  "rule": {
+    "path": "opengame-front-end.mdc",
+    "sha256": "1548926ff79ff8b30438b4baaf2213b4d8ec1e15391b1e17bbae4aedb6430204"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "opengame-verification",
+  "digest": "f5ef78cc8a1c3069f28b2dd81fb96a4ea903aba411fab8bb0b204373be8db5eb",
+  "files": [
+    {
+      "path": "helpers/browser-evidence.mjs",
+      "sha256": "f3de911d9c6027f66ef4642047d53954ee8123bc4a19dc4955a1b68b8aa83eee"
+    }
+  ],
+  "rule": {
+    "path": "opengame-verification.mdc",
+    "sha256": "b84dd7eb270bacef6f52d6107c2eaf86d42dd5ea7218432d2092c653caba1199"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "opengame-quality-bar",
+  "digest": "df1c5b1502106a7f8b908bfc343378fae0017843ab10be025c92dae10b56affa",
+  "files": [
+    {
+      "path": "references/cheap-tells.md",
+      "sha256": "3dffc965c367a2c329ec2e32c72e3ea59d8afad5801e081d66ac015a950e5e39"
+    },
+    {
+      "path": "references/judges.md",
+      "sha256": "70e2707292d2c45f3d72db0fbbf5edf27573db0d33889ff5f9f92d210283b093"
+    },
+    {
+      "path": "references/review-prompt.md",
+      "sha256": "a1445e247d61b563648ee23ccdf4b24be4307039e7612b15b05abb5b06e96b3a"
+    }
+  ],
+  "rule": {
+    "path": "opengame-quality-bar.mdc",
+    "sha256": "661473a2c928796787294b599a314b6c579ca557e9fd7b62ce877be6f48d3670"
+  }
+}

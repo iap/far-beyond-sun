@@ -1,0 +1,22 @@
+{
+  "name": "opengame-deploy",
+  "digest": "d55e1a50c777371100bf8929a9850dd023a2535b7be3b2e4d0fdc96957d8796d",
+  "files": [
+    {
+      "path": "references/json-events.md",
+      "sha256": "69de8818e18c6c284b9d03f0f664e607da6c81f88c4b7d48fbdfc223486c833f"
+    },
+    {
+      "path": "references/manifest.md",
+      "sha256": "967f552c13182d5a7e0e4659f4571494c69c5703524e788117994052b23fbbb7"
+    },
+    {
+      "path": "references/packaging.md",
+      "sha256": "3b64838296838f438d5668f5a2391ef17d57792d739de95f6ee81dae6402d904"
+    }
+  ],
+  "rule": {
+    "path": "opengame-deploy.mdc",
+    "sha256": "15b9021baa067031a6acd94e701cb033775a8f07f07d07890e3fe2e01262f6a0"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "opengame-cli",
+  "digest": "b3e51bc62ef5b03a4d428977da0405d8139b711efc473801cf0159d09b6a5e70",
+  "files": [],
+  "rule": {
+    "path": "opengame-cli.mdc",
+    "sha256": "a7b7784839bb92cbbbd3c989dde500e454159d0107a8f5c757cc5853d6bc1579"
+  }
+}

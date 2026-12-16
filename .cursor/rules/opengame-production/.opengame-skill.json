@@ -1,0 +1,18 @@
+{
+  "name": "opengame-production",
+  "digest": "7d1271ad6de7033d9369d7f35311c1e4aa0a76bf1f45092c7d3c0208063d245b",
+  "files": [
+    {
+      "path": "references/team.md",
+      "sha256": "7c55dc1825ff9ac2079e9412e3a4b6791458d89afce626739650c16c69f5cc13"
+    },
+    {
+      "path": "references/templates.md",
+      "sha256": "8e6c359663c63a612deeee4abc5c4cf5177d8e5e00ab0b229f114841f93ec711"
+    }
+  ],
+  "rule": {
+    "path": "opengame-production.mdc",
+    "sha256": "1ee034f38360064e80b30ab44643ac42e2edaa84a7cbd1136bf6cae7f043e4b9"
+  }
+}
