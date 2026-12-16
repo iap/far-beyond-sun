@@ -40,6 +40,7 @@ import {
   groupOf,
   joinRoom,
   leaveRoom,
+  maybeRotateRoomLog,
   roomInfo,
   scoreActivity,
   type ChatLine,
@@ -687,6 +688,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       for (const room of rooms.values()) {
         if (room.world.tick % SNAPSHOT_EVERY === 0) broadcastSnapshot(room);
       }
+      // Rotate at the tick boundary: after this tick's broadcast, before the
+      // activity step or any message can record at this tick (see command-log).
+      for (const room of rooms.values()) maybeRotateRoomLog(room);
       stepActivities();
       acc -= 1000 / TICK_HZ;
       steps++;
@@ -729,7 +733,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const room = rooms.get(roomId);
     if (!room) return undefined;
     return {
-      log: { ...room.log, events: room.log.events.map((e) => ({ ...e })) },
+      log: {
+        ...room.log,
+        events: room.log.events.map((e) => ({ ...e })),
+        base: { ...room.log.base, players: room.log.base.players.map((p) => ({ ...p })) },
+      },
       finalTick: room.world.tick,
       finalSnapshot: snapshot(room.world),
     };
