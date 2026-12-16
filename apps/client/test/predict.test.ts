@@ -57,6 +57,17 @@ describe("LocalPredictor", () => {
     expect(p.advance(10_000)?.x).toBe(100 + SPEED * 0.25);
   });
 
+  it("stop halts integration even when no stop input could be sent", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    p.advance(110);
+    p.stop(110); // e.g. host pause while reconnecting: nothing was sent
+    const a = p.advance(200);
+    const b = p.advance(300);
+    expect(a).toEqual(b); // no sliding after stop
+  });
+
   it("reset clears prediction and pending inputs (room change, reconnect)", () => {
     const p = new LocalPredictor();
     p.onSnapshot(100, 100, 0, 0);

@@ -84,6 +84,21 @@ export class LocalPredictor {
     this.lastAdvance = receivedAt;
   }
 
+  /**
+   * Stop integrating from `at` without dropping pending inputs: used on host
+   * pause even when the stop input could not be sent (reconnecting), so the
+   * prediction never keeps sliding while the player is paused. Sent inputs
+   * stay pending, so reconciliation still replays what the server may ack.
+   */
+  stop(at: number): void {
+    if (this.predicted && this.lastAdvance !== undefined && at > this.lastAdvance) {
+      const dtMs = Math.min(at - this.lastAdvance, MAX_ADVANCE_MS);
+      this.predicted = integrate(this.predicted, this.dir.dx, this.dir.dy, dtMs / 1000);
+    }
+    this.lastAdvance = at;
+    this.dir = { dx: 0, dy: 0 };
+  }
+
   /** Advance the prediction to `now`, integrating the latest sent direction. */
   advance(now: number): Position | undefined {
     if (!this.predicted) return undefined;

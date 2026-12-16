@@ -158,9 +158,12 @@ platform.onPause((paused) => {
     // paused (tab-hidden is a pause), so without an explicit release the
     // character walks on unattended — scoring beacon ticks AFK — and both
     // server and predictor keep integrating it. Send (0,0) now and feed it
-    // to the predictor like any other sent input.
+    // to the predictor like any other sent input; when it cannot be sent
+    // (reconnecting) the predictor is still stopped locally.
+    const now = performance.now();
     const seq = client.sendInput(0, 0);
-    if (seq !== undefined) predictor.onSent(seq, 0, 0, performance.now());
+    if (seq !== undefined) predictor.onSent(seq, 0, 0, now);
+    predictor.stop(now);
     keyboard.clear();
   }
   // Both transitions forget the last direction: on resume a still-held key
