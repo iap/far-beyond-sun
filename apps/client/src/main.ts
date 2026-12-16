@@ -1,6 +1,7 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
 import type { RoomInfo } from "@far-beyond-the-sun/engine";
 import { RoomClient } from "./net";
+import { LocalPredictor } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { Keyboard, shouldSendInput } from "./input";
 
@@ -21,6 +22,8 @@ void platform.init();
 // review sandbox has no internet and the first frame must still draw.
 const renderer = new ArenaRenderer(canvas);
 const keyboard = new Keyboard(window);
+const predictor = new LocalPredictor();
+let predictorRoomId: string | undefined;
 let me: string | undefined;
 let characterName = "";
 let status = "";
@@ -68,9 +71,15 @@ const client = new RoomClient(wsUrl(), {
     me = session.playerId;
     characterName = `${character.name} lv${character.level}`;
     status = "";
+    predictor.reset();
+    predictorRoomId = undefined;
   },
   onRoom(next, snapshot) {
     room = next;
+    if (next.id !== predictorRoomId) {
+      predictor.reset();
+      predictorRoomId = next.id;
+    }
     renderer.setRoom(next);
     renderer.push(snapshot);
     updateControls();
@@ -78,6 +87,12 @@ const client = new RoomClient(wsUrl(), {
   },
   onSnapshot(snapshot) {
     renderer.push(snapshot);
+    if (me) {
+      const mine = snapshot.players.find((p) => p.id === me);
+      // ack may be absent on room snapshots ({}): only reconcile when the
+      // server actually acknowledged inputs in this snapshot.
+      if (mine && me in snapshot.ack) predictor.onSnapshot(mine.x, mine.y, snapshot.ack[me], snapshot.receivedAt);
+    }
   },
   onChat(message) {
     log(`${message.from}: ${message.text}`);
@@ -114,12 +129,13 @@ function frame(now: number): void {
   const dx = typing ? 0 : keyboard.dx();
   const dy = typing ? 0 : keyboard.dy();
   if (shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
-    client.sendInput(dx, dy);
+    const seq = client.sendInput(dx, dy);
+    if (seq !== undefined) predictor.onSent(seq, dx, dy, now);
     lastSent = now;
     lastDx = dx;
     lastDy = dy;
   }
-  renderer.update(now, me);
+  renderer.update(now, me, predictor.advance(now));
   const player = platform.player();
   const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
   hud.textContent = `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"} · ${who}`;

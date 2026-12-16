@@ -97,9 +97,12 @@ export class RoomClient {
     this.ws?.close();
   }
 
-  sendInput(dx: number, dy: number): void {
-    if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++this.seq, dx, dy }));
+  /** Sends one input; returns its sequence for prediction, or undefined if not sent. */
+  sendInput(dx: number, dy: number): number | undefined {
+    if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return undefined;
+    const seq = ++this.seq;
+    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq, dx, dy }));
+    return seq;
   }
 
   sendChat(text: string): void {
