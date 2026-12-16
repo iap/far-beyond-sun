@@ -1,6 +1,6 @@
 # Far Beyond the Sun
 
-Status: **proposal** (prototype in progress: `apps/server` + `apps/client`)
+Status: **slice** (first slice in progress: `apps/server` + `apps/client`)
 Owner: iap (creator)
 One-liner: Live as a mind in a star-scale computer civilization: meet other
 players in the Lattice, take on battles and jobs together, and carry one
@@ -59,7 +59,8 @@ together, talk, form a group and launch an activity, then come back changed.
   level, owned items or identity.
 - `[pending canon]` Death is activity-scoped: the character respawns, it does
   not lose progression.
-- A stalled activity ends on a timer and returns everyone to the hub.
+- A stalled activity ends on a timer; players return to the hub, or wait in the
+  finished room while it is full.
 
 ## Scope (first slice)
 
@@ -125,14 +126,17 @@ measure.
 - **Accounts vs OpenGame packaging.** The client may not require accounts or an
   email address. The server issues its own token; the player is not asked to
   sign in to play.
-- **Persistence.** Durable state is the hardest later step. The slice stays
-  in memory on purpose.
+- **Persistence.** Resolved for the slice by ADR 0003: the world layer
+  (characters, hashed sessions, id counters) is durable behind a Store seam
+  when `DATA_FILE` is set; rooms stay ephemeral.
 - **Determinism at scale.** The shared step must stay pure and allocation-free
   as entities grow.
 
 ## Data contract sketch
 
-Pseudo-types only; this is a design artifact, not a compiled file.
+Pseudo-types only; this is a design artifact, not a compiled file. It is an
+illustrative v1 sketch: the shipped protocol is v3, defined in
+[`engine/src/protocol.ts`](../../engine/src/protocol.ts).
 
 ```ts
 type PlayerId = string;      // server-issued, never og.player.id
@@ -193,8 +197,9 @@ type ServerMessage =
   rooms in one process?
 - **Build (done):** the hub plus up to two activity rooms in `apps/server`,
   with launch and return, chat, grouping, and a Three.js client in
-  `apps/client`. The token handshake, reconnect by token, the in-memory
-  character store and the replay test landed first.
+  `apps/client`. The token handshake, reconnect by token, the character store
+  behind the Store seam (in-memory by default, SQLite when `DATA_FILE` is set)
+  and the replay test landed first.
 - **Measure:** every metric and every kill criterion the slice can observe --
   time to first loop (metric 1), replay equality and p99 tick (metric 2),
   second-activity rate over at least 10 test sessions (metric 3), and p95
@@ -214,4 +219,6 @@ blocks the slice, but each changes content, not structure:
 3. How literal is the chip metaphor -- are characters processors? `[pending canon]`
 4. Hosting: where the server runs.
 5. Concurrency: players per shard.
-6. Persistence: what state is durable and in what store.
+6. Persistence: what state is durable and in what store. *(Resolved for the
+   slice by [ADR 0003](../decisions/ADR-0003-persistence-boundary.md): durable
+   world layer, ephemeral rooms.)*

@@ -51,15 +51,15 @@ shared engine but never a game.
 
 ```bash
 npm install      # install all workspaces
-npm test         # every workspace's tests
+npm test         # every workspace's tests + timeline and character-sheet suites
 npm run build    # every workspace's build
 npm run typecheck
 npm run dev        # Three.js client (Vite)
-npm run dev:server # authoritative room server
+npm run dev:server # authoritative world server
 ```
 
 Per game, run from `games/<slug>/`: `npm run dev`, `npm test`,
-`npm run build`, `npm run simulate`.
+`npm run build` (a game may also define `simulate` for headless runs).
 
 ## Repo conventions
 
