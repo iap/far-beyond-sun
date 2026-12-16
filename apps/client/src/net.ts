@@ -1,6 +1,69 @@
-import { PROTOCOL_VERSION, type Character, type PlayerSnapshot, type RoomInfo, type ServerMessage, type Session } from "@far-beyond-the-sun/engine";
+import {
+  PROTOCOL_VERSION,
+  type Character,
+  type PlayerId,
+  type PlayerSnapshot,
+  type RoomInfo,
+  type ServerMessage,
+  type Session,
+} from "@far-beyond-the-sun/engine";
 
 const TOKEN_KEY = "far-beyond-the-sun-token";
+
+/**
+ * Token storage that cannot break the connection: in sandboxed or
+ * partitioned frames `localStorage` access throws (SecurityError), and an
+ * unguarded read in `onopen` would abort the hello forever. The in-memory
+ * copy keeps reconnects working for the life of the page either way.
+ */
+let memoryToken: string | undefined;
+
+function readToken(): string | undefined {
+  try {
+    return localStorage.getItem(TOKEN_KEY) ?? memoryToken;
+  } catch {
+    return memoryToken;
+  }
+}
+
+function storeToken(token: string): void {
+  memoryToken = token;
+  try {
+    localStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    // Memory copy above still carries this session.
+  }
+}
+
+function clearToken(): void {
+  memoryToken = undefined;
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Memory copy is already cleared.
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isValidPlayers(value: unknown): value is PlayerSnapshot[] {
+  return Array.isArray(value) && value.every((p) => isRecord(p) && typeof p.id === "string" && isFiniteNumber(p.x) && isFiniteNumber(p.y));
+}
+
+function validAck(value: unknown): Record<PlayerId, number> {
+  if (!isRecord(value)) return {};
+  const ack: Record<PlayerId, number> = {};
+  for (const [id, seq] of Object.entries(value)) {
+    if (isFiniteNumber(seq)) ack[id] = seq;
+  }
+  return ack;
+}
 
 export interface RoomSnapshot {
   tick: number;
@@ -60,16 +123,22 @@ export class RoomClient {
       this.retryTimer = undefined;
     }
     this.canRetry = true;
+    const previous = this.ws;
     const ws = new WebSocket(this.url);
     this.ws = ws;
+    previous?.close(); // superseded: its onclose sees a newer owner and stands down
     ws.onopen = () => {
-      const token = localStorage.getItem(TOKEN_KEY) ?? undefined;
+      const token = readToken();
       ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello", token }));
     };
     ws.onmessage = (event) => {
+      if (typeof event.data !== "string") {
+        this.handlers.onStatus("bad message from server");
+        return;
+      }
       let msg: ServerMessage;
       try {
-        msg = JSON.parse(event.data as string) as ServerMessage;
+        msg = JSON.parse(event.data) as ServerMessage;
       } catch {
         this.handlers.onStatus("bad message from server");
         return;
@@ -78,8 +147,8 @@ export class RoomClient {
     };
     ws.onerror = () => this.handlers.onStatus("connection error");
     ws.onclose = () => {
+      if (this.ws !== ws) return; // a newer socket owns the connection (and its auth)
       this.authed = false;
-      if (this.ws !== ws) return; // a newer socket owns the connection
       if (!this.stopped && this.canRetry) {
         this.handlers.onStatus("reconnecting…");
         this.retryTimer = setTimeout(() => this.connect(), this.retryDelay);
@@ -130,6 +199,10 @@ export class RoomClient {
     this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity }));
   }
 
+  private badMessage(): void {
+    this.handlers.onStatus("bad message from server");
+  }
+
   private handle(msg: ServerMessage): void {
     if (msg.v !== PROTOCOL_VERSION) {
       this.canRetry = false;
@@ -137,24 +210,79 @@ export class RoomClient {
       this.ws?.close();
       return;
     }
+    // Version alone does not make a payload safe to dereference: a malformed
+    // snapshot (missing ack, non-numeric positions) must drop the message,
+    // never throw into the frame loop. Shapes are checked per message type.
     if (msg.t === "welcome") {
+      const { session, character } = msg;
+      if (
+        !isRecord(session) ||
+        typeof session.token !== "string" ||
+        session.token.length === 0 ||
+        !isRecord(character) ||
+        typeof character.name !== "string" ||
+        !isFiniteNumber((character as { level?: unknown }).level)
+      ) {
+        this.badMessage();
+        return;
+      }
       this.authed = true;
       this.retryDelay = 1000; // a working connection resets the backoff
-      localStorage.setItem(TOKEN_KEY, msg.session.token);
-      this.handlers.onWelcome(msg.session, msg.character);
+      storeToken(session.token);
+      this.handlers.onWelcome(session, character);
     } else if (msg.t === "room") {
+      if (
+        !isRecord(msg.room) ||
+        typeof msg.room.id !== "string" ||
+        !Array.isArray(msg.room.players) ||
+        !msg.room.players.every((p) => typeof p === "string") ||
+        !isRecord(msg.snapshot) ||
+        !isValidPlayers(msg.snapshot.players) ||
+        !isFiniteNumber(msg.tick)
+      ) {
+        this.badMessage();
+        return;
+      }
       this.handlers.onRoom(msg.room, { tick: msg.tick, players: msg.snapshot.players, ack: {}, receivedAt: performance.now() });
     } else if (msg.t === "snapshot") {
-      this.handlers.onSnapshot({ tick: msg.tick, players: msg.players, ack: msg.ack, receivedAt: performance.now() });
+      if (!isFiniteNumber(msg.tick) || !isValidPlayers(msg.players)) {
+        this.badMessage();
+        return;
+      }
+      // A missing/garbled ack means "no acknowledgement in this snapshot"
+      // (the room-message case), never a crash in the predictor.
+      this.handlers.onSnapshot({ tick: msg.tick, players: msg.players, ack: validAck(msg.ack), receivedAt: performance.now() });
     } else if (msg.t === "chat") {
+      if (typeof msg.from !== "string" || typeof msg.text !== "string" || !isFiniteNumber(msg.tick)) {
+        this.badMessage();
+        return;
+      }
       this.handlers.onChat({ from: msg.from, text: msg.text, tick: msg.tick });
     } else if (msg.t === "result") {
+      if (
+        typeof msg.activity !== "string" ||
+        typeof msg.won !== "boolean" ||
+        !isFiniteNumber(msg.xp) ||
+        !isFiniteNumber(msg.score) ||
+        !isRecord(msg.character) ||
+        typeof (msg.character as { name?: unknown }).name !== "string" ||
+        !isFiniteNumber((msg.character as { level?: unknown }).level)
+      ) {
+        this.badMessage();
+        return;
+      }
       this.handlers.onResult({ activity: msg.activity, won: msg.won, xp: msg.xp, score: msg.score, character: msg.character });
     } else if (msg.t === "error") {
+      if (typeof msg.code !== "string") {
+        this.badMessage();
+        return;
+      }
       this.handlers.onStatus(`error: ${msg.code}`);
-      if (msg.code === "invalid_token" || msg.code === "token_expired") localStorage.removeItem(TOKEN_KEY);
+      if (msg.code === "invalid_token" || msg.code === "token_expired") clearToken();
       // Retrying would steal the session back from the tab that owns it, forever.
       if (msg.code === "session_replaced") this.canRetry = false;
+    } else {
+      this.badMessage();
     }
   }
 }
