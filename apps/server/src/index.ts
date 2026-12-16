@@ -182,6 +182,32 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     return win.count > MAX_INPUTS_PER_SECOND;
   }
 
+  /**
+   * Writes the tick must not perform inline (ADR 0003: the 60 Hz loop never
+   * touches the store). While `inTick` is set, activity finish and room moves
+   * queue their save/touch here; the timer flushes them after the step batch,
+   * still in the same callback, so no socket handler can observe the gap.
+   * The store is synchronous SQLite, so this is ordering, not offloading —
+   * and reads in the tick (loading the character to award xp) remain until a
+   * character cache exists. Outside the tick both helpers write immediately.
+   */
+  const deferredWrites: Array<() => void> = [];
+  let inTick = false;
+
+  function saveCharacterDuringTick(character: Character): void {
+    if (inTick) deferredWrites.push(() => store.saveCharacter(character));
+    else store.saveCharacter(character);
+  }
+
+  function touchSessionDuringTick(tokenHash: string, expiresAt: number, roomId: Session["roomId"]): void {
+    if (inTick) deferredWrites.push(() => store.touchSession(tokenHash, expiresAt, roomId));
+    else store.touchSession(tokenHash, expiresAt, roomId);
+  }
+
+  function flushDeferredWrites(): void {
+    for (const write of deferredWrites.splice(0)) write();
+  }
+
   function dropSession(rec: SessionRecord): void {
     store.revokeSession(hashToken(rec.session.token));
     store.deleteCharacter(rec.session.characterId);
@@ -243,7 +269,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (current === target) return;
     if (current) leaveRoom(current, rec.session.playerId);
     rec.session.roomId = target.id;
-    store.touchSession(hashToken(rec.session.token), rec.expiresAt, target.id);
+    touchSessionDuringTick(hashToken(rec.session.token), rec.expiresAt, target.id);
     joinRoom(target, rec.session.playerId);
     if (rec.ws) sendRoom(rec.ws, target);
     if (current) broadcastRoomInfo(current);
@@ -295,7 +321,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       if (character) {
         character.xp += xp;
         character.level = 1 + Math.floor(character.xp / 100);
-        store.saveCharacter(character);
+        saveCharacterDuringTick(character);
       }
       const ws = socketsByPlayer.get(playerId);
       if (ws && character) {
@@ -682,19 +708,25 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (acc > MAX_CATCH_UP_MS) acc = MAX_CATCH_UP_MS; // drop backlog rather than spiral
     let steps = 0;
     while (acc >= 1000 / TICK_HZ && steps < MAX_STEPS_PER_CALLBACK) {
-      for (const room of rooms.values()) stepRoom(room.world);
-      // Broadcast before the activity step: events it records at tick T are
-      // replayed after T's hash, so T's snapshot must not contain them yet.
-      for (const room of rooms.values()) {
-        if (room.world.tick % SNAPSHOT_EVERY === 0) broadcastSnapshot(room);
+      inTick = true;
+      try {
+        for (const room of rooms.values()) stepRoom(room.world);
+        // Broadcast before the activity step: events it records at tick T are
+        // replayed after T's hash, so T's snapshot must not contain them yet.
+        for (const room of rooms.values()) {
+          if (room.world.tick % SNAPSHOT_EVERY === 0) broadcastSnapshot(room);
+        }
+        // Rotate at the tick boundary: after this tick's broadcast, before the
+        // activity step or any message can record at this tick (see command-log).
+        for (const room of rooms.values()) maybeRotateRoomLog(room);
+        stepActivities();
+      } finally {
+        inTick = false;
       }
-      // Rotate at the tick boundary: after this tick's broadcast, before the
-      // activity step or any message can record at this tick (see command-log).
-      for (const room of rooms.values()) maybeRotateRoomLog(room);
-      stepActivities();
       acc -= 1000 / TICK_HZ;
       steps++;
     }
+    flushDeferredWrites();
   }, 4);
 
   const heartbeat = setInterval(() => {
@@ -711,19 +743,25 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
   const sweeper = setInterval(() => {
     const now = Date.now();
-    for (const stored of store.listSessions()) {
+    // One listing for the whole sweep: expiry drops and capacity eviction
+    // share it, tracking the remaining count locally instead of re-querying.
+    const storedSessions = store.listSessions();
+    const dropped = new Set<string>();
+    for (const stored of storedSessions) {
       const live = sessionByPlayer.get(stored.session.playerId);
       if (live?.ws !== undefined || now <= stored.expiresAt) continue;
       dropStoredSession(stored.tokenHash, stored.session.playerId);
+      dropped.add(stored.tokenHash);
     }
-    if (store.listSessions().length > 4 * maxPlayers) {
-      const idle = store
-        .listSessions()
-        .filter((s) => sessionByPlayer.get(s.session.playerId)?.ws === undefined)
+    let remaining = storedSessions.length - dropped.size;
+    if (remaining > 4 * maxPlayers) {
+      const idle = storedSessions
+        .filter((s) => !dropped.has(s.tokenHash) && sessionByPlayer.get(s.session.playerId)?.ws === undefined)
         .sort((a, b) => a.expiresAt - b.expiresAt);
       for (const stored of idle) {
-        if (store.listSessions().length <= 4 * maxPlayers) break;
+        if (remaining <= 4 * maxPlayers) break;
         dropStoredSession(stored.tokenHash, stored.session.playerId);
+        remaining--;
       }
     }
   }, SWEEP_EVERY_MS);
