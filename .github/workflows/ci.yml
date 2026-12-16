@@ -1,6 +1,9 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+  pull_request:
 
 permissions:
   contents: read
@@ -32,22 +35,19 @@ jobs:
       - name: Type-check all workspaces
         run: npm run typecheck
 
+      # npm test already runs every workspace's tests plus the timeline and
+      # character-sheet suites (and the replay test inside the server suite);
+      # only the artifact checks below are not covered by it.
       - name: Run tests
         run: npm test
 
-      - name: Run the replay-equality test
-        run: npm run test:replay -w @far-beyond-the-sun/server
-
       - name: Check the story timeline
         run: |
-          npm run test:timeline
           npm run timeline:check
           node scripts/timeline.mjs render --check
 
       - name: Check the character sheets
-        run: |
-          npm run test:character-sheet
-          npm run character-sheet:check
+        run: npm run character-sheet:check
 
   lint-workflows:
     runs-on: ubuntu-latest

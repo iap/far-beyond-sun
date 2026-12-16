@@ -6,7 +6,7 @@
   "description": "Three.js OpenGame client for Far Beyond the Sun",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
