@@ -57,7 +57,7 @@ const SWEEP_EVERY_MS = 15_000;
 const DEFAULT_MAX_CONNECTIONS = 256;
 const DEFAULT_MAX_CONNECTIONS_PER_IP = 8;
 const DEFAULT_MAX_MESSAGES_PER_SECOND = 120;
-/** A rotated-away token stays valid this long: the client stores the new one from `welcome`. */
+/** One-shot grace for a rotated-away token (not extended by reuse): the client stores the new one from `welcome`. */
 const DEFAULT_TOKEN_GRACE_MS = 2 * 60 * 1000;
 /** Bounded retries for a failed award transaction before the xp is given up (and logged). */
 const MAX_AWARD_RETRIES = 3;
@@ -97,7 +97,7 @@ export interface StartOptions {
   trustProxy?: number;
   /** Messages one socket may send per second (any content, any auth state). */
   maxMessagesPerSecond?: number;
-  /** How long a rotated-away token stays valid, so a lost `welcome` is recoverable. */
+  /** One-shot grace for a rotated-away token, so a client that lost `welcome` can recover. */
   tokenGraceMs?: number;
   /** Sweeper interval. Tests shorten it to exercise capacity eviction. */
   sweepIntervalMs?: number;
@@ -703,7 +703,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         return undefined;
       }
       const live = sessionByPlayer.get(stored.session.playerId);
-      if (live?.ws === undefined && Date.now() > stored.expiresAt) {
+      // Expiry is bypassed only for the token of a live connection: any other
+      // row (a rotated-away grace token included) dies at its own expiry even
+      // while the owner is online, or a leaked token would never die.
+      const presentedIsLiveToken = live?.session.token === token && live.ws !== undefined;
+      if (!presentedIsLiveToken && Date.now() > stored.expiresAt) {
         dropStoredSession(hashToken(token), stored.session.playerId, stored.session.characterId);
         fail(ws, "token_expired", "the session expired; reconnect without a token");
         return undefined;
@@ -738,21 +742,28 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     // first (the old order) leaked a session chained to a dead socket forever
     // when touchSession failed, because the close handler then returned early.
     //
-    // The token rotates on every resume, atomically: a leaked bearer token
-    // dies as soon as the real owner reconnects, instead of staying valid
-    // forever on a sliding expiry. The presented token keeps a short grace
-    // window, so a client that loses the `welcome` carrying the new token can
-    // still recover instead of orphaning its character.
+    // The token rotates on resume, atomically: a leaked bearer token dies once
+    // its grace window passes after the owner reconnects, instead of staying
+    // valid forever on a sliding expiry. The presented token keeps a short,
+    // one-shot grace window (never extended by reuse), so a client that lost
+    // the `welcome` carrying the new token can recover within it: resuming
+    // with a grace token does not rotate again, and `welcome` carries the
+    // current token, which the client stores.
     const expiresAt = Date.now() + sessionTtlMs;
     rec.expiresAt = expiresAt;
     if (token !== undefined) {
       const previous = rec.session;
-      const rotated: Session = { ...previous, token: randomBytes(32).toString("base64url") };
-      store.transaction(() => {
-        store.touchSession(hashToken(token), Date.now() + tokenGraceMs, previous.roomId);
-        store.createSession(hashToken(rotated.token), rotated, expiresAt);
-      });
-      rec.session = rotated;
+      if (previous.token === token) {
+        const rotated: Session = { ...previous, token: randomBytes(32).toString("base64url") };
+        store.transaction(() => {
+          store.touchSession(hashToken(token), Date.now() + tokenGraceMs, previous.roomId);
+          store.createSession(hashToken(rotated.token), rotated, expiresAt);
+        });
+        rec.session = rotated;
+      }
+      // Else the presented token is an older one in its grace window: no
+      // rotation (each resume would add another row), and no grace extension.
+      else store.touchSession(hashToken(rec.session.token), expiresAt, rec.session.roomId);
     } else {
       // Fresh identity: its session was just created with the same expiry.
       store.touchSession(hashToken(rec.session.token), expiresAt, rec.session.roomId);
@@ -1061,7 +1072,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const dropped = new Set<string>();
     for (const stored of storedSessions) {
       const live = sessionByPlayer.get(stored.session.playerId);
-      if (live?.ws !== undefined || now <= stored.expiresAt) continue;
+      // A live connection protects only its own row: rotated-away grace rows
+      // must still expire, or a leaked token would live as long as the owner.
+      const isLiveToken = live?.ws !== undefined && stored.tokenHash === hashToken(live.session.token);
+      if (isLiveToken || now <= stored.expiresAt) continue;
       dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
       dropped.add(stored.tokenHash);
     }

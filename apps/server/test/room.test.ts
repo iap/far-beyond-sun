@@ -237,6 +237,29 @@ describe("mmorpg room prototype", () => {
     await sleep(50);
     const recovered = await connect(server.port, oldToken);
     expect(recovered.welcome.session.characterId).toBe(characterId);
+    // Resuming with the old token must not rotate again: welcome carries the
+    // current token, which the client stores.
+    expect(recovered.welcome.session.token).toBe(b.welcome.session.token);
+  });
+
+  it("does not extend the grace window by reuse and expires it while the owner is live", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, tokenGraceMs: 400, sweepIntervalMs: 25, sessionTtlMs: 60_000 });
+    const a = await connect(server.port);
+    const oldToken = a.welcome.session.token;
+    const characterId = a.welcome.session.characterId;
+    a.ws.close();
+    await sleep(50);
+    const b = await connect(server.port, oldToken); // rotates; the old row enters grace
+    const currentToken = b.welcome.session.token;
+
+    const reused = await connect(server.port, oldToken); // within grace: reuse must not extend it
+    expect(reused.welcome.session.token).toBe(currentToken);
+
+    // The grace row dies at its original deadline even though a connection is
+    // live, and the character stays (the live session references it).
+    await waitFor(() => !store.listSessions().some((s) => s.tokenHash === hashToken(oldToken)));
+    expect(store.loadCharacter(characterId)).toBeDefined();
   });
 
   it("expires the rotated-away token after the grace window without losing the character", async () => {
