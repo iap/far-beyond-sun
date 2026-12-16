@@ -46,10 +46,32 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
   if (!log.base || !Number.isInteger(log.base.tick) || log.base.tick < 0 || !Number.isInteger(log.base.nextSlot) || log.base.nextSlot < 0) {
     throw new Error("command log base is malformed");
   }
+  // Ticks are integers everywhere they are produced (room.world.tick). A
+  // fractional, NaN or infinite value would make applyAt skip events forever
+  // (it matches tick === t), return empty hashes, or hang the step loop.
+  if (!Number.isInteger(finalTick) || finalTick < 0) throw new Error(`final tick must be a non-negative integer, got ${finalTick}`);
   if (finalTick < log.base.tick) throw new Error(`final tick ${finalTick} is before the log checkpoint at ${log.base.tick}`);
+  if (!Array.isArray(log.base.players)) throw new Error("command log base players must be an array");
+  const baseIds = new Set<string>();
+  for (const p of log.base.players) {
+    if (
+      !p ||
+      typeof p.id !== "string" ||
+      p.id.length === 0 ||
+      !Number.isFinite(p.x) ||
+      !Number.isFinite(p.y) ||
+      !Number.isFinite(p.dirX) ||
+      !Number.isFinite(p.dirY)
+    ) {
+      throw new Error(`command log base has an invalid player ${JSON.stringify(p)}`);
+    }
+    if (baseIds.has(p.id)) throw new Error(`command log base has a duplicate player id ${p.id}`);
+    baseIds.add(p.id);
+  }
   if (log.events.some((e) => e.tick < log.base.tick)) throw new Error("command log segment starts before its checkpoint");
   let previousTick = log.base.tick;
   for (const event of log.events) {
+    if (!Number.isInteger(event.tick)) throw new Error(`command log event tick must be an integer, got ${event.tick}`);
     if (event.tick < previousTick) {
       throw new Error(`command log events out of order: tick ${event.tick} after ${previousTick}`);
     }

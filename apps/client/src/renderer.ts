@@ -97,6 +97,9 @@ export class ArenaRenderer {
   resize(canvas: HTMLCanvasElement): void {
     const width = canvas.clientWidth || window.innerWidth;
     const height = canvas.clientHeight || window.innerHeight;
+    // Re-read the ratio: a window dragged between displays would otherwise
+    // keep the constructor-time value and stay blurry or oversampled.
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width > 0 && height > 0 ? width / height : 1;
     this.camera.updateProjectionMatrix();
@@ -189,5 +192,19 @@ export class ArenaRenderer {
     this.matrix.makeTranslation(x - ARENA / 2, 14, y - ARENA / 2);
     this.instances.setMatrixAt(index, this.matrix);
     this.instances.setColorAt(index, this.color.set(id === me ? 0xfacc15 : 0x38bdf8));
+  }
+
+  /** Release every GPU resource this renderer owns (hot reload, embedding, tests). */
+  dispose(): void {
+    this.snapshots.length = 0;
+    this.scene.traverse((object) => {
+      if (object instanceof THREE.Mesh || object instanceof THREE.InstancedMesh || object instanceof THREE.LineSegments) {
+        object.geometry.dispose();
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        for (const material of materials) material.dispose();
+      }
+    });
+    this.scene.clear();
+    this.renderer.dispose();
   }
 }

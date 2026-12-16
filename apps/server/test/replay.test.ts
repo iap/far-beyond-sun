@@ -176,7 +176,7 @@ describe("command-log replay", () => {
     expect(() => replay({ ...log, tickHz: 30 }, 1)).toThrow(/tick rate/);
     expect(() => replay({ ...log, v: 99 as typeof log.v }, 1)).toThrow(/version/);
     expect(() => replay({ ...log, events: [{ index: 0, tick: -1, type: "join", player: "p_1" }] }, 1)).toThrow(/before its checkpoint/);
-    expect(() => replay(log, -1)).toThrow(/before the log checkpoint/);
+    expect(() => replay(log, -1)).toThrow(/non-negative integer/);
   });
 
   it("rotates past its bound and still replays exactly from the checkpoint", () => {
@@ -250,6 +250,37 @@ describe("command-log replay", () => {
     const future = createCommandLog();
     record(future, { tick: 5, type: "join", player: "p_a" });
     expect(() => replay(future, 2)).toThrow(/beyond final tick/);
+  });
+
+  it("refuses non-integer ticks, bad final ticks and unusable checkpoints", () => {
+    const fractional = createCommandLog();
+    record(fractional, { tick: 1.5, type: "join", player: "p_a" });
+    record(fractional, { tick: 2, type: "join", player: "p_b" });
+    // Without the guard this "replays": applyAt never matches 1.5 and every
+    // later event is silently skipped.
+    expect(() => replay(fractional, 3)).toThrow(/integer/);
+
+    const log = createCommandLog();
+    record(log, { tick: 0, type: "join", player: "p_a" });
+    expect(() => replay(log, 1.5)).toThrow(/non-negative integer/);
+    expect(() => replay(log, Number.NaN)).toThrow(/non-negative integer/);
+    expect(() => replay(log, Number.POSITIVE_INFINITY)).toThrow(/non-negative integer/);
+    expect(() => replay(log, -1)).toThrow(/non-negative integer/);
+
+    const badBase = { ...log, base: { tick: 0, nextSlot: 0, players: [{ id: "p_a", x: Number.NaN, y: 0, dirX: 0, dirY: 0 }] } };
+    expect(() => replay(badBase, 1)).toThrow(/invalid player/);
+    const dupBase = {
+      ...log,
+      base: {
+        tick: 0,
+        nextSlot: 0,
+        players: [
+          { id: "p_a", x: 1, y: 2, dirX: 0, dirY: 0 },
+          { id: "p_a", x: 3, y: 4, dirX: 0, dirY: 0 },
+        ],
+      },
+    };
+    expect(() => replay(dupBase, 1)).toThrow(/duplicate player id/);
   });
 
   it("reproduces activity outcomes from created/result events", () => {

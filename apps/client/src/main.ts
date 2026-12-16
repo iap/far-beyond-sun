@@ -209,4 +209,13 @@ function frame(now: number): void {
 }
 requestAnimationFrame(frame);
 
-window.addEventListener("resize", () => renderer?.resize(canvas));
+const onResize = (): void => renderer?.resize(canvas);
+window.addEventListener("resize", onResize);
+
+// Hot reload replaces this module: release the socket and GPU resources
+// instead of leaking one set per reload.
+import.meta.hot?.dispose(() => {
+  window.removeEventListener("resize", onResize);
+  client.stop();
+  renderer?.dispose();
+});
