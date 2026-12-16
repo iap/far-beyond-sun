@@ -13,8 +13,31 @@ export const ARENA = 1000;
 export const PLAYER_RADIUS = 16;
 export const SPEED = 220;
 
-/** Bumped whenever the step or a constant changes, so replay logs fail loudly when stale. */
-export const SIM_VERSION = 1;
+/**
+ * Bumped whenever the step or a constant changes, so replay logs fail loudly
+ * when stale. v2: direction normalisation no longer collapses huge finite
+ * inputs to (0, 0) (hypot overflow) and is shared with the client predictor.
+ */
+export const SIM_VERSION = 2;
+
+/**
+ * Clamp a direction to at most unit length, or undefined when it holds a
+ * non-finite component. Overflow-safe: for huge-but-finite components
+ * `Math.hypot` returns Infinity, which would make dx/len zero and silently
+ * stop the player; rescaling by the largest component first keeps the result
+ * exact for every input the protocol accepts.
+ */
+export function normalizeDirection(dx: number, dy: number): { x: number; y: number } | undefined {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return undefined;
+  let len = Math.hypot(dx, dy);
+  if (!Number.isFinite(len)) {
+    const scale = Math.max(Math.abs(dx), Math.abs(dy));
+    dx /= scale;
+    dy /= scale;
+    len = Math.hypot(dx, dy);
+  }
+  return len > 1 ? { x: dx / len, y: dy / len } : { x: dx, y: dy };
+}
 
 export interface PlayerState {
   id: PlayerId;
@@ -64,14 +87,10 @@ export function removePlayer(room: RoomState, id: PlayerId): void {
 export function setDirection(room: RoomState, id: PlayerId, dx: number, dy: number): boolean {
   const p = room.players.get(id);
   if (!p) return false;
-  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return false;
-  const len = Math.hypot(dx, dy);
-  if (len > 1) {
-    dx /= len;
-    dy /= len;
-  }
-  p.dirX = dx;
-  p.dirY = dy;
+  const dir = normalizeDirection(dx, dy);
+  if (!dir) return false;
+  p.dirX = dir.x;
+  p.dirY = dir.y;
   return true;
 }
 

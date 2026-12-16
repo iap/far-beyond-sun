@@ -1,4 +1,4 @@
-import { ARENA, PLAYER_RADIUS, SPEED } from "@far-beyond-the-sun/engine";
+import { ARENA, PLAYER_RADIUS, SPEED, normalizeDirection } from "@far-beyond-the-sun/engine";
 
 /**
  * Local-player prediction (MMORPG-RUNTIME Phase 3, ADR 0001).
@@ -30,13 +30,16 @@ interface SentInput {
   at: number;
 }
 
-/** One integration segment, using the engine's own constants and clamps. */
+/**
+ * One integration segment, using the engine's own constants, normaliser and
+ * clamps. A non-finite direction moves nothing (the engine rejects it; the
+ * predictor must not produce NaN from it).
+ */
 export function integrate(pos: Position, dx: number, dy: number, dtSeconds: number): Position {
-  const len = Math.hypot(dx, dy);
-  const nx = len > 1 ? dx / len : dx;
-  const ny = len > 1 ? dy / len : dy;
   const clamp = (v: number) => Math.min(Math.max(v, PLAYER_RADIUS), ARENA - PLAYER_RADIUS);
-  return { x: clamp(pos.x + nx * SPEED * dtSeconds), y: clamp(pos.y + ny * SPEED * dtSeconds) };
+  const dir = normalizeDirection(dx, dy);
+  if (!dir) return { x: clamp(pos.x), y: clamp(pos.y) };
+  return { x: clamp(pos.x + dir.x * SPEED * dtSeconds), y: clamp(pos.y + dir.y * SPEED * dtSeconds) };
 }
 
 /** Upper bound on one advance, so a backgrounded tab cannot teleport on return. */
