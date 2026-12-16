@@ -75,7 +75,13 @@ PORT=9000 npm run dev:server
 
 Environment: `PORT` (default 8787), `ALLOWED_ORIGINS` (comma-separated exact
 origins; defaults to this server's own localhost origins and Vite's dev origin),
-`DATA_FILE` (SQLite path for the durable store; unset means in-memory).
+`DATA_FILE` (SQLite path for the durable store; unset means in-memory),
+`MAX_CONNECTIONS` (default 256), `MAX_CONNECTIONS_PER_IP` (default 8),
+`MAX_MESSAGES_PER_SECOND` (per socket, default 120, before parsing), and
+`TRUST_PROXY` (default 0: trusted reverse-proxy hops). Behind the proxy set
+`TRUST_PROXY=1` for a single Caddy/nginx hop, otherwise every player shares
+the proxy's address for admission control; trusting more hops than exist lets
+clients forge `X-Forwarded-For`.
 
 ## Production
 
@@ -92,7 +98,8 @@ npm start --workspace @far-beyond-the-sun/server
 - The server speaks plain `ws://` (and `GET /health`) on one port and has no
   TLS. A deployed HTTPS client may only open `wss://`, so terminate TLS in
   front of it with a proxy that forwards the WebSocket upgrade, e.g. Caddy:
-  `game.example.com { reverse_proxy 127.0.0.1:8787 }`.
+  `game.example.com { reverse_proxy 127.0.0.1:8787 }`. Set `TRUST_PROXY` to
+  the number of proxies in front (1 for the example).
 - `ALLOWED_ORIGINS` lists **exact** origins, comma-separated. For the
   published game use the origin the deploy returns as `gameOrigin`
   (`https://<label>.opengame.gg`). A private preview runs on a temporary

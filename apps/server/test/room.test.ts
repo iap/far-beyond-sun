@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
 import { InMemoryStore, hashToken } from "../src/store";
@@ -38,6 +38,31 @@ function connectExpectError(port: number, token?: string): Promise<Extract<Serve
       const msg = JSON.parse(data.toString()) as ServerMessage;
       if (msg.t === "error") resolve(msg);
     });
+    ws.on("error", reject);
+  });
+}
+
+function connectWithHeaders(port: number, headers: Record<string, string>): Promise<TestClient> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers });
+    sockets.push(ws);
+    const messages: ServerMessage[] = [];
+    ws.on("open", () => ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello" })));
+    ws.on("message", (data) => {
+      const msg = JSON.parse(data.toString()) as ServerMessage;
+      messages.push(msg);
+      if (msg.t === "welcome") resolve({ ws, messages, welcome: msg });
+    });
+    ws.on("error", reject);
+  });
+}
+
+/** Resolves with the close code of a socket the server is expected to reject. */
+function closedWith(port: number, headers?: Record<string, string>): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, headers ? { headers } : undefined);
+    sockets.push(ws);
+    ws.on("close", (code) => resolve(code));
     ws.on("error", reject);
   });
 }
@@ -316,6 +341,110 @@ describe("mmorpg room prototype", () => {
     });
     expect(code).toBe(1013);
   });
+
+  it("caps sockets per client address and honours only trusted proxy headers", async () => {
+    server = await startServer({ port: 0, maxConnectionsPerIp: 1 });
+    await connect(server.port);
+    expect(await closedWith(server.port)).toBe(1013);
+    await server.close();
+    server = undefined;
+
+    // Untrusted X-Forwarded-For is ignored: both sockets are 127.0.0.1.
+    server = await startServer({ port: 0, maxConnectionsPerIp: 1, trustProxy: 0 });
+    await connectWithHeaders(server.port, { "x-forwarded-for": "203.0.113.1" });
+    expect(await closedWith(server.port, { "x-forwarded-for": "203.0.113.2" })).toBe(1013);
+    await server.close();
+    server = undefined;
+
+    // One trusted hop: the rightmost XFF entry is the client.
+    server = await startServer({ port: 0, maxConnectionsPerIp: 1, trustProxy: 1 });
+    await connectWithHeaders(server.port, { "x-forwarded-for": "203.0.113.1" });
+    await connectWithHeaders(server.port, { "x-forwarded-for": "203.0.113.2" });
+    // A forged left entry changes nothing: the rightmost address is still capped.
+    expect(await closedWith(server.port, { "x-forwarded-for": "198.51.100.9, 203.0.113.2" })).toBe(1013);
+    await server.close();
+    server = undefined;
+
+    // Two trusted hops: chain is [socket, proxy1, client]; the client is index 2.
+    server = await startServer({ port: 0, maxConnectionsPerIp: 1, trustProxy: 2 });
+    await connectWithHeaders(server.port, { "x-forwarded-for": "198.51.100.7, 203.0.113.50" });
+    await connectWithHeaders(server.port, { "x-forwarded-for": "198.51.100.8, 203.0.113.50" }); // same proxy, other client
+    expect(await closedWith(server.port, { "x-forwarded-for": "198.51.100.7, 203.0.113.99" })).toBe(1013); // same client, forged proxy
+  });
+
+  it("frees a per-address slot when the owner disconnects", async () => {
+    server = await startServer({ port: 0, maxConnectionsPerIp: 1 });
+    const first = await connect(server.port);
+    expect(await closedWith(server.port)).toBe(1013);
+    await new Promise<void>((resolve) => {
+      first.ws.once("close", () => resolve());
+      first.ws.close();
+    });
+    const second = await connect(server.port); // the slot was released
+    expect(second.welcome.session.playerId).toBeDefined();
+  });
+
+  it("closes a socket that floods messages before hello", async () => {
+    server = await startServer({ port: 0, maxMessagesPerSecond: 5 });
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
+    sockets.push(ws);
+    const closed = new Promise<number>((resolve, reject) => {
+      ws.on("close", (code) => resolve(code));
+      ws.on("error", reject);
+    });
+    await new Promise<void>((resolve) => ws.on("open", () => resolve()));
+    for (let i = 0; i < 10 && ws.readyState === WebSocket.OPEN; i++) ws.send("{not json");
+    expect(await closed).toBe(1008);
+  });
+
+  it("does not leak a session bound to a dead socket when the hello store write fails", async () => {
+    const store = new InMemoryStore();
+    let failures = 1;
+    const originalTouch = store.touchSession.bind(store);
+    store.touchSession = (tokenHash, expiresAt, roomId) => {
+      if (failures-- > 0) throw new Error("disk full");
+      originalTouch(tokenHash, expiresAt, roomId);
+    };
+    server = await startServer({ port: 0, store, sessionTtlMs: 60, sweepIntervalMs: 25 });
+    const error = await connectExpectError(server.port);
+    expect(error.code).toBe("internal");
+    // With a socket bound before the failed write, the sweeper skipped the
+    // session forever (ws !== undefined). It must expire instead.
+    await waitFor(() => store.listSessions().length === 0);
+  });
+
+  it("retries a failed award transaction instead of losing the xp", async () => {
+    const store = new InMemoryStore();
+    const originalSave = store.saveCharacter.bind(store);
+    let failures = 0; // armed only before the launch: identity creation also saves
+    store.saveCharacter = (character) => {
+      if (failures > 0) {
+        failures--;
+        throw new Error("disk full");
+      }
+      originalSave(character);
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      server = await startServer({ port: 0, store, activityTicks: 90 });
+      const a = await connect(server.port);
+      const b = await connect(server.port);
+      a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: b.welcome.session.playerId }));
+      await waitFor(() => b.messages.some((m) => m.t === "room" && m.room.invites.length === 1));
+      b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: a.welcome.session.playerId }));
+      await waitFor(() => a.messages.some((m) => m.t === "room" && m.room.groups.length === 1));
+      failures = 1; // arm only now: identity creation also saves characters
+      a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+      // The first award save throws; the retry on a later flush must still deliver.
+      await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 8000);
+      expect(errors.mock.calls.some(([line]) => String(line).includes("award transaction failed"))).toBe(true);
+      // The retained audit log must include the outcome the retry recorded.
+      const retained = server.commandLog("act-1")!;
+      expect(retained.log.events.some((e) => e.type === "activity_result")).toBe(true);
+    } finally {
+      errors.mockRestore();
+    }
+  }, 15000);
 
   it("answers invalid_token (not internal) for a session whose character is gone", async () => {
     const store = new InMemoryStore();
