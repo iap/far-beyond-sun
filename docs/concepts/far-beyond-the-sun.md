@@ -68,10 +68,11 @@ together, talk, form a group and launch an activity, then come back changed.
 - One hub map and one activity arena.
 - One character archetype with one ability.
 - Basic chat and grouping.
-- In-memory state only for now; a restart wipes it. The persistence boundary
-  is decided (ADR 0003: durable world layer behind a Store seam, ephemeral
-  rooms) but the durable store is not yet implemented, so metric 1's
-  "persistent progress" is not measurable until it lands.
+- The persistence boundary is decided and implemented (ADR 0003: durable
+  world layer behind a Store seam, ephemeral rooms). The server runs
+  in-memory by default; with DATA_FILE set, characters, hashed sessions and
+  id counters survive a restart in SQLite, so metric 1's "persistent
+  progress" is measurable in that configuration.
 - Explicitly out of scope: open world, guilds, trade, auction house, quests,
   matchmaking queue, accounts beyond a server-issued token, client prediction
   beyond the local player.

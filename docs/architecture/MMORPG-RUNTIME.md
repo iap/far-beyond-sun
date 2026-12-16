@@ -93,8 +93,9 @@ packages without one.
 
 Resolved: Chip War is an instanced side game launched from a lobby, with
 characters from the world (ADR 0002). The server is authoritative (ADR 0001),
-and the persistence boundary is decided (ADR 0003: world layer durable behind
-a Store seam, rooms ephemeral; the durable implementation is still to land).
+and the persistence boundary is decided and implemented (ADR 0003: world layer
+durable behind a Store seam — SQLite when DATA_FILE is set, in-memory
+otherwise; rooms ephemeral).
 
 1. Where the server is hosted.
 2. Players per shard and expected concurrency.
