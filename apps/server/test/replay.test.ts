@@ -120,8 +120,39 @@ describe("command-log replay", () => {
     await waitFor(() => [...a.messages].reverse().find((m) => m.t === "room")?.room.kind === "hub");
     await sleep(100); // let the last hub broadcasts land before freezing the log
 
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "audit me" }));
+    await sleep(50);
+
     const frozen = server.commandLog("hub-1")!;
     const result = replay(frozen.log, frozen.finalTick);
+
+    // Social commands are recorded for audit (not world-replayed).
+    const hubTypes = frozen.log.events.map((e) => e.type);
+    expect(hubTypes).toContain("chat");
+    expect(hubTypes).toContain("group");
+    expect(hubTypes).toContain("group_accept");
+    expect(hubTypes).toContain("launch");
+
+    // The deleted activity room's log is retained and replays its outcome.
+    const activityLog = server.commandLog("act-1")!;
+    expect(activityLog).toBeDefined();
+    expect(activityLog.log.events.find((e) => e.type === "activity_created")).toMatchObject({ activity: "spar", endsAtTick: 90 });
+    const actReplay = replay(activityLog.log, activityLog.finalTick);
+    expect(actReplay.finalHash).toBe(hashSnapshot(activityLog.finalSnapshot));
+    expect(actReplay.activities).toHaveLength(1);
+    const outcome = actReplay.activities[0];
+    const ids = [a.welcome.session.playerId, b.welcome.session.playerId].sort();
+    expect(Object.keys(outcome.scores).sort()).toEqual(ids);
+    expect(Object.values(outcome.xp).sort((x, y) => x - y)).toEqual([25, 100]);
+    let expectedWinner: string | undefined;
+    let best = -1;
+    for (const id of ids) {
+      if ((outcome.scores[id] ?? 0) > best) {
+        best = outcome.scores[id] ?? 0;
+        expectedWinner = id;
+      }
+    }
+    expect(outcome.winner).toBe(expectedWinner);
 
     const broadcasts = new Map<number, string>();
     for (const client of [a, b]) {
@@ -208,5 +239,27 @@ describe("command-log replay", () => {
     expect(hub.log.base.players.map((p) => p.id)).toEqual(["p_1", "p_2"]);
     expect(hub.log.events).toHaveLength(0);
     expect(maybeRotateRoomLog(hub)).toBe(false); // now below the bound
+  });
+
+  it("refuses out-of-order and future events instead of silently misreplaying", () => {
+    const unordered = createCommandLog();
+    record(unordered, { tick: 2, type: "join", player: "p_a" });
+    record(unordered, { tick: 1, type: "join", player: "p_b" });
+    expect(() => replay(unordered, 3)).toThrow(/out of order/);
+
+    const future = createCommandLog();
+    record(future, { tick: 5, type: "join", player: "p_a" });
+    expect(() => replay(future, 2)).toThrow(/beyond final tick/);
+  });
+
+  it("reproduces activity outcomes from created/result events", () => {
+    const log = createCommandLog();
+    record(log, { tick: 0, type: "activity_created", activity: "spar", endsAtTick: 90 });
+    record(log, { tick: 0, type: "join", player: "p_1" });
+    record(log, { tick: 0, type: "join", player: "p_2" });
+    record(log, { tick: 2, type: "activity_result", activity: "spar", winner: "p_1", scores: { p_1: 3, p_2: 1 }, xp: { p_1: 100, p_2: 25 } });
+
+    const result = replay(log, 2);
+    expect(result.activities).toEqual([{ activity: "spar", endsAtTick: 90, winner: "p_1", scores: { p_1: 3, p_2: 1 }, xp: { p_1: 100, p_2: 25 } }]);
   });
 });

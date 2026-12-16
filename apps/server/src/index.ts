@@ -55,6 +55,8 @@ const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
 const DEFAULT_SESSION_TTL_MS = 30 * 60 * 1000;
 const SWEEP_EVERY_MS = 15_000;
 const DEFAULT_MAX_CONNECTIONS = 256;
+/** Finished activity logs kept for audit after their room is deleted. */
+const MAX_FINISHED_LOGS = 8;
 const HEARTBEAT_MS = 30_000;
 const MAX_STEPS_PER_CALLBACK = 5;
 const MAX_CATCH_UP_MS = 250;
@@ -124,6 +126,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const hub = createHub();
   const activities = new Map<RoomId, Room>();
   const rooms = new Map<RoomId, Room>([[hub.id, hub]]);
+  /** Frozen logs of deleted activity rooms, oldest pruned past the cap. */
+  const finishedLogs = new Map<RoomId, FrozenLog>();
   // Durable world layer (ADR 0003): characters, hashed sessions, id counters.
   // sessionByPlayer is only the live runtime index (socket binding); the store
   // is the durable truth and survives a restart when backed by SQLite.
@@ -329,8 +333,48 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
   }
 
+  function freezeRoomLog(room: Room): FrozenLog {
+    return {
+      log: {
+        ...room.log,
+        events: room.log.events.map((e) => (e.type === "activity_result" ? { ...e, scores: { ...e.scores }, xp: { ...e.xp } } : { ...e })),
+        base: { ...room.log.base, players: room.log.base.players.map((p) => ({ ...p })) },
+      },
+      finalTick: room.world.tick,
+      finalSnapshot: snapshot(room.world),
+    };
+  }
+
+  function copyFrozenLog(frozen: FrozenLog): FrozenLog {
+    return {
+      log: {
+        ...frozen.log,
+        events: frozen.log.events.map((e) => (e.type === "activity_result" ? { ...e, scores: { ...e.scores }, xp: { ...e.xp } } : { ...e })),
+        base: { ...frozen.log.base, players: frozen.log.base.players.map((p) => ({ ...p })) },
+      },
+      finalTick: frozen.finalTick,
+      finalSnapshot: { tick: frozen.finalSnapshot.tick, players: frozen.finalSnapshot.players.map((p) => ({ ...p })) },
+    };
+  }
+
+  function retainFinishedLog(room: Room): void {
+    finishedLogs.set(room.id, freezeRoomLog(room));
+    while (finishedLogs.size > MAX_FINISHED_LOGS) {
+      const oldest = finishedLogs.keys().next().value;
+      if (oldest === undefined) break;
+      finishedLogs.delete(oldest);
+    }
+  }
+
   function maybeDeleteActivity(room: Room): void {
     if (room.kind !== "activity" || !room.activity?.finished || room.players.size > 0) return;
+    // Retain the finished room's log for audit/replay instead of losing the
+    // outcome record with the room; bounded to the most recent few. In the
+    // tick the capture queues behind the deferred award transaction, so the
+    // frozen log includes the activity_result event that transaction records
+    // on commit — capturing now would freeze the log without its outcome.
+    if (inTick) deferredWrites.push(() => retainFinishedLog(room));
+    else retainFinishedLog(room);
     activities.delete(room.id);
     rooms.delete(room.id);
   }
@@ -339,6 +383,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const activity = room.activity;
     if (!activity || activity.finished) return;
     activity.finished = true;
+    const finishTick = room.world.tick;
     const winner = activityWinner(room);
     // Award every scored participant, including one who disconnected before
     // the end: their credential survives until its TTL (expiry revokes the
@@ -364,6 +409,17 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           store.saveCharacter(character);
           awards.push({ playerId, won, xp, character });
         }
+      });
+      // Audit trail: recorded only after the award transaction commits, so
+      // the log can never claim xp that was rolled back. `finishTick`, not
+      // the flush tick — deferred execution may run several steps later.
+      record(room.log, {
+        tick: finishTick,
+        type: "activity_result",
+        activity: activity.kind,
+        winner: winner ?? null,
+        scores: Object.fromEntries([...activity.scores.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+        xp: Object.fromEntries(awards.map((a) => [a.playerId, a.xp] as const)),
       });
       for (const award of awards) {
         const ws = socketsByPlayer.get(award.playerId);
@@ -408,6 +464,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const line: ChatLine = { from: playerId, text: trimmed.slice(0, MAX_CHAT_LENGTH), tick: room.world.tick };
     room.chat.push(line);
     if (room.chat.length > CHAT_HISTORY) room.chat.shift();
+    record(room.log, { tick: line.tick, type: "chat", player: playerId, text: line.text });
     for (const member of room.players) {
       const memberWs = socketsByPlayer.get(member);
       if (memberWs) send(memberWs, { v: PROTOCOL_VERSION, t: "chat", from: line.from, text: line.text, tick: line.tick });
@@ -435,6 +492,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (!inviters) room.invites.set(other, (inviters = new Set()));
     if (inviters.has(playerId)) return;
     inviters.add(playerId);
+    record(room.log, { tick: room.world.tick, type: "group", player: playerId, with: other });
     broadcastRoomInfo(room);
   }
 
@@ -479,6 +537,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       for (const inviter of froms) if (now.has(inviter)) froms.delete(inviter);
       if (froms.size === 0) room.invites.delete(target);
     }
+    record(room.log, { tick: room.world.tick, type: "group_accept", player: playerId, from });
     broadcastRoomInfo(room);
   }
 
@@ -496,6 +555,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
     inviters.delete(from);
     if (inviters.size === 0) room.invites.delete(playerId);
+    record(room.log, { tick: room.world.tick, type: "group_decline", player: playerId, from });
     broadcastRoomInfo(room);
   }
 
@@ -526,6 +586,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       activities.set(id, target);
       rooms.set(id, target);
     }
+    record(room.log, { tick: room.world.tick, type: "launch", player: playerId, activity, target: target.id });
     for (const member of members) {
       const memberRec = sessionByPlayer.get(member);
       if (memberRec) moveTo(memberRec, target);
@@ -862,16 +923,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
   function commandLog(roomId: RoomId = HUB_ID): FrozenLog | undefined {
     const room = rooms.get(roomId);
-    if (!room) return undefined;
-    return {
-      log: {
-        ...room.log,
-        events: room.log.events.map((e) => ({ ...e })),
-        base: { ...room.log.base, players: room.log.base.players.map((p) => ({ ...p })) },
-      },
-      finalTick: room.world.tick,
-      finalSnapshot: snapshot(room.world),
-    };
+    if (room) return freezeRoomLog(room);
+    const finished = finishedLogs.get(roomId); // deleted activity rooms keep their audit log
+    return finished ? copyFrozenLog(finished) : undefined;
   }
 
   let closePromise: Promise<void> | undefined;

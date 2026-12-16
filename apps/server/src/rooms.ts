@@ -67,6 +67,8 @@ export function createHub(): Room {
 }
 
 export function createActivity(id: RoomId, ticks: number): Room {
+  const log = createCommandLog(SIM_TAG, TICK_HZ);
+  record(log, { tick: 0, type: "activity_created", activity: ACTIVITY_KIND, endsAtTick: ticks });
   return {
     id,
     kind: "activity",
@@ -75,7 +77,7 @@ export function createActivity(id: RoomId, ticks: number): Room {
     groups: new Map(),
     invites: new Map(),
     chat: [],
-    log: createCommandLog(SIM_TAG, TICK_HZ),
+    log,
     activity: { kind: ACTIVITY_KIND, endsAtTick: ticks, scores: new Map(), finished: false },
   };
 }

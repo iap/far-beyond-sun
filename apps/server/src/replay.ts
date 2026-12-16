@@ -1,12 +1,24 @@
-import { TICK_HZ, addPlayer, createRoom, removePlayer, setDirection, snapshot, stepRoom } from "@far-beyond-the-sun/engine";
+import { TICK_HZ, addPlayer, createRoom, removePlayer, setDirection, snapshot, stepRoom, type PlayerId } from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "./canonical";
 import { LOG_VERSION, SIM_TAG, type CommandLog, type LogEvent } from "./command-log";
+
+/** One completed activity, as recorded by its created/result event pair. */
+export interface ActivityOutcome {
+  activity: string;
+  /** Absent when rotation dropped the created event before the result. */
+  endsAtTick?: number;
+  winner: PlayerId | null;
+  scores: Record<PlayerId, number>;
+  xp: Record<PlayerId, number>;
+}
 
 export interface ReplayResult {
   /** Hash of the state right after each step, i.e. exactly what the server broadcast at that tick. */
   broadcastHashes: Map<number, string>;
   /** Hash of the final state, including commands applied at the final tick. */
   finalHash: string;
+  /** Completed activities in the retained segment, in result-event order. */
+  activities: ActivityOutcome[];
 }
 
 /**
@@ -14,14 +26,18 @@ export interface ReplayResult {
  * start from an empty room at tick 0, as before).
  *
  * Events recorded at tick T were applied after the broadcast for T and before
- * the step to T+1, so replay applies them in that same order. The log is
+ * the step to T+1, so replay applies them in that same order. World commands
+ * (`join`/`leave`/`input`) are re-executed; `activity_result` outcomes are
+ * reproduced from the recorded created/result pair; `chat`/group/`launch`
+ * events are audit-only and do not affect world state. The log is
  * tick-indexed: wall-clock pacing and catch-up steps are deliberately not
  * reproduced. Broadcast hashes cover the ticks after the checkpoint, which
  * for a rotated log is the segment the server still holds.
  *
- * A log from another simulation version, tick rate, or with events before
- * its checkpoint is refused: replaying it would produce a plausible but
- * wrong result.
+ * A log from another simulation version or tick rate, with events before
+ * its checkpoint, out of tick order, or beyond `finalTick`, is refused:
+ * replaying it would produce a plausible but wrong result (applyAt would
+ * silently skip or misapply such events).
  */
 export function replay(log: CommandLog, finalTick: number): ReplayResult {
   if (log.v !== LOG_VERSION) throw new Error(`unsupported command log version ${log.v}`);
@@ -32,6 +48,16 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
   }
   if (finalTick < log.base.tick) throw new Error(`final tick ${finalTick} is before the log checkpoint at ${log.base.tick}`);
   if (log.events.some((e) => e.tick < log.base.tick)) throw new Error("command log segment starts before its checkpoint");
+  let previousTick = log.base.tick;
+  for (const event of log.events) {
+    if (event.tick < previousTick) {
+      throw new Error(`command log events out of order: tick ${event.tick} after ${previousTick}`);
+    }
+    if (event.tick > finalTick) {
+      throw new Error(`command log event at tick ${event.tick} is beyond final tick ${finalTick}`);
+    }
+    previousTick = event.tick;
+  }
 
   const room = createRoom();
   room.tick = log.base.tick;
@@ -56,11 +82,34 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
   }
   applyAt(finalTick);
 
-  return { broadcastHashes, finalHash: hashSnapshot(snapshot(room)) };
+  return { broadcastHashes, finalHash: hashSnapshot(snapshot(room)), activities: activityOutcomes(log) };
+}
+
+/** Pair each result event with the earliest unmatched created event of the same activity. */
+function activityOutcomes(log: CommandLog): ActivityOutcome[] {
+  const pending: Array<{ activity: string; endsAtTick: number }> = [];
+  const outcomes: ActivityOutcome[] = [];
+  for (const event of log.events) {
+    if (event.type === "activity_created") {
+      pending.push({ activity: event.activity, endsAtTick: event.endsAtTick });
+    } else if (event.type === "activity_result") {
+      const index = pending.findIndex((c) => c.activity === event.activity);
+      const created = index >= 0 ? pending.splice(index, 1)[0] : undefined;
+      outcomes.push({
+        activity: event.activity,
+        ...(created ? { endsAtTick: created.endsAtTick } : {}),
+        winner: event.winner,
+        scores: { ...event.scores },
+        xp: { ...event.xp },
+      });
+    }
+  }
+  return outcomes;
 }
 
 function apply(room: ReturnType<typeof createRoom>, event: LogEvent): void {
   if (event.type === "join") addPlayer(room, event.player);
   else if (event.type === "leave") removePlayer(room, event.player);
-  else setDirection(room, event.player, event.dx, event.dy);
+  else if (event.type === "input") setDirection(room, event.player, event.dx, event.dy);
+  // activity_*, chat, group*, launch: audit-only, no world effect to replay.
 }

@@ -17,7 +17,10 @@ send intent only.
   a slot frees.
 - Runs the shared deterministic step from `@far-beyond-the-sun/engine` at
   60 Hz and broadcasts snapshots at 20 Hz.
-- Records every applied command per room and replays it exactly (see Replay).
+- Records applied commands per room: world commands (`join`/`leave`/`input`)
+  replay exactly, activity outcomes are reproduced from `activity_created`/
+  `activity_result` events, and social commands (`chat`, group, `launch`) are
+  recorded for audit only (see Replay).
 
 ## What it does not do
 
@@ -48,12 +51,19 @@ The token is a bearer secret: never log it, never put it in a URL.
 
 ## Replay
 
-The server records every applied command (`join`, `leave`, `input`) with the
-room tick in each room's log (`src/command-log.ts`). `src/replay.ts` re-runs a
-log from an empty room and `src/canonical.ts` hashes snapshots with sorted keys
-and sorted player ids, so a divergence cannot hide behind Map iteration order.
-`test/replay.test.ts` asserts every broadcast snapshot and the final state match
-the replay, and `commandLog(roomId)` exposes any room's log.
+The server records applied commands with the room tick in each room's log
+(`src/command-log.ts`): world commands (`join`, `leave`, `input`) are
+re-executed by `src/replay.ts`, activity `created`/`result` events reproduce
+scores, winner and xp awards, and `chat`/group/`launch` events are audit-only
+(replay does not rebuild social state from them). Logs rotate at a tick
+checkpoint past their event bound (`base`: tick, spawn slot, player states),
+so memory stays bounded and a rotated segment still replays exactly from its
+checkpoint; malformed segments (out-of-order or future events) are refused.
+`src/canonical.ts` hashes snapshots with sorted keys and sorted player ids,
+so a divergence cannot hide behind Map iteration order. Deleted activity
+rooms keep their frozen log in `commandLog(roomId)` (bounded to the most
+recent few). `test/replay.test.ts` asserts every broadcast snapshot, the
+final state, and activity outcomes match the replay.
 
 ## Run
 

@@ -1,15 +1,37 @@
-import { SIM_VERSION, TICK_HZ, type PlayerId, type RoomState } from "@far-beyond-the-sun/engine";
+import { SIM_VERSION, TICK_HZ, type PlayerId, type RoomId, type RoomState } from "@far-beyond-the-sun/engine";
 
 export const LOG_VERSION = 2;
 /** Tag of the simulation that produced a log; replay refuses anything else. */
 export const SIM_TAG = `mmorpg-room-sim-${SIM_VERSION}`;
 export const DEFAULT_MAX_EVENTS = 1_000_000;
 
-/** One state-mutating command that the room applied. Rejected input is not recorded. */
+/**
+ * One applied command in a room. Rejected input is not recorded.
+ *
+ * `join`/`leave`/`input` are the world commands replay re-executes.
+ * `activity_created`/`activity_result` make activity outcomes (scores,
+ * winner, xp awards) reproducible from the log. `chat`/`group`/`launch`
+ * and friends are recorded for audit only — replay does not rebuild social
+ * state from them, and the docs must not claim otherwise.
+ */
 export type LogInput =
   | { tick: number; type: "join"; player: PlayerId }
   | { tick: number; type: "leave"; player: PlayerId }
-  | { tick: number; type: "input"; player: PlayerId; seq: number; dx: number; dy: number };
+  | { tick: number; type: "input"; player: PlayerId; seq: number; dx: number; dy: number }
+  | { tick: number; type: "activity_created"; activity: string; endsAtTick: number }
+  | {
+      tick: number;
+      type: "activity_result";
+      activity: string;
+      winner: PlayerId | null;
+      scores: Record<PlayerId, number>;
+      xp: Record<PlayerId, number>;
+    }
+  | { tick: number; type: "chat"; player: PlayerId; text: string }
+  | { tick: number; type: "group"; player: PlayerId; with: PlayerId }
+  | { tick: number; type: "group_accept"; player: PlayerId; from: PlayerId }
+  | { tick: number; type: "group_decline"; player: PlayerId; from: PlayerId }
+  | { tick: number; type: "launch"; player: PlayerId; activity: string; target: RoomId };
 
 export type LogEvent = LogInput & { index: number };
 

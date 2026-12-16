@@ -59,7 +59,8 @@ creator's server (Node)
   remote entities and reconcile the local hero against the server's acknowledged
   state.
 - **Determinism:** seeded RNG, ordered command log, shared `step`. The server's
-  command log is a replay and an audit trail.
+  command log replays world state and activity outcomes (scores, winner, xp)
+  exactly; social commands are recorded for audit but not replayed into state.
 - **Rooms:** a Chip War match is an isolated room. The persistent world layer
   (characters, inventory, social) sits beside it and never shares mutable state
   with a room.
