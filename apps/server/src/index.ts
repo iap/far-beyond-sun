@@ -184,20 +184,16 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
   /**
    * Writes the tick must not perform inline (ADR 0003: the 60 Hz loop never
-   * touches the store). While `inTick` is set, activity finish and room moves
-   * queue their save/touch here; the timer flushes them after the step batch,
-   * still in the same callback, so no socket handler can observe the gap.
-   * The store is synchronous SQLite, so this is ordering, not offloading —
-   * and reads in the tick (loading the character to award xp) remain until a
-   * character cache exists. Outside the tick both helpers write immediately.
+   * touches the store). While `inTick` is set, the activity-finish award
+   * transaction and room-move session touches queue here; the timer flushes
+   * them after the step batch, still in the same callback, so no socket
+   * handler can observe the gap. The store is synchronous SQLite, so this is
+   * ordering, not offloading — and reads in the tick (loading characters to
+   * award xp, inside the award transaction) remain until a character cache
+   * exists. Outside the tick both paths run immediately.
    */
   const deferredWrites: Array<() => void> = [];
   let inTick = false;
-
-  function saveCharacterDuringTick(character: Character): void {
-    if (inTick) deferredWrites.push(() => store.saveCharacter(character));
-    else store.saveCharacter(character);
-  }
 
   function touchSessionDuringTick(tokenHash: string, expiresAt: number, roomId: Session["roomId"]): void {
     if (inTick) deferredWrites.push(() => store.touchSession(tokenHash, expiresAt, roomId));
@@ -209,8 +205,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   }
 
   function dropSession(rec: SessionRecord): void {
-    store.revokeSession(hashToken(rec.session.token));
-    store.deleteCharacter(rec.session.characterId);
+    store.transaction(() => {
+      store.revokeSession(hashToken(rec.session.token));
+      store.deleteCharacter(rec.session.characterId);
+    });
     if (sessionByPlayer.get(rec.session.playerId) === rec) sessionByPlayer.delete(rec.session.playerId);
   }
 
@@ -313,21 +311,44 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     // the end: their credential survives until its TTL (expiry revokes the
     // session, never the character), and the result message is simply not
     // sent when no socket is bound.
-    for (const playerId of [...activity.scores.keys()].sort()) {
-      const won = playerId === winner;
-      const xp = won ? WIN_XP : LOSE_XP;
-      const rec = sessionByPlayer.get(playerId);
-      const character = rec ? store.loadCharacter(rec.session.characterId) : undefined;
-      if (character) {
-        character.xp += xp;
-        character.level = 1 + Math.floor(character.xp / 100);
-        saveCharacterDuringTick(character);
+    //
+    // The awards persist as one transaction — every scored participant or
+    // none — and result messages are sent only after that commit, so a
+    // crash or store failure mid-loop can never tell a player about xp that
+    // was rolled back (or award only half the room). In the tick this unit
+    // is deferred to the post-step flush; outside it runs immediately.
+    const persistAwards = (): void => {
+      const awards: Array<{ playerId: PlayerId; won: boolean; xp: number; character: Character }> = [];
+      store.transaction(() => {
+        for (const playerId of [...activity.scores.keys()].sort()) {
+          const won = playerId === winner;
+          const xp = won ? WIN_XP : LOSE_XP;
+          const rec = sessionByPlayer.get(playerId);
+          const character = rec ? store.loadCharacter(rec.session.characterId) : undefined;
+          if (!character) continue;
+          character.xp += xp;
+          character.level = 1 + Math.floor(character.xp / 100);
+          store.saveCharacter(character);
+          awards.push({ playerId, won, xp, character });
+        }
+      });
+      for (const award of awards) {
+        const ws = socketsByPlayer.get(award.playerId);
+        if (ws) {
+          send(ws, {
+            v: PROTOCOL_VERSION,
+            t: "result",
+            activity: activity.kind,
+            won: award.won,
+            xp: award.xp,
+            score: activity.scores.get(award.playerId) ?? 0,
+            character: award.character,
+          });
+        }
       }
-      const ws = socketsByPlayer.get(playerId);
-      if (ws && character) {
-        send(ws, { v: PROTOCOL_VERSION, t: "result", activity: activity.kind, won, xp, score: activity.scores.get(playerId) ?? 0, character });
-      }
-    }
+    };
+    if (inTick) deferredWrites.push(persistAwards);
+    else persistAwards();
     // The hub may be full: players wait in the finished room until a slot frees.
     for (const playerId of [...room.players].sort()) {
       const rec = sessionByPlayer.get(playerId);
@@ -487,17 +508,25 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   function handleHello(ws: WebSocket, token: string | undefined): SessionRecord | undefined {
     let rec: SessionRecord | undefined;
     if (token === undefined) {
-      const playerN = store.nextId("player");
-      const characterN = store.nextId("character");
-      const playerId = `p_${playerN}`;
-      const characterId = `c_${characterN}`;
-      store.saveCharacter(createCharacter(characterId, characterN));
-      rec = {
-        session: { token: randomBytes(32).toString("base64url"), playerId, characterId, roomId: HUB_ID },
-        expiresAt: Date.now() + sessionTtlMs,
-      };
-      store.createSession(hashToken(rec.session.token), rec.session, rec.expiresAt);
-      sessionByPlayer.set(playerId, rec);
+      // Character, counters and session are one identity: they commit
+      // together or not at all, never as an orphaned half.
+      rec = store.transaction(() => {
+        const playerN = store.nextId("player");
+        const characterN = store.nextId("character");
+        const created: SessionRecord = {
+          session: {
+            token: randomBytes(32).toString("base64url"),
+            playerId: `p_${playerN}`,
+            characterId: `c_${characterN}`,
+            roomId: HUB_ID,
+          },
+          expiresAt: Date.now() + sessionTtlMs,
+        };
+        store.saveCharacter(createCharacter(created.session.characterId, characterN));
+        store.createSession(hashToken(created.session.token), created.session, created.expiresAt);
+        return created;
+      });
+      sessionByPlayer.set(rec.session.playerId, rec);
     } else {
       const stored = store.findSession(hashToken(token));
       if (!stored) {

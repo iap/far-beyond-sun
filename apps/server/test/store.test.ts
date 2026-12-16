@@ -69,6 +69,40 @@ function exerciseStore(make: () => Store): void {
     expect(store.findSession(hash)).toBeUndefined();
     store.close();
   });
+
+  it("commits transactions whole and rolls them back whole on throw", () => {
+    const store = make();
+    store.saveCharacter(character());
+
+    const committed = store.transaction(() => {
+      store.saveCharacter(character({ xp: 200 }));
+      store.createSession(hashToken("tx-token"), session(), 42);
+      return "done";
+    });
+    expect(committed).toBe("done");
+    expect(store.loadCharacter("c_1")!.xp).toBe(200);
+    expect(store.findSession(hashToken("tx-token"))?.expiresAt).toBe(42);
+
+    // A throw anywhere rolls back every write in the unit, counters included.
+    expect(() =>
+      store.transaction(() => {
+        store.saveCharacter(character({ xp: 999 }));
+        store.revokeSession(hashToken("tx-token"));
+        expect(store.nextId("player")).toBe(1);
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+    expect(store.loadCharacter("c_1")!.xp).toBe(200);
+    expect(store.findSession(hashToken("tx-token"))?.expiresAt).toBe(42);
+    expect(store.nextId("player")).toBe(1); // the rolled-back allocation never happened
+
+    // Nested calls join the outer transaction instead of committing early.
+    store.transaction(() => {
+      store.transaction(() => store.saveCharacter(character({ xp: 300 })));
+    });
+    expect(store.loadCharacter("c_1")!.xp).toBe(300);
+    store.close();
+  });
 }
 
 describe("InMemoryStore", () => {

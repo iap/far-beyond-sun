@@ -37,6 +37,12 @@ export interface Store {
   revokeSession(tokenHash: string): void;
   /** Every persisted session, for expiry sweeps and capacity eviction. */
   listSessions(): Array<StoredSession & { tokenHash: string }>;
+  /**
+   * Run `fn` atomically: either every write inside commits, or (on throw)
+   * none of them do, and the error propagates. Nested calls join the outer
+   * transaction (no savepoints). `fn` must be synchronous.
+   */
+  transaction<T>(fn: () => T): T;
   close(): void;
 }
 
@@ -111,6 +117,29 @@ export class InMemoryStore implements Store {
   private counters = new Map<IdKind, number>();
   private characters = new Map<CharacterId, Character>();
   private sessions = new Map<string, StoredSession>();
+  private txDepth = 0;
+
+  transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) return fn(); // nested calls join the outer transaction
+    // Shallow map snapshots are sound: every mutator replaces values with
+    // fresh copies and loads hand out clones, so nothing mutates through a
+    // snapshot reference.
+    const counters = new Map(this.counters);
+    const characters = new Map(this.characters);
+    const sessions = new Map(this.sessions);
+    this.txDepth++;
+    try {
+      const result = fn();
+      this.txDepth--;
+      return result;
+    } catch (error) {
+      this.counters = counters;
+      this.characters = characters;
+      this.sessions = sessions;
+      this.txDepth--;
+      throw error;
+    }
+  }
 
   nextId(kind: IdKind): number {
     const next = (this.counters.get(kind) ?? 0) + 1;
@@ -166,6 +195,27 @@ const SCHEMA_VERSION = 1;
 
 export class SqliteStore implements Store {
   private db: DatabaseSync;
+  private txDepth = 0;
+
+  transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) return fn(); // nested calls join the outer transaction
+    this.db.exec("BEGIN IMMEDIATE");
+    this.txDepth++;
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      this.txDepth--;
+      return result;
+    } catch (error) {
+      this.txDepth--;
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Already rolled back (e.g. COMMIT itself failed first): keep the original error.
+      }
+      throw error;
+    }
+  }
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
