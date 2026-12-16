@@ -5,10 +5,12 @@
 | `world/STORY.md` | The story bible: spine, proposal and alternate (proposal) |
 | `world/OVERVIEW.md` | Early world draft, kept as an alternate -- not canon |
 | `world/GLOSSARY.md` | Shared vocabulary (draft) |
+| `world/TIMELINE.md` | Generated story timeline (from `world/timeline.json`) |
+| `world/characters/` | Character records and their rendered sheets |
 | `concepts/README.md` | Concept-first lifecycle, gates and template |
-| `concepts/far-beyond-the-sun.md` | The core MMORPG concept (proposal) |
+| `concepts/far-beyond-the-sun.md` | The core MMORPG concept (slice in progress) |
 | `concepts/backlog.md` | Candidate concepts, proposals only |
-| `architecture/MMORPG-RUNTIME.md` | Proposed server-authoritative runtime for the MMORPG |
+| `architecture/MMORPG-RUNTIME.md` | Server-authoritative runtime for the MMORPG (implemented in part) |
 | `decisions/` | Architecture decision records (one page per decision) |
 
 ## Rules

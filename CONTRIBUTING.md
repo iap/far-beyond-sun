@@ -60,6 +60,22 @@ shows. State only what you actually verified.
 
 Prefer opening a pull request as soon as you have something reviewable, even if the work isn't finished. This gives maintainers visibility into what's happening and allows early feedback on direction. Keep PRs small and focused — a series of small, merged PRs is easier to review than one large one.
 
+### Review
+
+A pull request is ready for review when its description states what changed,
+why, and what was actually verified. Reviewers (human or agent) check:
+
+- Every claim has evidence: the command that was run and its result, not
+  "should work". Untested paths and known limitations are stated.
+- `npm test`, `npm run typecheck` and `npm run format:check` pass, plus the
+  artifact checks listed in `AGENTS.md` when docs, the timeline or character
+  sheets changed.
+- The concept gate holds: no production code for an ungated idea
+  (`docs/concepts/README.md`), and a boundary change comes with an ADR
+  (`docs/decisions/`).
+- The change is minimal: no unrelated refactors, generated files regenerated
+  rather than hand-edited, no secrets or `.env` files.
+
 ## Code Style
 
 Please follow the existing code style in the project. If a linter or formatter is configured, make sure your code passes before submitting.

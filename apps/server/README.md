@@ -7,7 +7,10 @@ send intent only.
 ## What it does
 
 - Issues an opaque session token on `hello`, resumes a session by token, and
-  replaces an older connection that reuses one.
+  replaces an older connection that reuses one. The token rotates on resume:
+  the previous token keeps a short, one-shot grace window (never extended by
+  reuse), so a client that lost the `welcome` can recover within it, and a
+  leaked token stops working once that window passes.
 - Keeps a character per player and awards xp when an activity ends, through
   the world-layer `Store` (`src/store.ts`): in-memory by default, durable in
   SQLite when `dataFile`/`DATA_FILE` is set (ADR 0003).
@@ -17,7 +20,10 @@ send intent only.
   a slot frees.
 - Runs the shared deterministic step from `@far-beyond-the-sun/engine` at
   60 Hz and broadcasts snapshots at 20 Hz.
-- Records every applied command per room and replays it exactly (see Replay).
+- Records applied commands per room: world commands (`join`/`leave`/`input`)
+  replay exactly, activity outcomes are reproduced from `activity_created`/
+  `activity_result` events, and social commands (`chat`, group, `launch`) are
+  recorded for audit only (see Replay).
 
 ## What it does not do
 
@@ -29,8 +35,10 @@ send intent only.
   chat and command logs remain ephemeral.
 - No matchmaking queue, guilds or trade; grouping is by explicit player id from
   the hub.
-- One activity kind only, and no client prediction, delta compression or
-  interest management.
+- No absolute token lifetime: expiry is a sliding idle TTL; rotation shortens
+  the life of superseded tokens, it does not cap the live one by age.
+- One activity kind only, and no delta compression or interest management.
+  (The client does predict its own player locally and reconciles on ack.)
 - No TLS: put it behind a proxy for `wss` in production.
 
 ## Protocol
@@ -48,12 +56,19 @@ The token is a bearer secret: never log it, never put it in a URL.
 
 ## Replay
 
-The server records every applied command (`join`, `leave`, `input`) with the
-room tick in each room's log (`src/command-log.ts`). `src/replay.ts` re-runs a
-log from an empty room and `src/canonical.ts` hashes snapshots with sorted keys
-and sorted player ids, so a divergence cannot hide behind Map iteration order.
-`test/replay.test.ts` asserts every broadcast snapshot and the final state match
-the replay, and `commandLog(roomId)` exposes any room's log.
+The server records applied commands with the room tick in each room's log
+(`src/command-log.ts`): world commands (`join`, `leave`, `input`) are
+re-executed by `src/replay.ts`, activity `created`/`result` events reproduce
+scores, winner and xp awards, and `chat`/group/`launch` events are audit-only
+(replay does not rebuild social state from them). Logs rotate at a tick
+checkpoint past their event bound (`base`: tick, spawn slot, player states),
+so memory stays bounded and a rotated segment still replays exactly from its
+checkpoint; malformed segments (out-of-order or future events) are refused.
+`src/canonical.ts` hashes snapshots with sorted keys and sorted player ids,
+so a divergence cannot hide behind Map iteration order. Deleted activity
+rooms keep their frozen log in `commandLog(roomId)` (bounded to the most
+recent few). `test/replay.test.ts` asserts every broadcast snapshot, the
+final state, and activity outcomes match the replay.
 
 ## Run
 
@@ -65,7 +80,47 @@ PORT=9000 npm run dev:server
 
 Environment: `PORT` (default 8787), `ALLOWED_ORIGINS` (comma-separated exact
 origins; defaults to this server's own localhost origins and Vite's dev origin),
-`DATA_FILE` (SQLite path for the durable store; unset means in-memory).
+`DATA_FILE` (SQLite path for the durable store; unset means in-memory),
+`MAX_CONNECTIONS` (default 256), `MAX_CONNECTIONS_PER_IP` (default 8),
+`MAX_MESSAGES_PER_SECOND` (per socket, default 120, before parsing), and
+`TRUST_PROXY` (default 0: trusted reverse-proxy hops). Behind the proxy set
+`TRUST_PROXY=1` for a single Caddy/nginx hop, otherwise every player shares
+the proxy's address for admission control; trusting more hops than exist lets
+clients forge `X-Forwarded-For`.
+
+## Production
+
+```bash
+npm ci --omit=dev           # from the repository root, Node 24 (see .nvmrc)
+PORT=8787 DATA_FILE=/var/lib/far-beyond-sun/world.db \
+ALLOWED_ORIGINS=https://your-game.opengame.gg \
+npm start --workspace @far-beyond-the-sun/server
+```
+
+- `npm start` runs the TypeScript sources through `tsx`, deliberately a
+  production dependency: the workspace packages export `.ts` sources, so there
+  is no compiled artifact to run yet. A `dist` build is future work.
+- The server speaks plain `ws://` (and `GET /health`) on one port and has no
+  TLS. A deployed HTTPS client may only open `wss://`, so terminate TLS in
+  front of it with a proxy that forwards the WebSocket upgrade, e.g. Caddy:
+  `game.example.com { reverse_proxy 127.0.0.1:8787 }`. Set `TRUST_PROXY` to
+  the number of proxies in front (1 for the example).
+- `ALLOWED_ORIGINS` lists **exact** origins, comma-separated. For the
+  published game use the origin the deploy returns as `gameOrigin`
+  (`https://<label>.opengame.gg`). A private preview runs on a temporary
+  `p-…` origin: add that exact origin only for the preview session, and
+  never use `*.opengame.gg` — other games share that domain.
+- The client bakes its server address in at build time: set
+  `VITE_WS_URL=wss://game.example.com` before `npm run build` (see
+  `apps/client/.env.example`). A production build without it refuses to
+  connect and says so in the HUD; changing the URL requires a rebuild.
+- Keep `DATA_FILE` on a durable volume. The store runs in WAL mode, so back
+  up with SQLite tooling (`.backup` / `VACUUM INTO`) or copy the database
+  together with its `-wal`/`-shm` sidecars while the server is stopped; only
+  one process may open a given file (enforced by a pid lock beside it).
+  Restarting
+  with the same file resumes sessions and characters (ADR 0003); rooms do
+  not survive, by design.
 
 ## Test
 

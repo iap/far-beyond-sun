@@ -6,18 +6,19 @@
   "description": "Authoritative room server for Far Beyond the Sun",
   "scripts": {
     "dev": "tsx src/index.ts",
+    "start": "tsx src/index.ts",
     "test": "vitest run",
     "test:replay": "vitest run test/replay.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@far-beyond-the-sun/engine": "*",
+    "tsx": "^4.23.16",
     "ws": "^8.18.3"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
     "@types/ws": "^8.18.2",
-    "tsx": "^4.23.16",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
   }

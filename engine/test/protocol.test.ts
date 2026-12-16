@@ -32,6 +32,8 @@ describe("wire protocol", () => {
     expect(isClientMessage({ v, t: "group_accept", from: 2 })).toBe(false);
     expect(isClientMessage({ v, t: "group_decline", from: "" })).toBe(false);
     expect(isClientMessage({ v, t: "ping", ts: "now" })).toBe(false);
+    expect(isClientMessage({ v, t: "ping", ts: Number.NaN })).toBe(false);
+    expect(isClientMessage(JSON.parse('{"v":3,"t":"ping","ts":1e999}'))).toBe(false); // parses to Infinity
   });
 
   it("names the version of any object so a mismatch can be reported, not guessed", () => {

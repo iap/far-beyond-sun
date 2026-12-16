@@ -138,7 +138,7 @@ export function isClientMessage(value: unknown): value is ClientMessage {
   if (m.t === "launch") {
     return typeof m.activity === "string" && m.activity.length > 0 && m.activity.length <= MAX_ID_LENGTH;
   }
-  if (m.t === "ping") return typeof m.ts === "number";
+  if (m.t === "ping") return typeof m.ts === "number" && Number.isFinite(m.ts);
   return false;
 }
 

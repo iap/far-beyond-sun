@@ -1,6 +1,5 @@
 import {
   ARENA,
-  SIM_VERSION,
   TICK_HZ,
   addPlayer,
   createRoom as createWorld,
@@ -10,7 +9,7 @@ import {
   type RoomInfo,
   type RoomState,
 } from "@far-beyond-the-sun/engine";
-import { createCommandLog, record, type CommandLog } from "./command-log";
+import { SIM_TAG, createCommandLog, record, rotateCommandLog, type CommandLog } from "./command-log";
 
 export const HUB_ID: RoomId = "hub-1";
 export const ACTIVITY_KIND = "spar";
@@ -63,11 +62,13 @@ export function createHub(): Room {
     groups: new Map(),
     invites: new Map(),
     chat: [],
-    log: createCommandLog(`mmorpg-room-sim-${SIM_VERSION}`, TICK_HZ),
+    log: createCommandLog(SIM_TAG, TICK_HZ),
   };
 }
 
 export function createActivity(id: RoomId, ticks: number): Room {
+  const log = createCommandLog(SIM_TAG, TICK_HZ);
+  record(log, { tick: 0, type: "activity_created", activity: ACTIVITY_KIND, endsAtTick: ticks });
   return {
     id,
     kind: "activity",
@@ -76,9 +77,18 @@ export function createActivity(id: RoomId, ticks: number): Room {
     groups: new Map(),
     invites: new Map(),
     chat: [],
-    log: createCommandLog(`mmorpg-room-sim-${SIM_VERSION}`, TICK_HZ),
+    log,
     activity: { kind: ACTIVITY_KIND, endsAtTick: ticks, scores: new Map(), finished: false },
   };
+}
+
+/**
+ * Rotate the room's command log if it reached its bound. The server tick
+ * loop calls this after each tick's broadcast, before anything else can
+ * record at the new tick, so the checkpoint is a true tick-boundary state.
+ */
+export function maybeRotateRoomLog(room: Room): boolean {
+  return rotateCommandLog(room.log, room.world);
 }
 
 export function joinRoom(room: Room, playerId: PlayerId): void {
@@ -106,12 +116,12 @@ export function leaveRoom(room: Room, playerId: PlayerId): void {
 export function roomInfo(room: Room): RoomInfo {
   const invites = [...room.invites]
     .flatMap(([to, froms]) => [...froms].map((from) => ({ from, to })))
-    .sort((a, b) => (a.to === b.to ? (a.from < b.from ? -1 : 1) : a.to < b.to ? -1 : 1));
+    .sort((a, b) => (a.to === b.to ? (a.from < b.from ? -1 : a.from > b.from ? 1 : 0) : a.to < b.to ? -1 : 1));
   return {
     id: room.id,
     kind: room.kind,
     players: [...room.players].sort(),
-    groups: [...room.groups.values()].map((members) => [...members].sort()).sort((a, b) => (a[0] < b[0] ? -1 : 1)),
+    groups: [...room.groups.values()].map((members) => [...members].sort()).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
     invites,
     endsAtTick: room.activity?.endsAtTick,
     beacon: room.activity ? { x: ARENA_CENTER, y: ARENA_CENTER, radius: BEACON_RADIUS } : undefined,

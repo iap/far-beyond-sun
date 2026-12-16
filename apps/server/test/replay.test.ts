@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
-import { PROTOCOL_VERSION, TICK_HZ, type ServerMessage } from "@far-beyond-the-sun/engine";
+import { PROTOCOL_VERSION, TICK_HZ, addPlayer, createRoom, setDirection, snapshot, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "../src/canonical";
-import { createCommandLog, record, SIM_TAG } from "../src/command-log";
+import { createCommandLog, record, rotateCommandLog, SIM_TAG } from "../src/command-log";
 import { replay } from "../src/replay";
+import { createHub, joinRoom, maybeRotateRoomLog } from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
@@ -119,8 +120,39 @@ describe("command-log replay", () => {
     await waitFor(() => [...a.messages].reverse().find((m) => m.t === "room")?.room.kind === "hub");
     await sleep(100); // let the last hub broadcasts land before freezing the log
 
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "audit me" }));
+    await sleep(50);
+
     const frozen = server.commandLog("hub-1")!;
     const result = replay(frozen.log, frozen.finalTick);
+
+    // Social commands are recorded for audit (not world-replayed).
+    const hubTypes = frozen.log.events.map((e) => e.type);
+    expect(hubTypes).toContain("chat");
+    expect(hubTypes).toContain("group");
+    expect(hubTypes).toContain("group_accept");
+    expect(hubTypes).toContain("launch");
+
+    // The deleted activity room's log is retained and replays its outcome.
+    const activityLog = server.commandLog("act-1")!;
+    expect(activityLog).toBeDefined();
+    expect(activityLog.log.events.find((e) => e.type === "activity_created")).toMatchObject({ activity: "spar", endsAtTick: 90 });
+    const actReplay = replay(activityLog.log, activityLog.finalTick);
+    expect(actReplay.finalHash).toBe(hashSnapshot(activityLog.finalSnapshot));
+    expect(actReplay.activities).toHaveLength(1);
+    const outcome = actReplay.activities[0];
+    const ids = [a.welcome.session.playerId, b.welcome.session.playerId].sort();
+    expect(Object.keys(outcome.scores).sort()).toEqual(ids);
+    expect(Object.values(outcome.xp).sort((x, y) => x - y)).toEqual([25, 100]);
+    let expectedWinner: string | undefined;
+    let best = -1;
+    for (const id of ids) {
+      if ((outcome.scores[id] ?? 0) > best) {
+        best = outcome.scores[id] ?? 0;
+        expectedWinner = id;
+      }
+    }
+    expect(outcome.winner).toBe(expectedWinner);
 
     const broadcasts = new Map<number, string>();
     for (const client of [a, b]) {
@@ -136,20 +168,129 @@ describe("command-log replay", () => {
     for (const [tick, hash] of broadcasts) expect(result.broadcastHashes.get(tick)).toBe(hash);
   });
 
-  it("refuses stale, mismatched or truncated logs", () => {
+  it("refuses stale, mismatched or pre-checkpoint logs", () => {
     const log = createCommandLog();
     record(log, { tick: 0, type: "join", player: "p_1" });
 
     expect(() => replay({ ...log, simVersion: "mmorpg-room-sim-0" }, 1)).toThrow(/stale/);
     expect(() => replay({ ...log, tickHz: 30 }, 1)).toThrow(/tick rate/);
-    expect(() => replay({ ...log, truncated: true }, 1)).toThrow(/truncated/);
     expect(() => replay({ ...log, v: 99 as typeof log.v }, 1)).toThrow(/version/);
+    expect(() => replay({ ...log, events: [{ index: 0, tick: -1, type: "join", player: "p_1" }] }, 1)).toThrow(/before its checkpoint/);
+    expect(() => replay(log, -1)).toThrow(/non-negative integer/);
   });
 
-  it("stops recording at its bound", () => {
-    const log = createCommandLog(SIM_TAG, TICK_HZ, 2);
-    for (let i = 0; i < 5; i++) record(log, { tick: i, type: "join", player: `p_${i}` });
-    expect(log.events.length).toBe(2);
-    expect(log.truncated).toBe(true);
+  it("rotates past its bound and still replays exactly from the checkpoint", () => {
+    const world = createRoom();
+    const log = createCommandLog(SIM_TAG, TICK_HZ, 3);
+
+    // Below the bound, rotation is a no-op.
+    addPlayer(world, "p_1");
+    record(log, { tick: 0, type: "join", player: "p_1" });
+    expect(rotateCommandLog(log, world)).toBe(false);
+    expect(log.rotations).toBe(0);
+
+    addPlayer(world, "p_2");
+    record(log, { tick: 0, type: "join", player: "p_2" });
+    setDirection(world, "p_1", 1, 0);
+    record(log, { tick: 0, type: "input", player: "p_1", seq: 1, dx: 1, dy: 0 });
+    stepRoom(world); // tick 1: p_1 has moved, dir (1, 0) is live state
+    setDirection(world, "p_2", 0, 1);
+    record(log, { tick: 1, type: "input", player: "p_2", seq: 1, dx: 0, dy: 1 });
+    expect(log.events.length).toBe(4); // past the soft bound until the tick boundary
+    stepRoom(world); // tick 2
+
+    expect(rotateCommandLog(log, world)).toBe(true);
+    expect(log.rotations).toBe(1);
+    expect(log.base.tick).toBe(2);
+    expect(log.base.nextSlot).toBe(2);
+    expect(log.base.players).toHaveLength(2);
+    expect(log.events).toHaveLength(0); // every pre-checkpoint event folded into the base
+
+    // After rotation: a new join must spawn from the preserved nextSlot, and
+    // movement must continue from the checkpointed directions.
+    addPlayer(world, "p_3");
+    record(log, { tick: 2, type: "join", player: "p_3" });
+    setDirection(world, "p_3", -1, 0);
+    record(log, { tick: 2, type: "input", player: "p_3", seq: 1, dx: -1, dy: 0 });
+
+    const expectedBroadcasts = new Map<number, string>();
+    for (let i = 0; i < 5; i++) {
+      stepRoom(world);
+      expectedBroadcasts.set(world.tick, hashSnapshot(snapshot(world)));
+    }
+
+    const result = replay(log, world.tick);
+    expect(result.finalHash).toBe(hashSnapshot(snapshot(world)));
+    for (const [tick, hash] of expectedBroadcasts) {
+      expect(result.broadcastHashes.get(tick)).toBe(hash);
+    }
+    expect(result.broadcastHashes.has(1)).toBe(false); // segment starts at the checkpoint
+  });
+
+  it("rotates a live room log through the rooms helper", () => {
+    const hub = createHub();
+    joinRoom(hub, "p_1");
+    joinRoom(hub, "p_2");
+    hub.log.maxEvents = 1;
+    stepRoom(hub.world); // tick 1, the boundary a tick-loop rotation would see
+
+    expect(maybeRotateRoomLog(hub)).toBe(true);
+    expect(hub.log.base.tick).toBe(1);
+    expect(hub.log.base.players.map((p) => p.id)).toEqual(["p_1", "p_2"]);
+    expect(hub.log.events).toHaveLength(0);
+    expect(maybeRotateRoomLog(hub)).toBe(false); // now below the bound
+  });
+
+  it("refuses out-of-order and future events instead of silently misreplaying", () => {
+    const unordered = createCommandLog();
+    record(unordered, { tick: 2, type: "join", player: "p_a" });
+    record(unordered, { tick: 1, type: "join", player: "p_b" });
+    expect(() => replay(unordered, 3)).toThrow(/out of order/);
+
+    const future = createCommandLog();
+    record(future, { tick: 5, type: "join", player: "p_a" });
+    expect(() => replay(future, 2)).toThrow(/beyond final tick/);
+  });
+
+  it("refuses non-integer ticks, bad final ticks and unusable checkpoints", () => {
+    const fractional = createCommandLog();
+    record(fractional, { tick: 1.5, type: "join", player: "p_a" });
+    record(fractional, { tick: 2, type: "join", player: "p_b" });
+    // Without the guard this "replays": applyAt never matches 1.5 and every
+    // later event is silently skipped.
+    expect(() => replay(fractional, 3)).toThrow(/integer/);
+
+    const log = createCommandLog();
+    record(log, { tick: 0, type: "join", player: "p_a" });
+    expect(() => replay(log, 1.5)).toThrow(/non-negative integer/);
+    expect(() => replay(log, Number.NaN)).toThrow(/non-negative integer/);
+    expect(() => replay(log, Number.POSITIVE_INFINITY)).toThrow(/non-negative integer/);
+    expect(() => replay(log, -1)).toThrow(/non-negative integer/);
+
+    const badBase = { ...log, base: { tick: 0, nextSlot: 0, players: [{ id: "p_a", x: Number.NaN, y: 0, dirX: 0, dirY: 0 }] } };
+    expect(() => replay(badBase, 1)).toThrow(/invalid player/);
+    const dupBase = {
+      ...log,
+      base: {
+        tick: 0,
+        nextSlot: 0,
+        players: [
+          { id: "p_a", x: 1, y: 2, dirX: 0, dirY: 0 },
+          { id: "p_a", x: 3, y: 4, dirX: 0, dirY: 0 },
+        ],
+      },
+    };
+    expect(() => replay(dupBase, 1)).toThrow(/duplicate player id/);
+  });
+
+  it("reproduces activity outcomes from created/result events", () => {
+    const log = createCommandLog();
+    record(log, { tick: 0, type: "activity_created", activity: "spar", endsAtTick: 90 });
+    record(log, { tick: 0, type: "join", player: "p_1" });
+    record(log, { tick: 0, type: "join", player: "p_2" });
+    record(log, { tick: 2, type: "activity_result", activity: "spar", winner: "p_1", scores: { p_1: 3, p_2: 1 }, xp: { p_1: 100, p_2: 25 } });
+
+    const result = replay(log, 2);
+    expect(result.activities).toEqual([{ activity: "spar", endsAtTick: 90, winner: "p_1", scores: { p_1: 3, p_2: 1 }, xp: { p_1: 100, p_2: 25 } }]);
   });
 });

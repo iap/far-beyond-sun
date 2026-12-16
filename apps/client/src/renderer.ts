@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { ARENA, type PlayerSnapshot } from "@far-beyond-the-sun/engine";
+import { ARENA, type PlayerId, type PlayerSnapshot } from "@far-beyond-the-sun/engine";
 import { cameraDistance } from "./camera";
 
 const MAX_PLAYERS = 32;
@@ -10,6 +10,31 @@ export interface RenderSnapshot {
   tick: number;
   players: PlayerSnapshot[];
   receivedAt: number;
+}
+
+/**
+ * Choose the interpolation pair for a render target time: the newest snapshot
+ * at or before the target (`prev`) and the one after it (`next`, clamped to
+ * the last). Before the first snapshot the pair is (first, last) with alpha
+ * clamped to 0 — i.e. the first snapshot held still. Pure and exported for
+ * tests; arrival time is the only clock interpolation uses.
+ */
+export function pickSnapshot(snapshots: readonly RenderSnapshot[], target: number): { prev: RenderSnapshot; next: RenderSnapshot; alpha: number } {
+  const empty: RenderSnapshot = { tick: 0, players: [], receivedAt: 0 };
+  if (snapshots.length === 0) return { prev: empty, next: empty, alpha: 0 };
+  if (snapshots.length === 1) return { prev: snapshots[0], next: snapshots[0], alpha: 1 };
+  let prev = snapshots[0];
+  let next = snapshots[snapshots.length - 1];
+  for (let i = snapshots.length - 1; i >= 0; i--) {
+    if (snapshots[i].receivedAt <= target) {
+      prev = snapshots[i];
+      next = snapshots[Math.min(i + 1, snapshots.length - 1)];
+      break;
+    }
+  }
+  const span = next.receivedAt - prev.receivedAt;
+  const alpha = span > 0 ? Math.min(Math.max((target - prev.receivedAt) / span, 0), 1) : 1;
+  return { prev, next, alpha };
 }
 
 /**
@@ -25,6 +50,7 @@ export class ArenaRenderer {
   private readonly beacon: THREE.Mesh;
   private readonly matrix = new THREE.Matrix4();
   private readonly color = new THREE.Color();
+  private readonly byId = new Map<PlayerId, PlayerSnapshot>();
   private readonly snapshots: RenderSnapshot[] = [];
   /** Where the camera sits relative to the arena center; its length is fitted to the viewport. */
   private readonly offset = new THREE.Vector3(0, 1150, 520);
@@ -71,6 +97,9 @@ export class ArenaRenderer {
   resize(canvas: HTMLCanvasElement): void {
     const width = canvas.clientWidth || window.innerWidth;
     const height = canvas.clientHeight || window.innerHeight;
+    // Re-read the ratio: a window dragged between displays would otherwise
+    // keep the constructor-time value and stay blurry or oversampled.
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width > 0 && height > 0 ? width / height : 1;
     this.camera.updateProjectionMatrix();
@@ -97,17 +126,31 @@ export class ArenaRenderer {
   update(now: number, me: string | undefined, local?: { x: number; y: number }): void {
     const target = now - INTERPOLATION_MS;
     const { prev, next, alpha } = this.pick(target);
-    const byId = new Map(next.players.map((p) => [p.id, p]));
+    const byId = this.byId;
+    byId.clear();
+    for (const p of next.players) byId.set(p.id, p);
     let i = 0;
     for (const p of prev.players) {
       const n = byId.get(p.id);
-      const pos = p.id === me && local ? local : { x: n ? p.x + (n.x - p.x) * alpha : p.x, y: n ? p.y + (n.y - p.y) * alpha : p.y };
-      this.place(i++, p.id, pos.x, pos.y, me);
+      let px = p.x;
+      let py = p.y;
+      if (p.id === me && local) {
+        px = local.x;
+        py = local.y;
+      } else if (n) {
+        px = p.x + (n.x - p.x) * alpha;
+        py = p.y + (n.y - p.y) * alpha;
+      }
+      this.place(i++, p.id, px, py, me);
       byId.delete(p.id);
+      if (i >= MAX_PLAYERS) break;
     }
-    for (const n of byId.values()) {
-      const pos = n.id === me && local ? local : n;
-      this.place(i++, n.id, pos.x, pos.y, me);
+    if (i < MAX_PLAYERS) {
+      for (const n of byId.values()) {
+        const useLocal = n.id === me && local;
+        this.place(i++, n.id, useLocal ? local.x : n.x, useLocal ? local.y : n.y, me);
+        if (i >= MAX_PLAYERS) break;
+      }
     }
     this.matrix.makeScale(0, 0, 0);
     for (; i < MAX_PLAYERS; i++) this.instances.setMatrixAt(i, this.matrix);
@@ -129,27 +172,39 @@ export class ArenaRenderer {
     }
   }
 
+  /**
+   * Forget every snapshot. A reconnect (or server restart) into the same
+   * room id must not interpolate through the disconnect gap and draw ghosts
+   * from before it; `setRoom` alone only clears on room-id change.
+   */
+  reset(): void {
+    this.snapshots.length = 0;
+    this.roomId = "";
+    this.beacon.visible = false;
+  }
+
   private pick(target: number): { prev: RenderSnapshot; next: RenderSnapshot; alpha: number } {
-    const empty: RenderSnapshot = { tick: 0, players: [], receivedAt: 0 };
-    if (this.snapshots.length === 0) return { prev: empty, next: empty, alpha: 0 };
-    if (this.snapshots.length === 1) return { prev: this.snapshots[0], next: this.snapshots[0], alpha: 1 };
-    let prev = this.snapshots[0];
-    let next = this.snapshots[this.snapshots.length - 1];
-    for (let i = this.snapshots.length - 1; i >= 0; i--) {
-      if (this.snapshots[i].receivedAt <= target) {
-        prev = this.snapshots[i];
-        next = this.snapshots[Math.min(i + 1, this.snapshots.length - 1)];
-        break;
-      }
-    }
-    const span = next.receivedAt - prev.receivedAt;
-    const alpha = span > 0 ? Math.min(Math.max((target - prev.receivedAt) / span, 0), 1) : 1;
-    return { prev, next, alpha };
+    return pickSnapshot(this.snapshots, target);
   }
 
   private place(index: number, id: string, x: number, y: number, me: string | undefined): void {
+    if (index >= MAX_PLAYERS) return; // beyond capacity: never write out of range
     this.matrix.makeTranslation(x - ARENA / 2, 14, y - ARENA / 2);
     this.instances.setMatrixAt(index, this.matrix);
     this.instances.setColorAt(index, this.color.set(id === me ? 0xfacc15 : 0x38bdf8));
+  }
+
+  /** Release every GPU resource this renderer owns (hot reload, embedding, tests). */
+  dispose(): void {
+    this.snapshots.length = 0;
+    this.scene.traverse((object) => {
+      if (object instanceof THREE.Mesh || object instanceof THREE.InstancedMesh || object instanceof THREE.LineSegments) {
+        object.geometry.dispose();
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        for (const material of materials) material.dispose();
+      }
+    });
+    this.scene.clear();
+    this.renderer.dispose();
   }
 }

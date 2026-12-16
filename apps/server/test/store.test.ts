@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,6 +69,40 @@ function exerciseStore(make: () => Store): void {
     expect(store.findSession(hash)).toBeUndefined();
     store.close();
   });
+
+  it("commits transactions whole and rolls them back whole on throw", () => {
+    const store = make();
+    store.saveCharacter(character());
+
+    const committed = store.transaction(() => {
+      store.saveCharacter(character({ xp: 200 }));
+      store.createSession(hashToken("tx-token"), session(), 42);
+      return "done";
+    });
+    expect(committed).toBe("done");
+    expect(store.loadCharacter("c_1")!.xp).toBe(200);
+    expect(store.findSession(hashToken("tx-token"))?.expiresAt).toBe(42);
+
+    // A throw anywhere rolls back every write in the unit, counters included.
+    expect(() =>
+      store.transaction(() => {
+        store.saveCharacter(character({ xp: 999 }));
+        store.revokeSession(hashToken("tx-token"));
+        expect(store.nextId("player")).toBe(1);
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+    expect(store.loadCharacter("c_1")!.xp).toBe(200);
+    expect(store.findSession(hashToken("tx-token"))?.expiresAt).toBe(42);
+    expect(store.nextId("player")).toBe(1); // the rolled-back allocation never happened
+
+    // Nested calls join the outer transaction instead of committing early.
+    store.transaction(() => {
+      store.transaction(() => store.saveCharacter(character({ xp: 300 })));
+    });
+    expect(store.loadCharacter("c_1")!.xp).toBe(300);
+    store.close();
+  });
 }
 
 describe("InMemoryStore", () => {
@@ -94,6 +128,34 @@ describe("SqliteStore", () => {
     second.close();
   });
 
+  it("quarantines corrupt and drifted rows instead of throwing", () => {
+    const file = path();
+    const goodHash = hashToken("good-token");
+    const corruptHash = hashToken("secret-token-value");
+    const first = new SqliteStore(file);
+    first.saveCharacter(character());
+    first.saveCharacter(character({ id: "c_2", name: "Wanderer-2" }));
+    first.createSession(goodHash, session({ token: "good-token", characterId: "c_2" }), 1234);
+    first.createSession(corruptHash, session(), 1234);
+    first.close();
+
+    const raw = new DatabaseSync(file);
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run("{not json", "c_1");
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run(JSON.stringify({ id: "c_2", name: 42 }), "c_2");
+    raw.prepare("UPDATE sessions SET data = ? WHERE token_hash = ?").run('{"playerId":"p_1"}', corruptHash);
+    raw.close();
+
+    const store = new SqliteStore(file);
+    expect(store.loadCharacter("c_1")).toBeUndefined(); // invalid JSON: quarantined, no throw
+    expect(store.loadCharacter("c_2")).toBeUndefined(); // valid JSON, drifted shape: quarantined
+    expect(store.findSession(corruptHash)).toBeUndefined();
+    expect(() => store.touchSession(corruptHash, 9999, "hub-1")).not.toThrow();
+    // Good rows survive the sweep that meets the corrupt ones.
+    expect(store.listSessions().map((s) => s.tokenHash)).toEqual([goodHash]);
+    expect(store.findSession(goodHash)?.session.characterId).toBe("c_2");
+    store.close();
+  });
+
   it("refuses a newer schema version instead of guessing", () => {
     const file = path();
     const store: SqliteStore = new SqliteStore(file);
@@ -106,5 +168,33 @@ describe("SqliteStore", () => {
     raw.exec("PRAGMA user_version = 99");
     raw.close();
     expect(() => new SqliteStore(file)).toThrow(/schema version 99/);
+  });
+
+  it("runs in WAL mode, refuses a second writer, and releases the lock on close", () => {
+    const file = path();
+    const first = new SqliteStore(file);
+    first.saveCharacter(character());
+    expect(() => new SqliteStore(file)).toThrow(/already in use/);
+    first.close();
+    expect(() => first.close()).not.toThrow(); // idempotent
+
+    const raw = new DatabaseSync(file);
+    const mode = raw.prepare("PRAGMA journal_mode").get() as { journal_mode: string };
+    expect(mode.journal_mode).toBe("wal");
+    raw.close();
+
+    const reopened = new SqliteStore(file); // lock was released by close()
+    expect(reopened.loadCharacter("c_1")).toEqual(character());
+    reopened.close();
+  });
+
+  it("takes over a stale lock left by a dead process", () => {
+    const file = path();
+    writeFileSync(`${file}.lock`, "999999\n"); // no such process on this machine
+    const store = new SqliteStore(file);
+    store.saveCharacter(character());
+    expect(store.loadCharacter("c_1")).toEqual(character());
+    store.close();
+    expect(existsSync(`${file}.lock`)).toBe(false);
   });
 });

@@ -13,6 +13,7 @@
  * the caller saves it back.
  */
 import { createHash } from "node:crypto";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Character, CharacterId, Session } from "@far-beyond-the-sun/engine";
 
@@ -37,6 +38,12 @@ export interface Store {
   revokeSession(tokenHash: string): void;
   /** Every persisted session, for expiry sweeps and capacity eviction. */
   listSessions(): Array<StoredSession & { tokenHash: string }>;
+  /**
+   * Run `fn` atomically: either every write inside commits, or (on throw)
+   * none of them do, and the error propagates. Nested calls join the outer
+   * transaction (no savepoints). `fn` must be synchronous.
+   */
+  transaction<T>(fn: () => T): T;
   close(): void;
 }
 
@@ -53,10 +60,87 @@ function cloneCharacter(character: Character): Character {
   return { ...character, items: [...character.items], stats: { ...character.stats } };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function finiteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/**
+ * Decode a persisted character, or return undefined when the row is not valid
+ * JSON or does not match the current shape. A corrupt or drifted row must
+ * quarantine (one player fails cleanly) rather than throw inside a socket
+ * handler or the sweeper and take the whole process down.
+ */
+function parseCharacter(data: string): Character | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(value)) return undefined;
+  const { id, name, archetype, level, xp, items, stats } = value;
+  if (typeof id !== "string" || typeof name !== "string" || typeof archetype !== "string") return undefined;
+  if (!finiteNumber(level) || !finiteNumber(xp)) return undefined;
+  if (!Array.isArray(items) || !items.every((item) => typeof item === "string")) return undefined;
+  if (!isRecord(stats) || !finiteNumber(stats.hp) || !finiteNumber(stats.damage) || !finiteNumber(stats.speed)) return undefined;
+  return {
+    id,
+    name,
+    archetype,
+    level,
+    xp,
+    items: [...items],
+    stats: { hp: stats.hp, damage: stats.damage, speed: stats.speed },
+  };
+}
+
+/** Decode a persisted session; same quarantine contract as `parseCharacter`. */
+function parseSession(data: string): Session | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(value)) return undefined;
+  const { token, playerId, characterId, roomId } = value;
+  if (typeof token !== "string" || typeof playerId !== "string" || typeof characterId !== "string" || typeof roomId !== "string") {
+    return undefined;
+  }
+  return { token, playerId, characterId, roomId };
+}
+
 export class InMemoryStore implements Store {
   private counters = new Map<IdKind, number>();
   private characters = new Map<CharacterId, Character>();
   private sessions = new Map<string, StoredSession>();
+  private txDepth = 0;
+
+  transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) return fn(); // nested calls join the outer transaction
+    // Shallow map snapshots are sound: every mutator replaces values with
+    // fresh copies and loads hand out clones, so nothing mutates through a
+    // snapshot reference.
+    const counters = new Map(this.counters);
+    const characters = new Map(this.characters);
+    const sessions = new Map(this.sessions);
+    this.txDepth++;
+    try {
+      const result = fn();
+      this.txDepth--;
+      return result;
+    } catch (error) {
+      this.counters = counters;
+      this.characters = characters;
+      this.sessions = sessions;
+      this.txDepth--;
+      throw error;
+    }
+  }
 
   nextId(kind: IdKind): number {
     const next = (this.counters.get(kind) ?? 0) + 1;
@@ -108,24 +192,112 @@ export class InMemoryStore implements Store {
   }
 }
 
+/**
+ * Exclusive single-writer lock for a durable store file (ADR 0003: one
+ * writer). A second live process naming the same file fails fast with a
+ * clear message instead of split-braining two room states over one store;
+ * a lock left by a dead process is taken over. In-memory paths skip locking.
+ */
+function acquireStoreLock(path: string): string | undefined {
+  if (path === ":memory:") return undefined;
+  const lockPath = `${path}.lock`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      writeFileSync(lockPath, `${process.pid}\n`, { flag: "wx" });
+      return lockPath;
+    } catch (error) {
+      if ((error as { code?: string }).code !== "EEXIST") throw error;
+      const pid = Number(readFileSync(lockPath, "utf8").trim());
+      let alive = false;
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid, 0);
+          alive = true;
+        } catch (probe) {
+          alive = (probe as { code?: string }).code === "EPERM";
+        }
+      }
+      if (alive) throw new Error(`store file ${path} is already in use by process ${pid} (one writer only, ADR 0003)`);
+      unlinkSync(lockPath); // stale lock from a dead process
+    }
+  }
+  throw new Error(`could not acquire store lock ${lockPath}`);
+}
+
+function releaseStoreLock(lockPath: string | undefined): void {
+  if (!lockPath) return;
+  try {
+    if (Number(readFileSync(lockPath, "utf8").trim()) === process.pid) unlinkSync(lockPath);
+  } catch {
+    // Already gone.
+  }
+}
+
 const SCHEMA_VERSION = 1;
 
 export class SqliteStore implements Store {
   private db: DatabaseSync;
+  private txDepth = 0;
+  private closed = false;
+  private lockPath: string | undefined;
+
+  transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) return fn(); // nested calls join the outer transaction
+    this.db.exec("BEGIN IMMEDIATE");
+    this.txDepth++;
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      this.txDepth--;
+      return result;
+    } catch (error) {
+      this.txDepth--;
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Already rolled back (e.g. COMMIT itself failed first): keep the original error.
+      }
+      throw error;
+    }
+  }
 
   constructor(path: string) {
-    this.db = new DatabaseSync(path);
-    const version = (this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
-    if (version > SCHEMA_VERSION) {
-      this.db.close();
-      throw new Error(`unsupported store schema version ${version} (this server speaks ${SCHEMA_VERSION})`);
+    this.lockPath = acquireStoreLock(path);
+    try {
+      this.db = new DatabaseSync(path);
+    } catch (error) {
+      releaseStoreLock(this.lockPath);
+      this.lockPath = undefined;
+      throw error;
     }
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS counters (kind TEXT PRIMARY KEY, value INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS characters (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL);
-    `);
-    if (version === 0) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    try {
+      // WAL: readers never block the writer. busy_timeout: a locked database
+      // waits briefly instead of throwing SQLITE_BUSY into a socket handler.
+      this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
+      const integrity = this.db.prepare("PRAGMA quick_check").get() as { quick_check?: string } | undefined;
+      if (integrity?.quick_check !== "ok") {
+        throw new Error(`store file ${path} failed its integrity check (${integrity?.quick_check ?? "no result"})`);
+      }
+      const version = (this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+      if (version > SCHEMA_VERSION) {
+        throw new Error(`unsupported store schema version ${version} (this server speaks ${SCHEMA_VERSION})`);
+      }
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS counters (kind TEXT PRIMARY KEY, value INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS characters (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL);
+      `);
+      if (version === 0) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    } catch (error) {
+      try {
+        this.db.close();
+      } catch {
+        // Already closed.
+      }
+      releaseStoreLock(this.lockPath);
+      this.lockPath = undefined;
+      throw error;
+    }
   }
 
   nextId(kind: IdKind): number {
@@ -137,7 +309,13 @@ export class SqliteStore implements Store {
 
   loadCharacter(id: CharacterId): Character | undefined {
     const row = this.db.prepare("SELECT data FROM characters WHERE id = ?").get(id) as { data: string } | undefined;
-    return row ? (JSON.parse(row.data) as Character) : undefined;
+    if (!row) return undefined;
+    const character = parseCharacter(row.data);
+    if (!character) {
+      console.error(`SqliteStore: quarantining corrupt character row ${id}`);
+      this.db.prepare("DELETE FROM characters WHERE id = ?").run(id);
+    }
+    return character;
   }
 
   saveCharacter(character: Character): void {
@@ -161,13 +339,26 @@ export class SqliteStore implements Store {
   findSession(tokenHash: string): StoredSession | undefined {
     const row = this.db.prepare("SELECT data, expires_at FROM sessions WHERE token_hash = ?").get(tokenHash) as
       { data: string; expires_at: number } | undefined;
-    return row ? { session: JSON.parse(row.data) as Session, expiresAt: Number(row.expires_at) } : undefined;
+    if (!row) return undefined;
+    const session = parseSession(row.data);
+    if (!session) {
+      console.error(`SqliteStore: quarantining corrupt session row ${tokenHash}`);
+      this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+      return undefined;
+    }
+    return { session, expiresAt: Number(row.expires_at) };
   }
 
   touchSession(tokenHash: string, expiresAt: number, roomId: Session["roomId"]): void {
     const row = this.db.prepare("SELECT data FROM sessions WHERE token_hash = ?").get(tokenHash) as { data: string } | undefined;
     if (!row) return;
-    const session = { ...(JSON.parse(row.data) as Session), roomId };
+    const parsed = parseSession(row.data);
+    if (!parsed) {
+      console.error(`SqliteStore: quarantining corrupt session row ${tokenHash}`);
+      this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+      return;
+    }
+    const session = { ...parsed, roomId };
     this.db.prepare("UPDATE sessions SET data = ?, expires_at = ? WHERE token_hash = ?").run(JSON.stringify(session), expiresAt, tokenHash);
   }
 
@@ -176,16 +367,32 @@ export class SqliteStore implements Store {
   }
 
   listSessions(): Array<StoredSession & { tokenHash: string }> {
-    return (
-      this.db.prepare("SELECT token_hash, data, expires_at FROM sessions").all() as Array<{
-        token_hash: string;
-        data: string;
-        expires_at: number;
-      }>
-    ).map((row) => ({ tokenHash: row.token_hash, session: JSON.parse(row.data) as Session, expiresAt: Number(row.expires_at) }));
+    const rows = this.db.prepare("SELECT token_hash, data, expires_at FROM sessions").all() as Array<{
+      token_hash: string;
+      data: string;
+      expires_at: number;
+    }>;
+    const sessions: Array<StoredSession & { tokenHash: string }> = [];
+    for (const row of rows) {
+      const session = parseSession(row.data);
+      if (!session) {
+        console.error(`SqliteStore: quarantining corrupt session row ${row.token_hash}`);
+        this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(row.token_hash);
+        continue;
+      }
+      sessions.push({ tokenHash: row.token_hash, session, expiresAt: Number(row.expires_at) });
+    }
+    return sessions;
   }
 
   close(): void {
-    this.db.close();
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      this.db.close();
+    } finally {
+      releaseStoreLock(this.lockPath);
+      this.lockPath = undefined;
+    }
   }
 }

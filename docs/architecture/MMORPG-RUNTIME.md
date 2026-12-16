@@ -2,7 +2,7 @@
 
 Status: **implemented in part.** The authoritative server, shared engine and
 replay test run this shape (`apps/server`, `engine/`); see ADR 0001 (accepted).
-Date: 2026-12-14
+Date: 2026-12-14 (updated 2026-12-16)
 
 ## The question
 
@@ -54,15 +54,16 @@ creator's server (Node)
 ```
 
 - **Authority:** clients send commands only; the server decides results.
-- **Tick and network:** server steps at a fixed rate (60 Hz inside a match),
-  broadcasts snapshots at 10-20 Hz with delta compression. Clients interpolate
-  remote entities and reconcile the local hero against the server's acknowledged
-  state.
+- **Tick and network:** server steps at a fixed rate (60 Hz), broadcasts full
+  snapshots at 20 Hz (delta compression is not implemented yet). Clients
+  interpolate remote entities and reconcile the local hero against the
+  server's acknowledged state.
 - **Determinism:** seeded RNG, ordered command log, shared `step`. The server's
-  command log is a replay and an audit trail.
-- **Rooms:** a Chip War match is an isolated room. The persistent world layer
-  (characters, inventory, social) sits beside it and never shares mutable state
-  with a room.
+  command log replays world state and activity outcomes (scores, winner, xp)
+  exactly; social commands are recorded for audit but not replayed into state.
+- **Rooms:** each match (`spar` today) is an isolated room. The persistent
+  world layer (characters, inventory, social) sits beside it and never shares
+  mutable state with a room.
 - **Sharding:** one process per world shard; rooms are independent; no
   cross-room state.
 - **Auth:** the creator's auth endpoint issues a token; the first socket message
@@ -85,24 +86,27 @@ creator's server (Node)
 - **Phase 3 (in progress):** `apps/server` is the authoritative room, the
   client interpolates remote snapshots and predicts the local player with
   reconciliation against the server's `ack` (`apps/client/src/predict.ts`).
-  The remaining step is a second activity room.
+  Two activity rooms run concurrently; the next step is a second activity
+  *kind*.
 
 The split is earned by a real second consumer (the server); do not add
 packages without one.
 
 ## Open decisions (creator input needed)
 
-Resolved: Chip War is an instanced side game launched from a lobby, with
+Resolved: activities are instanced side games launched from the hub, with
 characters from the world (ADR 0002). The server is authoritative (ADR 0001),
 and the persistence boundary is decided and implemented (ADR 0003: world layer
 durable behind a Store seam — SQLite when DATA_FILE is set, in-memory
-otherwise; rooms ephemeral).
+otherwise; rooms ephemeral). Local-player prediction with reconciliation is
+implemented (`apps/client/src/predict.ts`).
 
 1. Where the server is hosted.
 2. Players per shard and expected concurrency.
 3. Persistent open world, instanced matches, or both.
 4. Accounts: how to reconcile an MMORPG login with OpenGame's packaging rules.
-6. How much client prediction is worth the complexity.
+5. How much further client prediction (beyond the local player) is worth the
+   complexity.
 
 ## Rejected alternatives
 

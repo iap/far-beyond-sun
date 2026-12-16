@@ -13,7 +13,7 @@ it survives review, and ships as an independent package elsewhere.
 |---|---|---|
 | Engine | `engine/` | Pure deterministic simulation and wire contracts: no DOM, no renderer |
 | OpenGame adapter | `platform/opengame/` | Identity, invites, achievements, leaderboards; a no-op offline |
-| Server | `apps/server/` | Authoritative room over WebSocket |
+| Server | `apps/server/` | Authoritative world server: hub + activity rooms over WebSocket |
 | Client | `apps/client/` | Three.js renderer, static OpenGame build |
 
 The client is a static OpenGame export; the server is the creator's own Node
@@ -27,7 +27,7 @@ repository.
 | `docs/world/` | Setting, story, timeline and glossary (drafts) |
 | `docs/concepts/` | Concept-first lifecycle, gates, registry and backlog |
 | `docs/decisions/` | Architecture decision records |
-| `docs/architecture/` | Proposed runtime architecture for the MMORPG |
+| `docs/architecture/` | Runtime architecture for the MMORPG |
 | `engine/` | Pure simulation, protocol and content contracts |
 | `platform/<name>/` | Host adapters (OpenGame today) |
 | `apps/<name>/` | Deployable client and server |
@@ -37,19 +37,19 @@ repository.
 
 ## Development
 
-Requires Node LTS and npm.
+Requires Node 24 (see `.nvmrc`) and npm.
 
 ```bash
 npm install          # installs every workspace's dependencies
 npm run dev          # Three.js client (Vite, http://localhost:5173)
 npm run dev:server   # authoritative room (ws://localhost:8787)
-npm run build        # static OpenGame export of the client
-npm test             # every workspace's test suite
+npm run build        # every workspace's build (the client's static OpenGame export)
+npm test             # every workspace's tests, then the timeline and character-sheet suites
 npm run typecheck    # every workspace's type check
 npm run format       # formats the repository
 npm run format:check # verifies formatting
 npm run timeline     # story timeline tooling (check, render, show, ...)
-npm run test:timeline
+npm run character-sheet # renders the character record sheets
 ```
 
 Run the server and the client in two terminals. The client connects to

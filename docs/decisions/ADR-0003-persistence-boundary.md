@@ -13,6 +13,14 @@ Related: [0001](ADR-0001-authoritative-server.md),
 [../architecture/MMORPG-RUNTIME.md](../architecture/MMORPG-RUNTIME.md),
 [../concepts/far-beyond-the-sun.md](../concepts/far-beyond-the-sun.md)
 
+Note (2026-12-16): the `Store` sketch below is the original decision, not the
+current interface. `apps/server/src/store.ts` now also has `touchSession`,
+`listSessions`, `deleteCharacter`, `transaction` and `close`, and the server
+defers tick-side writes to a post-step flush (the award transaction still
+reads characters there, pending a character cache). The store uses the
+built-in `node:sqlite`, so no dependency was added, and both implementations
+run the same store tests, including reopen and restart/resume.
+
 ## Context
 
 The authoritative server keeps sessions, characters, xp and every room's

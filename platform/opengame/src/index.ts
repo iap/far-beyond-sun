@@ -1,66 +1,291 @@
 /**
- * OpenGame platform adapter.
+ * OpenGame platform adapter, written against the installed `@opengamehq/sdk`
+ * 0.5.1 (`dist/index.d.ts`, `dist/achievements.d.ts`, `dist/leaderboards.d.ts`).
  *
- * OpenGame injects a global `og` runtime into the page. The SDK package is not
- * installed in this repository, so this adapter models only what the project
- * uses, treats every field as optional, and degrades to a no-op outside
- * OpenGame (local dev, tests, the offline first frame).
+ * This module is the only place that touches the OpenGame runtime. The SDK
+ * client is imported from the package (never a CDN) and degrades by itself
+ * outside OpenGame: `init()` resolves with `connected: false` and identity
+ * reads as a guest. Every call here is additionally defensive — a missing,
+ * throwing, or older runtime must never break the game (the SDK contract is
+ * "nothing is required": the game keeps playing on `{ ok: false }` results).
  *
- * The exact mapping of these names to the SDK surface is unverified until the
- * SDK is installed and read; keep every OpenGame call behind this module.
+ * Lifecycle mirrors the SDK guidance: `init()` subscribes to the player
+ * *before* awaiting the handshake (identity usually arrives during load), and
+ * the caller invokes `ready()` once, on the first playable frame.
  */
+import { og as sdkOg } from "@opengamehq/sdk";
+import type { Environment, Player as SdkPlayer, ScoreMeta } from "@opengamehq/sdk";
+
+export type { Environment, ScoreMeta };
+
+/** The game's player identity, normalised: absent fields are null/false, never undefined. */
 export interface OpenGamePlayer {
-  id?: string;
-  handle?: string;
-  signedIn?: boolean;
+  id: string | null;
+  handle: string | null;
+  ogNumber: number | null;
+  signedIn: boolean;
 }
 
+const GUEST: OpenGamePlayer = { id: null, handle: null, ogNumber: null, signedIn: false };
+
+type SdkPlayerInput = Partial<Omit<SdkPlayer, "avatar">>;
+
+/** The subset of the SDK 0.5.1 `Client` this adapter uses. A test fake only needs this. */
 export interface OpenGameRuntime {
-  init?: () => void | Promise<void>;
-  player?: OpenGamePlayer;
-  invite?: { code?: string; link?: (code?: string) => string };
-  achievement?: (id: string) => void;
-  leaderboard?: (key: string, score: number, columns?: Record<string, number>) => void;
+  init?: () => Promise<Environment>;
+  ready?: () => void;
+  env?: Environment;
+  player?: {
+    id?: string | null;
+    handle?: string | null;
+    ogNumber?: number | null;
+    signedIn?: boolean;
+    onChange?: (listener: (player: SdkPlayerInput) => void) => unknown;
+  };
+  audio?: {
+    muted?: boolean;
+    onHostMute?: (listener: (muted: boolean) => void) => unknown;
+  };
+  onPause?: (listener: (paused: boolean) => void) => unknown;
+  invite?: {
+    code?: string | null;
+    link?: (code: string) => string | null;
+  };
+  achievements?: {
+    unlock?: (id: string) => Promise<unknown>;
+  };
+  leaderboard?: (key: string) => {
+    submit?: (value: number, meta?: ScoreMeta) => Promise<unknown>;
+  };
 }
 
 export interface Platform {
+  /** True when an SDK client backs this platform (bundled or injected). Outside
+   * OpenGame the SDK itself reports `connected: false`; calls still no-op safely. */
   readonly available: boolean;
+  /** Start the SDK handshake and identity/pause/mute subscriptions. Idempotent;
+   * resolves even when the runtime is absent or throws, and never rejects. */
   init(): Promise<void>;
+  /** Report the first playable frame. Safe to call repeatedly; forwards once. */
+  ready(): void;
   player(): OpenGamePlayer;
+  /** Listener fires immediately with the current player, then on every change. */
+  onPlayerChange(listener: (player: OpenGamePlayer) => void): () => void;
   inviteCode(): string | undefined;
   inviteLink(code?: string): string | undefined;
-  unlock(achievementId: string): void;
-  submitScore(key: string, score: number, columns?: Record<string, number>): void;
+  /** Never rejects: an `{ ok: false }` result (or a throw) is warned and swallowed. */
+  unlock(achievementId: string): Promise<void>;
+  /** Never rejects, same contract as `unlock`. `metadata.level` is a string in the SDK. */
+  submitScore(key: string, score: number, metadata?: ScoreMeta): Promise<void>;
+  paused(): boolean;
+  /** Listener fires immediately with the current pause state, then on change. */
+  onPause(listener: (paused: boolean) => void): () => void;
+  muted(): boolean;
+  /** Listener fires immediately with the current mute state, then on change. */
+  onMute(listener: (muted: boolean) => void): () => void;
 }
 
-export function getRuntime(): OpenGameRuntime | undefined {
-  return (globalThis as { og?: OpenGameRuntime }).og;
+/**
+ * The runtime to use: an injected global wins (host-provided `/_og/sdk.js`),
+ * otherwise the SDK bundled with this package. Evaluated per call so a late
+ * injection is still seen; `createPlatform(null)` forces the offline path.
+ */
+export function getRuntime(): OpenGameRuntime {
+  const injected = (globalThis as { og?: OpenGameRuntime }).og;
+  return injected ?? (sdkOg as unknown as OpenGameRuntime);
 }
 
-export function createPlatform(runtime: OpenGameRuntime | undefined = getRuntime()): Platform {
+function normalizePlayer(input: SdkPlayerInput | undefined): OpenGamePlayer {
+  if (!input) return { ...GUEST };
+  const id = typeof input.id === "string" ? input.id : null;
   return {
-    available: runtime !== undefined,
-    async init() {
-      await runtime?.init?.();
-    },
-    player() {
-      return runtime?.player ?? {};
-    },
-    inviteCode() {
-      return runtime?.invite?.code;
-    },
-    inviteLink(code) {
+    id,
+    handle: typeof input.handle === "string" ? input.handle : null,
+    ogNumber: typeof input.ogNumber === "number" ? input.ogNumber : null,
+    // The SDK reports signedIn itself (a guest carries id null on the real
+    // page, a mock id only locally). Fall back to the id check for runtimes
+    // or fakes that omit the field.
+    signedIn: typeof input.signedIn === "boolean" ? input.signedIn : id !== null,
+  };
+}
+
+function samePlayer(a: OpenGamePlayer, b: OpenGamePlayer): boolean {
+  return a.id === b.id && a.handle === b.handle && a.ogNumber === b.ogNumber && a.signedIn === b.signedIn;
+}
+
+/** `{ ok: false, error, reason? }` is a normal SDK answer, not an exception: warn and move on. */
+function warnIfFailed(op: string, result: unknown): void {
+  if (typeof result !== "object" || result === null) return;
+  const r = result as { ok?: unknown; error?: unknown; reason?: unknown };
+  if (r.ok === false) {
+    console.warn(`[opengame] ${op} failed: ${typeof r.reason === "string" ? r.reason : String(r.error ?? "unknown error")}`);
+  }
+}
+
+export function createPlatform(runtime: OpenGameRuntime | null = getRuntime()): Platform {
+  let currentPlayer: OpenGamePlayer = normalizePlayer(runtime?.player);
+  let currentPaused = false;
+  let currentMuted = runtime?.audio?.muted === true;
+  let readySent = false;
+  let initPromise: Promise<void> | undefined;
+
+  const playerListeners = new Set<(player: OpenGamePlayer) => void>();
+  const pauseListeners = new Set<(paused: boolean) => void>();
+  const muteListeners = new Set<(muted: boolean) => void>();
+
+  function notify<T>(listeners: Set<(value: T) => void>, value: T): void {
+    for (const listener of [...listeners]) {
       try {
-        return runtime?.invite?.link?.(code);
+        listener(value);
+      } catch {
+        // A broken subscriber must not break the platform or other subscribers.
+      }
+    }
+  }
+
+  function setPlayer(input: SdkPlayerInput | undefined): void {
+    const next = normalizePlayer(input);
+    if (samePlayer(next, currentPlayer)) return;
+    currentPlayer = next;
+    notify(playerListeners, { ...currentPlayer });
+  }
+
+  function setPaused(paused: boolean): void {
+    if (paused === currentPaused) return;
+    currentPaused = paused;
+    notify(pauseListeners, paused);
+  }
+
+  function setMuted(muted: boolean): void {
+    if (muted === currentMuted) return;
+    currentMuted = muted;
+    notify(muteListeners, muted);
+  }
+
+  function subscribe<T>(listeners: Set<(value: T) => void>, listener: (value: T) => void, current: () => T): () => void {
+    listeners.add(listener);
+    try {
+      listener(current());
+    } catch {
+      // Immediate delivery mirrors `og.player.onChange`; a throw here is the caller's bug.
+    }
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  /** Re-read the snapshot fields, for runtimes whose subscriptions have not fired yet. */
+  function syncSnapshots(): void {
+    if (!runtime) return;
+    setPlayer(runtime.player);
+    if (typeof runtime.audio?.muted === "boolean") setMuted(runtime.audio.muted);
+  }
+
+  return {
+    available: runtime !== null,
+
+    init() {
+      initPromise ??= (async () => {
+        if (!runtime) return;
+        let started: Promise<Environment> | undefined;
+        try {
+          started = runtime.init?.();
+        } catch {
+          started = undefined;
+        }
+        // Subscribe synchronously after calling init(), before awaiting it:
+        // identity arrives during load, and only the await waits for it.
+        try {
+          runtime.player?.onChange?.((player) => setPlayer(player));
+        } catch {
+          // Keep the snapshot path; a runtime without onChange still works.
+        }
+        try {
+          runtime.onPause?.((paused) => setPaused(paused === true));
+        } catch {
+          // Pause stays unknown (false): rendering is never gated on it here.
+        }
+        try {
+          runtime.audio?.onHostMute?.((muted) => setMuted(muted === true));
+        } catch {
+          // Mute stays at the snapshot value.
+        }
+        syncSnapshots();
+        try {
+          await started;
+        } catch {
+          // The SDK promises init never rejects; a fake or older runtime might.
+        }
+        syncSnapshots();
+      })();
+      return initPromise;
+    },
+
+    ready() {
+      if (!runtime || readySent) return;
+      readySent = true;
+      try {
+        runtime.ready?.();
+      } catch {
+        // Reporting readiness must never break the first frame.
+      }
+    },
+
+    player() {
+      return { ...currentPlayer };
+    },
+
+    onPlayerChange(listener) {
+      return subscribe(playerListeners, listener, () => ({ ...currentPlayer }));
+    },
+
+    inviteCode() {
+      const code = runtime?.invite?.code;
+      return typeof code === "string" && code.length > 0 ? code : undefined;
+    },
+
+    inviteLink(code) {
+      if (!code) return undefined;
+      try {
+        return runtime?.invite?.link?.(code) ?? undefined;
       } catch {
         return undefined;
       }
     },
-    unlock(achievementId) {
-      runtime?.achievement?.(achievementId);
+
+    async unlock(achievementId) {
+      if (!runtime) return;
+      try {
+        warnIfFailed("achievement unlock", await runtime.achievements?.unlock?.(achievementId));
+      } catch (error) {
+        console.warn(`[opengame] achievement unlock failed: ${String(error)}`);
+      }
     },
-    submitScore(key, score, columns) {
-      runtime?.leaderboard?.(key, score, columns);
+
+    async submitScore(key, score, metadata) {
+      if (!runtime) return;
+      try {
+        const board = runtime.leaderboard?.(key);
+        warnIfFailed("leaderboard submit", await board?.submit?.(score, metadata));
+      } catch (error) {
+        console.warn(`[opengame] leaderboard submit failed: ${String(error)}`);
+      }
+    },
+
+    paused() {
+      return currentPaused;
+    },
+
+    onPause(listener) {
+      return subscribe(pauseListeners, listener, () => currentPaused);
+    },
+
+    muted() {
+      return currentMuted;
+    },
+
+    onMute(listener) {
+      return subscribe(muteListeners, listener, () => currentMuted);
     },
   };
 }

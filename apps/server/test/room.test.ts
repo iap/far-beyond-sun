@@ -1,9 +1,10 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
+import { InMemoryStore, hashToken } from "../src/store";
 import { PROTOCOL_VERSION, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
 import { activityWinner, createActivity, createHub, joinRoom, leaveRoom, scoreActivity } from "../src/rooms";
 
@@ -37,6 +38,31 @@ function connectExpectError(port: number, token?: string): Promise<Extract<Serve
       const msg = JSON.parse(data.toString()) as ServerMessage;
       if (msg.t === "error") resolve(msg);
     });
+    ws.on("error", reject);
+  });
+}
+
+function connectWithHeaders(port: number, headers: Record<string, string>): Promise<TestClient> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers });
+    sockets.push(ws);
+    const messages: ServerMessage[] = [];
+    ws.on("open", () => ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello" })));
+    ws.on("message", (data) => {
+      const msg = JSON.parse(data.toString()) as ServerMessage;
+      messages.push(msg);
+      if (msg.t === "welcome") resolve({ ws, messages, welcome: msg });
+    });
+    ws.on("error", reject);
+  });
+}
+
+/** Resolves with the close code of a socket the server is expected to reject. */
+function closedWith(port: number, headers?: Record<string, string>): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, headers ? { headers } : undefined);
+    sockets.push(ws);
+    ws.on("close", (code) => resolve(code));
     ws.on("error", reject);
   });
 }
@@ -184,7 +210,75 @@ describe("mmorpg room prototype", () => {
     const b = await connect(server.port, token);
     expect(b.welcome.session.playerId).toBe(a.welcome.session.playerId);
     expect(b.welcome.session.characterId).toBe(a.welcome.session.characterId);
-    expect(b.welcome.session.token).toBe(token);
+    // The token rotates on resume: a leaked token dies when the owner returns.
+    expect(b.welcome.session.token).not.toBe(token);
+    // ...and the rotated token is the one that resumes next.
+    b.ws.close();
+    const c = await connect(server.port, b.welcome.session.token);
+    expect(c.welcome.session.characterId).toBe(a.welcome.session.characterId);
+  });
+
+  it("keeps the previous token usable during the rotation grace window", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, tokenGraceMs: 5000, sessionTtlMs: 60_000 });
+    const a = await connect(server.port);
+    const oldToken = a.welcome.session.token;
+    const characterId = a.welcome.session.characterId;
+    a.ws.close();
+    await sleep(50);
+
+    const b = await connect(server.port, oldToken);
+    expect(b.welcome.session.token).not.toBe(oldToken);
+    expect(b.welcome.session.characterId).toBe(characterId);
+    expect(store.listSessions().some((s) => s.tokenHash === hashToken(oldToken))).toBe(true); // grace row kept
+
+    // A client that lost the welcome carrying the new token can still recover.
+    b.ws.close();
+    await sleep(50);
+    const recovered = await connect(server.port, oldToken);
+    expect(recovered.welcome.session.characterId).toBe(characterId);
+    // Resuming with the old token must not rotate again: welcome carries the
+    // current token, which the client stores.
+    expect(recovered.welcome.session.token).toBe(b.welcome.session.token);
+  });
+
+  it("does not extend the grace window by reuse and expires it while the owner is live", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, tokenGraceMs: 400, sweepIntervalMs: 25, sessionTtlMs: 60_000 });
+    const a = await connect(server.port);
+    const oldToken = a.welcome.session.token;
+    const characterId = a.welcome.session.characterId;
+    a.ws.close();
+    await sleep(50);
+    const b = await connect(server.port, oldToken); // rotates; the old row enters grace
+    const currentToken = b.welcome.session.token;
+
+    const reused = await connect(server.port, oldToken); // within grace: reuse must not extend it
+    expect(reused.welcome.session.token).toBe(currentToken);
+
+    // The grace row dies at its original deadline even though a connection is
+    // live, and the character stays (the live session references it).
+    await waitFor(() => !store.listSessions().some((s) => s.tokenHash === hashToken(oldToken)));
+    expect(store.loadCharacter(characterId)).toBeDefined();
+  });
+
+  it("expires the rotated-away token after the grace window without losing the character", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, tokenGraceMs: 60, sweepIntervalMs: 25, sessionTtlMs: 60_000 });
+    const a = await connect(server.port);
+    const oldToken = a.welcome.session.token;
+    const characterId = a.welcome.session.characterId;
+    a.ws.close();
+    await sleep(50);
+
+    const b = await connect(server.port, oldToken); // rotates; old row enters grace
+    b.ws.close();
+    await waitFor(() => !store.listSessions().some((s) => s.tokenHash === hashToken(oldToken)));
+    // The rotated session still references the character, so the sweep must not delete it...
+    expect(store.loadCharacter(characterId)).toBeDefined();
+    // ...and the old (possibly leaked) token is dead.
+    const error = await connectExpectError(server.port, oldToken);
+    expect(error.code).toBe("invalid_token");
   });
 
   it("replaces an older connection that reuses the token", async () => {
@@ -241,6 +335,194 @@ describe("mmorpg room prototype", () => {
     expect(error.code).toBe("invalid_token");
   });
 
+  it("revokes an expired session but keeps its character", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, sessionTtlMs: 60 });
+    const a = await connect(server.port);
+    const { token, characterId } = a.welcome.session;
+
+    a.ws.close(); // disconnect refreshes expiry to now + TTL, as a real idle player would have
+    // Give the character progression: expiry must still never destroy it.
+    const progressed = { ...a.welcome.character, xp: 50 };
+    store.saveCharacter(progressed);
+    await sleep(200);
+    const error = await connectExpectError(server.port, token);
+    expect(error.code).toBe("token_expired");
+    expect(store.listSessions()).toHaveLength(0); // the credential is gone...
+    expect(store.loadCharacter(characterId)).toEqual(progressed); // ...the progression is not
+  });
+
+  it("deletes a never-played character together with its expired session", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, sessionTtlMs: 60 });
+    const a = await connect(server.port);
+    const { token, characterId } = a.welcome.session;
+
+    a.ws.close();
+    await sleep(200);
+    const error = await connectExpectError(server.port, token);
+    expect(error.code).toBe("token_expired");
+    expect(store.listSessions()).toHaveLength(0);
+    // No xp, no items, level 1: nothing to preserve, and keeping the row
+    // would let anonymous hello spam grow the store without bound.
+    expect(store.loadCharacter(characterId)).toBeUndefined();
+  });
+
+  it("evicts never-played identities before a progressed character under capacity pressure", async () => {
+    const store = new InMemoryStore();
+    // Hub cap 1 (session cap 4 * 1); sweep often so eviction runs promptly.
+    server = await startServer({ port: 0, store, maxPlayers: 1, sweepIntervalMs: 25, sessionTtlMs: 60_000 });
+    const port = server.port;
+    const makeIdentity = async () => {
+      const c = await connect(port);
+      const identity = { token: c.welcome.session.token, characterId: c.welcome.session.characterId, character: c.welcome.character };
+      c.ws.close();
+      await sleep(60); // let the server process the disconnect (hub slot + idle state)
+      return identity;
+    };
+
+    const progressed = await makeIdentity();
+    store.saveCharacter({ ...progressed.character, xp: 80 });
+    const neverPlayed = [await makeIdentity(), await makeIdentity(), await makeIdentity(), await makeIdentity()];
+
+    // The 25ms sweeper may already have evicted by the time all five exist.
+    await waitFor(() => store.listSessions().length === 4);
+    expect(store.loadCharacter(progressed.characterId)?.xp).toBe(80); // progressed survives
+    expect(store.loadCharacter(neverPlayed[0].characterId)).toBeUndefined(); // oldest never-played evicted whole
+
+    const resumed = await connect(server.port, progressed.token);
+    expect(resumed.welcome.character.xp).toBe(80);
+    const error = await connectExpectError(server.port, neverPlayed[0].token);
+    expect(error.code).toBe("invalid_token");
+  });
+
+  it("refuses connections beyond the admission cap", async () => {
+    server = await startServer({ port: 0, maxConnections: 2 });
+    await connect(server.port);
+    await connect(server.port);
+
+    const code = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${server!.port}`);
+      sockets.push(ws);
+      ws.on("close", (closeCode) => resolve(closeCode));
+      ws.on("error", reject);
+    });
+    expect(code).toBe(1013);
+  });
+
+  it("caps sockets per client address and honours only trusted proxy headers", async () => {
+    server = await startServer({ port: 0, maxConnectionsPerIp: 1 });
+    await connect(server.port);
+    expect(await closedWith(server.port)).toBe(1013);
+    await server.close();
+    server = undefined;
+
+    // Untrusted X-Forwarded-For is ignored: both sockets are 127.0.0.1.
+    server = await startServer({ port: 0, maxConnectionsPerIp: 1, trustProxy: 0 });
+    await connectWithHeaders(server.port, { "x-forwarded-for": "203.0.113.1" });
+    expect(await closedWith(server.port, { "x-forwarded-for": "203.0.113.2" })).toBe(1013);
+    await server.close();
+    server = undefined;
+
+    // One trusted hop: the rightmost XFF entry is the client.
+    server = await startServer({ port: 0, maxConnectionsPerIp: 1, trustProxy: 1 });
+    await connectWithHeaders(server.port, { "x-forwarded-for": "203.0.113.1" });
+    await connectWithHeaders(server.port, { "x-forwarded-for": "203.0.113.2" });
+    // A forged left entry changes nothing: the rightmost address is still capped.
+    expect(await closedWith(server.port, { "x-forwarded-for": "198.51.100.9, 203.0.113.2" })).toBe(1013);
+    await server.close();
+    server = undefined;
+
+    // Two trusted hops: chain is [socket, proxy1, client]; the client is index 2.
+    server = await startServer({ port: 0, maxConnectionsPerIp: 1, trustProxy: 2 });
+    await connectWithHeaders(server.port, { "x-forwarded-for": "198.51.100.7, 203.0.113.50" });
+    await connectWithHeaders(server.port, { "x-forwarded-for": "198.51.100.8, 203.0.113.50" }); // same proxy, other client
+    expect(await closedWith(server.port, { "x-forwarded-for": "198.51.100.7, 203.0.113.99" })).toBe(1013); // same client, forged proxy
+  });
+
+  it("frees a per-address slot when the owner disconnects", async () => {
+    server = await startServer({ port: 0, maxConnectionsPerIp: 1 });
+    const first = await connect(server.port);
+    expect(await closedWith(server.port)).toBe(1013);
+    await new Promise<void>((resolve) => {
+      first.ws.once("close", () => resolve());
+      first.ws.close();
+    });
+    const second = await connect(server.port); // the slot was released
+    expect(second.welcome.session.playerId).toBeDefined();
+  });
+
+  it("closes a socket that floods messages before hello", async () => {
+    server = await startServer({ port: 0, maxMessagesPerSecond: 5 });
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
+    sockets.push(ws);
+    const closed = new Promise<number>((resolve, reject) => {
+      ws.on("close", (code) => resolve(code));
+      ws.on("error", reject);
+    });
+    await new Promise<void>((resolve) => ws.on("open", () => resolve()));
+    for (let i = 0; i < 10 && ws.readyState === WebSocket.OPEN; i++) ws.send("{not json");
+    expect(await closed).toBe(1008);
+  });
+
+  it("does not leak a session bound to a dead socket when the hello store write fails", async () => {
+    const store = new InMemoryStore();
+    let failures = 1;
+    const originalTouch = store.touchSession.bind(store);
+    store.touchSession = (tokenHash, expiresAt, roomId) => {
+      if (failures-- > 0) throw new Error("disk full");
+      originalTouch(tokenHash, expiresAt, roomId);
+    };
+    server = await startServer({ port: 0, store, sessionTtlMs: 60, sweepIntervalMs: 25 });
+    const error = await connectExpectError(server.port);
+    expect(error.code).toBe("internal");
+    // With a socket bound before the failed write, the sweeper skipped the
+    // session forever (ws !== undefined). It must expire instead.
+    await waitFor(() => store.listSessions().length === 0);
+  });
+
+  it("retries a failed award transaction instead of losing the xp", async () => {
+    const store = new InMemoryStore();
+    const originalSave = store.saveCharacter.bind(store);
+    let failures = 0; // armed only before the launch: identity creation also saves
+    store.saveCharacter = (character) => {
+      if (failures > 0) {
+        failures--;
+        throw new Error("disk full");
+      }
+      originalSave(character);
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      server = await startServer({ port: 0, store, activityTicks: 90 });
+      const a = await connect(server.port);
+      const b = await connect(server.port);
+      a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: b.welcome.session.playerId }));
+      await waitFor(() => b.messages.some((m) => m.t === "room" && m.room.invites.length === 1));
+      b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: a.welcome.session.playerId }));
+      await waitFor(() => a.messages.some((m) => m.t === "room" && m.room.groups.length === 1));
+      failures = 1; // arm only now: identity creation also saves characters
+      a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+      // The first award save throws; the retry on a later flush must still deliver.
+      await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 8000);
+      expect(errors.mock.calls.some(([line]) => String(line).includes("award transaction failed"))).toBe(true);
+      // The retained audit log must include the outcome the retry recorded.
+      const retained = server.commandLog("act-1")!;
+      expect(retained.log.events.some((e) => e.type === "activity_result")).toBe(true);
+    } finally {
+      errors.mockRestore();
+    }
+  }, 15000);
+
+  it("answers invalid_token (not internal) for a session whose character is gone", async () => {
+    const store = new InMemoryStore();
+    store.createSession(hashToken("dead-token"), { token: "", playerId: "p_dead", characterId: "c_missing", roomId: "hub-1" }, Date.now() + 60_000);
+    server = await startServer({ port: 0, store });
+    const error = await connectExpectError(server.port, "dead-token");
+    expect(error.code).toBe("invalid_token"); // client clears the token and starts fresh
+    expect(store.listSessions()).toHaveLength(0); // dead credential revoked, not retried forever
+  });
+
   it("times out a connection that never sends hello", async () => {
     server = await startServer({ port: 0, helloTimeoutMs: 50 });
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
@@ -262,6 +544,19 @@ describe("mmorpg room prototype", () => {
 
     a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "hello room" }));
     await waitFor(() => b.messages.some((m) => m.t === "chat" && m.text === "hello room"));
+  });
+
+  it("caps social messages below movement so chat spam cannot starve input", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    const me = a.welcome.session.playerId;
+    for (let i = 0; i < 12; i++) a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: `spam ${i}` }));
+    await waitFor(() => a.messages.filter((m) => m.t === "chat").length >= 8);
+    await sleep(100);
+    expect(a.messages.filter((m) => m.t === "chat")).toHaveLength(8); // MAX_SOCIAL_PER_SECOND
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 1, dx: 1, dy: 0 }));
+    await waitFor(() => latest(a)?.ack[me] === 1); // movement has its own budget
   });
 
   it("replays the recent chat to a player who joins later", async () => {

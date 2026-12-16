@@ -40,6 +40,7 @@ import {
   groupOf,
   joinRoom,
   leaveRoom,
+  maybeRotateRoomLog,
   roomInfo,
   scoreActivity,
   type ChatLine,
@@ -48,11 +49,21 @@ import {
 
 const SNAPSHOT_EVERY = 3; // 20 Hz at 60 Hz ticks
 const MAX_INPUTS_PER_SECOND = 40;
+const MAX_SOCIAL_PER_SECOND = 8;
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const MAX_BUFFERED_BYTES = 1024 * 1024;
 const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
 const DEFAULT_SESSION_TTL_MS = 30 * 60 * 1000;
 const SWEEP_EVERY_MS = 15_000;
+const DEFAULT_MAX_CONNECTIONS = 256;
+const DEFAULT_MAX_CONNECTIONS_PER_IP = 8;
+const DEFAULT_MAX_MESSAGES_PER_SECOND = 120;
+/** One-shot grace for a rotated-away token (not extended by reuse): the client stores the new one from `welcome`. */
+const DEFAULT_TOKEN_GRACE_MS = 2 * 60 * 1000;
+/** Bounded retries for a failed award transaction before the xp is given up (and logged). */
+const MAX_AWARD_RETRIES = 3;
+/** Finished activity logs kept for audit after their room is deleted. */
+const MAX_FINISHED_LOGS = 8;
 const HEARTBEAT_MS = 30_000;
 const MAX_STEPS_PER_CALLBACK = 5;
 const MAX_CATCH_UP_MS = 250;
@@ -73,6 +84,24 @@ export interface StartOptions {
   store?: Store;
   /** SQLite file for the durable store. Tests pass a temp path for restart coverage. */
   dataFile?: string;
+  /** Total inbound socket cap (admission control against connection floods). */
+  maxConnections?: number;
+  /** Sockets one client address may hold. */
+  maxConnectionsPerIp?: number;
+  /**
+   * Trusted reverse-proxy hops in front of this server (0: none). With N
+   * trusted hops the client address is the Nth entry from the right of
+   * `X-Forwarded-For` (appended by each proxy), never a client-supplied
+   * value further left. Set it to the real proxy count: trusting one hop too
+   * many lets a client forge its address and dodge the per-IP cap.
+   */
+  trustProxy?: number;
+  /** Messages one socket may send per second (any content, any auth state). */
+  maxMessagesPerSecond?: number;
+  /** One-shot grace for a rotated-away token, so a client that lost `welcome` can recover. */
+  tokenGraceMs?: number;
+  /** Sweeper interval. Tests shorten it to exercise capacity eviction. */
+  sweepIntervalMs?: number;
 }
 
 /** An immutable view of a room's command log, safe to replay after the server moves on. */
@@ -98,16 +127,30 @@ interface SessionRecord {
 const ARCHETYPES = [{ id: "spark", stats: { hp: 100, damage: 10, speed: SPEED } }];
 
 export async function startServer(opts: StartOptions = {}): Promise<RunningServer> {
-  const requestedPort = opts.port ?? Number(process.env.PORT ?? 8787);
+  const envPort = process.env.PORT?.trim(); // "" must mean unset, not ephemeral 0
+  const requestedPort = opts.port ?? Number(envPort ? envPort : 8787);
+  if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+    throw new Error(`invalid port ${requestedPort}: set PORT to an integer between 0 and 65535`);
+  }
   const maxPlayers = opts.maxPlayers ?? HUB_CAPACITY;
   const helloTimeoutMs = opts.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
   const sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
   const activityTicks = opts.activityTicks ?? ACTIVITY_TICKS;
   const activityCapacity = opts.activityCapacity ?? ACTIVITY_CAPACITY;
+  const maxConnections = opts.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
+  const maxConnectionsPerIp = opts.maxConnectionsPerIp ?? DEFAULT_MAX_CONNECTIONS_PER_IP;
+  const trustProxy = Math.max(0, Math.floor(opts.trustProxy ?? 0));
+  const maxMessagesPerSecond = opts.maxMessagesPerSecond ?? DEFAULT_MAX_MESSAGES_PER_SECOND;
+  const tokenGraceMs = opts.tokenGraceMs ?? DEFAULT_TOKEN_GRACE_MS;
+  const sweepIntervalMs = opts.sweepIntervalMs ?? SWEEP_EVERY_MS;
 
   const hub = createHub();
   const activities = new Map<RoomId, Room>();
   const rooms = new Map<RoomId, Room>([[hub.id, hub]]);
+  /** Frozen logs of deleted activity rooms, oldest pruned past the cap. */
+  const finishedLogs = new Map<RoomId, FrozenLog>();
+  /** Failed award-transaction attempts per activity room (bounded retry). */
+  const awardRetries = new Map<RoomId, number>();
   // Durable world layer (ADR 0003): characters, hashed sessions, id counters.
   // sessionByPlayer is only the live runtime index (socket binding); the store
   // is the durable truth and survives a restart when backed by SQLite.
@@ -119,12 +162,43 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const acks = new Map<PlayerId, number>();
   const lastSeq = new Map<PlayerId, number>();
   const inputWindow = new Map<PlayerId, { start: number; count: number }>();
+  /** Chat, group and launch share a smaller budget than movement. */
+  const socialWindow = new Map<PlayerId, { start: number; count: number }>();
   /** Which authenticated player owns a socket; also marks a socket as welcomed. */
   const socketPlayer = new WeakMap<WebSocket, PlayerId>();
+  /** Live sockets per normalized client address (admission control). */
+  const connectionsByIp = new Map<string, number>();
+  /** The address a socket was counted under, so close decrements exactly once. */
+  const countedIp = new WeakMap<WebSocket, string>();
   let port = requestedPort;
 
   function capacity(room: Room): number {
     return room.kind === "hub" ? maxPlayers : activityCapacity;
+  }
+
+  /** Lowercase and unmap IPv4-in-IPv6 (`::ffff:127.0.0.1`), so one client is one key. */
+  function normalizeAddress(address: string): string {
+    const lower = address.trim().toLowerCase();
+    return lower.startsWith("::ffff:") ? lower.slice("::ffff:".length) : lower;
+  }
+
+  /**
+   * The client address for per-IP admission. With trusted proxies the header
+   * chain is [socket peer, ...X-Forwarded-For right-to-left] and the first
+   * entry that is not a trusted proxy is the client; entries left of it are
+   * client-supplied and ignored (forging them changes nothing).
+   */
+  function clientAddress(remoteAddress: string | undefined, forwardedFor: string | string[] | undefined): string {
+    const remote = normalizeAddress(remoteAddress ?? "unknown");
+    if (trustProxy === 0) return remote;
+    const header = Array.isArray(forwardedFor) ? forwardedFor.join(",") : (forwardedFor ?? "");
+    const forwarded = header
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .reverse();
+    const chain = [remote, ...forwarded];
+    return normalizeAddress(chain[Math.min(trustProxy, chain.length - 1)]);
   }
 
   function originAllowed(origin: string | undefined): boolean {
@@ -167,27 +241,83 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     ws.close(1008, code);
   }
 
-  function rateLimited(playerId: PlayerId): boolean {
+  /** One fixed-window budget; true once `max` messages arrived in this second. */
+  function windowLimited(windows: Map<PlayerId, { start: number; count: number }>, playerId: PlayerId, max: number): boolean {
     const now = Date.now();
-    const win = inputWindow.get(playerId);
+    const win = windows.get(playerId);
     if (!win || now - win.start > 1000) {
-      inputWindow.set(playerId, { start: now, count: 1 });
+      windows.set(playerId, { start: now, count: 1 });
       return false;
     }
     win.count++;
-    return win.count > MAX_INPUTS_PER_SECOND;
+    return win.count > max;
+  }
+
+  /**
+   * Writes the tick must not perform inline (ADR 0003: the 60 Hz loop never
+   * touches the store). While `inTick` is set, the activity-finish award
+   * transaction and room-move session touches queue here; the timer flushes
+   * them after the step batch, still in the same callback, so no socket
+   * handler can observe the gap. The store is synchronous SQLite, so this is
+   * ordering, not offloading — and reads in the tick (loading characters to
+   * award xp, inside the award transaction) remain until a character cache
+   * exists. Outside the tick both paths run immediately.
+   */
+  const deferredWrites: Array<() => void> = [];
+  let inTick = false;
+
+  function touchSessionDuringTick(tokenHash: string, expiresAt: number, roomId: Session["roomId"]): void {
+    if (inTick) deferredWrites.push(() => store.touchSession(tokenHash, expiresAt, roomId));
+    else store.touchSession(tokenHash, expiresAt, roomId);
+  }
+
+  function flushDeferredWrites(): void {
+    // One failing write (disk full, locked store) must not drop the writes
+    // queued behind it or escape the timer callback and crash every room.
+    for (const write of deferredWrites.splice(0)) {
+      try {
+        write();
+      } catch (error) {
+        console.error(`deferred store write failed: ${String(error)}`);
+      }
+    }
   }
 
   function dropSession(rec: SessionRecord): void {
-    store.revokeSession(hashToken(rec.session.token));
-    store.deleteCharacter(rec.session.characterId);
+    store.transaction(() => {
+      store.revokeSession(hashToken(rec.session.token));
+      store.deleteCharacter(rec.session.characterId);
+    });
     if (sessionByPlayer.get(rec.session.playerId) === rec) sessionByPlayer.delete(rec.session.playerId);
   }
 
-  /** Sweeper path: the session may exist only in the store (after a restart). */
+  /** A character with no xp, level or items holds no progression worth keeping. */
+  function isNeverPlayed(character: Character | undefined): boolean {
+    return !character || (character.xp === 0 && character.level <= 1 && character.items.length === 0);
+  }
+
+  /**
+   * Sweeper/hello path: the session may exist only in the store (after a restart).
+   * Expiry and capacity eviction revoke the credential; a character **with
+   * progression** survives untouched (ADR 0003: a restart must not lower a
+   * level or remove an owned item) — unreachable until an account/recovery
+   * path exists, but never destroyed by a timer. A never-played identity is
+   * deleted whole instead, so anonymous hello spam cannot accumulate durable
+   * rows forever or evict real players' credentials ahead of its own.
+   */
   function dropStoredSession(tokenHash: string, playerId: PlayerId, characterId: CharacterId): void {
-    store.revokeSession(tokenHash);
-    store.deleteCharacter(characterId);
+    // A token in its rotation grace window shares its character with the
+    // rotated session: deleting the character for one row would break the
+    // other, possibly live, session.
+    const referencedElsewhere = store.listSessions().some((s) => s.tokenHash !== tokenHash && s.session.characterId === characterId);
+    if (!referencedElsewhere && isNeverPlayed(store.loadCharacter(characterId))) {
+      store.transaction(() => {
+        store.revokeSession(tokenHash);
+        store.deleteCharacter(characterId);
+      });
+    } else {
+      store.revokeSession(tokenHash);
+    }
     const live = sessionByPlayer.get(playerId);
     if (live && live.ws === undefined) sessionByPlayer.delete(playerId);
   }
@@ -233,7 +363,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (current === target) return;
     if (current) leaveRoom(current, rec.session.playerId);
     rec.session.roomId = target.id;
-    store.touchSession(hashToken(rec.session.token), rec.expiresAt, target.id);
+    touchSessionDuringTick(hashToken(rec.session.token), rec.expiresAt, target.id);
     joinRoom(target, rec.session.playerId);
     if (rec.ws) sendRoom(rec.ws, target);
     if (current) broadcastRoomInfo(current);
@@ -262,8 +392,48 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
   }
 
+  function freezeRoomLog(room: Room): FrozenLog {
+    return {
+      log: {
+        ...room.log,
+        events: room.log.events.map((e) => (e.type === "activity_result" ? { ...e, scores: { ...e.scores }, xp: { ...e.xp } } : { ...e })),
+        base: { ...room.log.base, players: room.log.base.players.map((p) => ({ ...p })) },
+      },
+      finalTick: room.world.tick,
+      finalSnapshot: snapshot(room.world),
+    };
+  }
+
+  function copyFrozenLog(frozen: FrozenLog): FrozenLog {
+    return {
+      log: {
+        ...frozen.log,
+        events: frozen.log.events.map((e) => (e.type === "activity_result" ? { ...e, scores: { ...e.scores }, xp: { ...e.xp } } : { ...e })),
+        base: { ...frozen.log.base, players: frozen.log.base.players.map((p) => ({ ...p })) },
+      },
+      finalTick: frozen.finalTick,
+      finalSnapshot: { tick: frozen.finalSnapshot.tick, players: frozen.finalSnapshot.players.map((p) => ({ ...p })) },
+    };
+  }
+
+  function retainFinishedLog(room: Room): void {
+    finishedLogs.set(room.id, freezeRoomLog(room));
+    while (finishedLogs.size > MAX_FINISHED_LOGS) {
+      const oldest = finishedLogs.keys().next().value;
+      if (oldest === undefined) break;
+      finishedLogs.delete(oldest);
+    }
+  }
+
   function maybeDeleteActivity(room: Room): void {
     if (room.kind !== "activity" || !room.activity?.finished || room.players.size > 0) return;
+    // Retain the finished room's log for audit/replay instead of losing the
+    // outcome record with the room; bounded to the most recent few. In the
+    // tick the capture queues behind the deferred award transaction, so the
+    // frozen log includes the activity_result event that transaction records
+    // on commit — capturing now would freeze the log without its outcome.
+    if (inTick) deferredWrites.push(() => retainFinishedLog(room));
+    else retainFinishedLog(room);
     activities.delete(room.id);
     rooms.delete(room.id);
   }
@@ -272,25 +442,81 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const activity = room.activity;
     if (!activity || activity.finished) return;
     activity.finished = true;
+    const finishTick = room.world.tick;
     const winner = activityWinner(room);
     // Award every scored participant, including one who disconnected before
-    // the end: their session/character survives until its TTL, and the result
-    // message is simply not sent when no socket is bound.
-    for (const playerId of [...activity.scores.keys()].sort()) {
-      const won = playerId === winner;
-      const xp = won ? WIN_XP : LOSE_XP;
-      const rec = sessionByPlayer.get(playerId);
-      const character = rec ? store.loadCharacter(rec.session.characterId) : undefined;
-      if (character) {
-        character.xp += xp;
-        character.level = 1 + Math.floor(character.xp / 100);
-        store.saveCharacter(character);
+    // the end: their credential survives until its TTL (expiry revokes the
+    // session, never the character), and the result message is simply not
+    // sent when no socket is bound.
+    //
+    // The awards persist as one transaction — every scored participant or
+    // none — and result messages are sent only after that commit, so a
+    // crash or store failure mid-loop can never tell a player about xp that
+    // was rolled back (or award only half the room). In the tick this unit
+    // is deferred to the post-step flush; outside it runs immediately.
+    const persistAwards = (): void => {
+      const awards: Array<{ playerId: PlayerId; won: boolean; xp: number; character: Character }> = [];
+      try {
+        store.transaction(() => {
+          for (const playerId of [...activity.scores.keys()].sort()) {
+            const won = playerId === winner;
+            const xp = won ? WIN_XP : LOSE_XP;
+            const rec = sessionByPlayer.get(playerId);
+            const character = rec ? store.loadCharacter(rec.session.characterId) : undefined;
+            if (!character) continue;
+            character.xp += xp;
+            character.level = 1 + Math.floor(character.xp / 100);
+            store.saveCharacter(character);
+            awards.push({ playerId, won, xp, character });
+          }
+        });
+      } catch (error) {
+        // A transient store failure must not silently drop the awards: retry
+        // on later flushes, bounded. Nothing is sent for a rolled-back unit.
+        const retries = awardRetries.get(room.id) ?? 0;
+        if (retries < MAX_AWARD_RETRIES) {
+          awardRetries.set(room.id, retries + 1);
+          console.error(`award transaction failed (retry ${retries + 1}/${MAX_AWARD_RETRIES}): ${String(error)}`);
+          deferredWrites.push(persistAwards);
+        } else {
+          awardRetries.delete(room.id);
+          console.error(`award transaction failed ${MAX_AWARD_RETRIES + 1} times, giving up: ${String(error)}`);
+        }
+        return;
       }
-      const ws = socketsByPlayer.get(playerId);
-      if (ws && character) {
-        send(ws, { v: PROTOCOL_VERSION, t: "result", activity: activity.kind, won, xp, score: activity.scores.get(playerId) ?? 0, character });
+      awardRetries.delete(room.id);
+      // Audit trail: recorded only after the award transaction commits, so
+      // the log can never claim xp that was rolled back. `finishTick`, not
+      // the flush tick — deferred execution may run several steps later.
+      record(room.log, {
+        tick: finishTick,
+        type: "activity_result",
+        activity: activity.kind,
+        winner: winner ?? null,
+        scores: Object.fromEntries([...activity.scores.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+        xp: Object.fromEntries(awards.map((a) => [a.playerId, a.xp] as const)),
+      });
+      // A retried award records its result after the retained frozen copy was
+      // taken (retention was queued behind the first, failed attempt). Keep
+      // the retained log in step with the live one.
+      if (finishedLogs.has(room.id)) finishedLogs.set(room.id, freezeRoomLog(room));
+      for (const award of awards) {
+        const ws = socketsByPlayer.get(award.playerId);
+        if (ws) {
+          send(ws, {
+            v: PROTOCOL_VERSION,
+            t: "result",
+            activity: activity.kind,
+            won: award.won,
+            xp: award.xp,
+            score: activity.scores.get(award.playerId) ?? 0,
+            character: award.character,
+          });
+        }
       }
-    }
+    };
+    if (inTick) deferredWrites.push(persistAwards);
+    else persistAwards();
     // The hub may be full: players wait in the finished room until a slot frees.
     for (const playerId of [...room.players].sort()) {
       const rec = sessionByPlayer.get(playerId);
@@ -317,6 +543,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const line: ChatLine = { from: playerId, text: trimmed.slice(0, MAX_CHAT_LENGTH), tick: room.world.tick };
     room.chat.push(line);
     if (room.chat.length > CHAT_HISTORY) room.chat.shift();
+    record(room.log, { tick: line.tick, type: "chat", player: playerId, text: line.text });
     for (const member of room.players) {
       const memberWs = socketsByPlayer.get(member);
       if (memberWs) send(memberWs, { v: PROTOCOL_VERSION, t: "chat", from: line.from, text: line.text, tick: line.tick });
@@ -344,6 +571,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (!inviters) room.invites.set(other, (inviters = new Set()));
     if (inviters.has(playerId)) return;
     inviters.add(playerId);
+    record(room.log, { tick: room.world.tick, type: "group", player: playerId, with: other });
     broadcastRoomInfo(room);
   }
 
@@ -388,6 +616,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       for (const inviter of froms) if (now.has(inviter)) froms.delete(inviter);
       if (froms.size === 0) room.invites.delete(target);
     }
+    record(room.log, { tick: room.world.tick, type: "group_accept", player: playerId, from });
     broadcastRoomInfo(room);
   }
 
@@ -405,6 +634,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
     inviters.delete(from);
     if (inviters.size === 0) room.invites.delete(playerId);
+    record(room.log, { tick: room.world.tick, type: "group_decline", player: playerId, from });
     broadcastRoomInfo(room);
   }
 
@@ -435,6 +665,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       activities.set(id, target);
       rooms.set(id, target);
     }
+    record(room.log, { tick: room.world.tick, type: "launch", player: playerId, activity, target: target.id });
     for (const member of members) {
       const memberRec = sessionByPlayer.get(member);
       if (memberRec) moveTo(memberRec, target);
@@ -450,17 +681,25 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   function handleHello(ws: WebSocket, token: string | undefined): SessionRecord | undefined {
     let rec: SessionRecord | undefined;
     if (token === undefined) {
-      const playerN = store.nextId("player");
-      const characterN = store.nextId("character");
-      const playerId = `p_${playerN}`;
-      const characterId = `c_${characterN}`;
-      store.saveCharacter(createCharacter(characterId, characterN));
-      rec = {
-        session: { token: randomBytes(32).toString("base64url"), playerId, characterId, roomId: HUB_ID },
-        expiresAt: Date.now() + sessionTtlMs,
-      };
-      store.createSession(hashToken(rec.session.token), rec.session, rec.expiresAt);
-      sessionByPlayer.set(playerId, rec);
+      // Character, counters and session are one identity: they commit
+      // together or not at all, never as an orphaned half.
+      rec = store.transaction(() => {
+        const playerN = store.nextId("player");
+        const characterN = store.nextId("character");
+        const created: SessionRecord = {
+          session: {
+            token: randomBytes(32).toString("base64url"),
+            playerId: `p_${playerN}`,
+            characterId: `c_${characterN}`,
+            roomId: HUB_ID,
+          },
+          expiresAt: Date.now() + sessionTtlMs,
+        };
+        store.saveCharacter(createCharacter(created.session.characterId, characterN));
+        store.createSession(hashToken(created.session.token), created.session, created.expiresAt);
+        return created;
+      });
+      sessionByPlayer.set(rec.session.playerId, rec);
     } else {
       const stored = store.findSession(hashToken(token));
       if (!stored) {
@@ -468,9 +707,22 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         return undefined;
       }
       const live = sessionByPlayer.get(stored.session.playerId);
-      if (live?.ws === undefined && Date.now() > stored.expiresAt) {
+      // Expiry is bypassed only for the token of a live connection: any other
+      // row (a rotated-away grace token included) dies at its own expiry even
+      // while the owner is online, or a leaked token would never die.
+      const presentedIsLiveToken = live?.session.token === token && live.ws !== undefined;
+      if (!presentedIsLiveToken && Date.now() > stored.expiresAt) {
         dropStoredSession(hashToken(token), stored.session.playerId, stored.session.characterId);
         fail(ws, "token_expired", "the session expired; reconnect without a token");
+        return undefined;
+      }
+      // Check the character before anything rotates: a session whose
+      // character is gone can never be used (e.g. the row was quarantined as
+      // corrupt), so answer invalid_token now and leave no grace row behind.
+      if (!store.loadCharacter(stored.session.characterId)) {
+        store.revokeSession(hashToken(token));
+        if (live && live.ws === undefined) sessionByPlayer.delete(stored.session.playerId);
+        fail(ws, "invalid_token", "session has no character");
         return undefined;
       }
       // Rehydrate the runtime record (the presented token is the plaintext).
@@ -489,16 +741,45 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       return undefined;
     }
 
+    // The store write happens before the socket is bound: if it throws, the
+    // session must stay unbound so the sweeper can still expire it. Binding
+    // first (the old order) leaked a session chained to a dead socket forever
+    // when touchSession failed, because the close handler then returned early.
+    //
+    // The token rotates on resume, atomically: a leaked bearer token dies once
+    // its grace window passes after the owner reconnects, instead of staying
+    // valid forever on a sliding expiry. The presented token keeps a short,
+    // one-shot grace window (never extended by reuse), so a client that lost
+    // the `welcome` carrying the new token can recover within it: resuming
+    // with a grace token does not rotate again, and `welcome` carries the
+    // current token, which the client stores.
+    const expiresAt = Date.now() + sessionTtlMs;
+    rec.expiresAt = expiresAt;
+    if (token !== undefined) {
+      const previous = rec.session;
+      if (previous.token === token) {
+        const rotated: Session = { ...previous, token: randomBytes(32).toString("base64url") };
+        store.transaction(() => {
+          store.touchSession(hashToken(token), Date.now() + tokenGraceMs, previous.roomId);
+          store.createSession(hashToken(rotated.token), rotated, expiresAt);
+        });
+        rec.session = rotated;
+      }
+      // Else the presented token is an older one in its grace window: no
+      // rotation (each resume would add another row), and no grace extension.
+      else store.touchSession(hashToken(rec.session.token), expiresAt, rec.session.roomId);
+    } else {
+      // Fresh identity: its session was just created with the same expiry.
+      store.touchSession(hashToken(rec.session.token), expiresAt, rec.session.roomId);
+    }
     if (rec.ws && rec.ws !== ws) {
       const old = rec.ws;
-      rec.ws = ws; // bind first: the old socket's close handler must see it is no longer the owner
+      rec.ws = ws; // bind before telling the old socket: its close handler must see a new owner
       socketPlayer.delete(old); // stop broadcasting to a superseded socket before it closes
       sendError(old, "session_replaced", "another connection resumed this session");
       old.close(4001, "session_replaced");
     }
     rec.ws = ws;
-    rec.expiresAt = Date.now() + sessionTtlMs;
-    store.touchSession(hashToken(rec.session.token), rec.expiresAt, rec.session.roomId);
     socketPlayer.set(ws, playerId);
     socketsByPlayer.set(playerId, ws);
     const resumed = room.players.has(playerId);
@@ -513,6 +794,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     acks.set(playerId, 0);
     lastSeq.set(playerId, 0);
     inputWindow.delete(playerId);
+    socialWindow.delete(playerId);
     return rec;
   }
 
@@ -525,10 +807,33 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       fail(ws, "origin", "origin not allowed");
       return;
     }
+    if (clients.size >= maxConnections) {
+      // Admission control: shed load before timers or store writes can pile up.
+      try {
+        ws.close(1013, "server full");
+      } catch {
+        // Already closing.
+      }
+      return;
+    }
+    const address = clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"]);
+    if ((connectionsByIp.get(address) ?? 0) >= maxConnectionsPerIp) {
+      // One address cannot hold the whole server (behind the proxy every
+      // player shares the proxy's address, so trustProxy must be set).
+      try {
+        ws.close(1013, "too many connections from this address");
+      } catch {
+        // Already closing.
+      }
+      return;
+    }
     clients.add(ws);
+    connectionsByIp.set(address, (connectionsByIp.get(address) ?? 0) + 1);
+    countedIp.set(ws, address);
     alive.set(ws, true);
     let sessionRecord: SessionRecord | undefined;
     let playerId: PlayerId | undefined;
+    let messageWindow = { start: performance.now(), count: 0 };
 
     ws.on("pong", () => alive.set(ws, true));
 
@@ -538,9 +843,28 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     helloTimer.unref();
 
     ws.on("message", (data) => {
+      // Per-socket budget before parsing: malformed-frame floods cost CPU and
+      // each used to earn an error reply, with no auth needed to sustain them.
+      const now = performance.now();
+      if (now - messageWindow.start > 1000) messageWindow = { start: now, count: 0 };
+      if (++messageWindow.count > maxMessagesPerSecond) {
+        fail(ws, "bad_message", "message rate exceeded");
+        return;
+      }
+      try {
+        handleMessage(data.toString());
+      } catch (error) {
+        // One bad frame or store error must never escape the listener and
+        // take the whole server down.
+        console.error(`message handling failed: ${String(error)}`);
+        fail(ws, "internal", "internal error");
+      }
+    });
+
+    function handleMessage(raw: string): void {
       let parsed: unknown;
       try {
-        parsed = JSON.parse(data.toString());
+        parsed = JSON.parse(raw);
       } catch {
         sendError(ws, "bad_json", "expected JSON");
         return;
@@ -561,14 +885,33 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           sendError(ws, "already_authenticated", "hello was already accepted");
           return;
         }
-        const rec = handleHello(ws, parsed.token);
+        let rec: SessionRecord | undefined;
+        try {
+          rec = handleHello(ws, parsed.token);
+        } catch (error) {
+          console.error(`hello failed: ${String(error)}`);
+          fail(ws, "internal", "internal error");
+          return;
+        }
         if (!rec) return; // the failure was already reported
         sessionRecord = rec;
         playerId = rec.session.playerId;
         clearTimeout(helloTimer);
         const character = store.loadCharacter(rec.session.characterId);
         if (!character) {
-          fail(ws, "internal", "session has no character");
+          // Defensive: the character existed before rotation (checked in
+          // handleHello) but vanished in between. Revoke the rotated token
+          // and the presented one (now in its grace window) together, and
+          // answer invalid_token so the client clears the dead credential
+          // instead of retrying it forever.
+          const rotatedHash = hashToken(rec.session.token);
+          const presentedToken = parsed.token;
+          store.transaction(() => {
+            store.revokeSession(rotatedHash);
+            if (presentedToken !== undefined) store.revokeSession(hashToken(presentedToken));
+          });
+          if (sessionByPlayer.get(playerId) === rec) sessionByPlayer.delete(playerId);
+          fail(ws, "invalid_token", "session has no character");
           return;
         }
         const room = rooms.get(rec.session.roomId)!;
@@ -588,7 +931,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       }
       // A replaced connection may still have messages queued: it no longer owns the session.
       if (sessionRecord?.ws !== ws) return;
-      if (rateLimited(playerId)) return;
+      // Separate budgets: a chatty player must not starve their own movement
+      // (input is the latency-critical path), and chat cannot use the whole
+      // input allowance to grow the command log.
+      const isInput = parsed.t === "input";
+      if (windowLimited(isInput ? inputWindow : socialWindow, playerId, isInput ? MAX_INPUTS_PER_SECOND : MAX_SOCIAL_PER_SECOND)) return;
 
       if (parsed.t === "ping") {
         send(ws, { v: PROTOCOL_VERSION, t: "pong", ts: parsed.ts });
@@ -627,28 +974,44 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       lastSeq.set(playerId, parsed.seq);
       acks.set(playerId, parsed.seq);
       record(room.log, { tick: room.world.tick, type: "input", player: playerId, seq: parsed.seq, dx: parsed.dx, dy: parsed.dy });
-    });
+    }
 
     ws.on("close", () => {
-      clearTimeout(helloTimer);
-      clients.delete(ws);
-      alive.delete(ws);
-      if (!sessionRecord || !playerId) return;
-      if (sessionRecord.ws !== ws) return; // a newer connection owns this session now
-      sessionRecord.ws = undefined;
-      sessionRecord.expiresAt = Date.now() + sessionTtlMs;
-      store.touchSession(hashToken(sessionRecord.session.token), sessionRecord.expiresAt, sessionRecord.session.roomId);
-      socketsByPlayer.delete(playerId);
-      const room = rooms.get(sessionRecord.session.roomId);
-      if (room) {
-        leaveRoom(room, playerId);
-        broadcastRoomInfo(room);
-        if (room.kind === "activity") maybeDeleteActivity(room);
+      try {
+        clearTimeout(helloTimer);
+        clients.delete(ws);
+        alive.delete(ws);
+        const counted = countedIp.get(ws);
+        if (counted !== undefined) {
+          countedIp.delete(ws);
+          const left = (connectionsByIp.get(counted) ?? 1) - 1;
+          if (left <= 0) connectionsByIp.delete(counted);
+          else connectionsByIp.set(counted, left);
+        }
+        if (!sessionRecord || !playerId) return;
+        if (sessionRecord.ws !== ws) return; // a newer connection owns this session now
+        sessionRecord.ws = undefined;
+        sessionRecord.expiresAt = Date.now() + sessionTtlMs;
+        try {
+          store.touchSession(hashToken(sessionRecord.session.token), sessionRecord.expiresAt, sessionRecord.session.roomId);
+        } catch (error) {
+          console.error(`session touch on disconnect failed: ${String(error)}`);
+        }
+        socketsByPlayer.delete(playerId);
+        const room = rooms.get(sessionRecord.session.roomId);
+        if (room) {
+          leaveRoom(room, playerId);
+          broadcastRoomInfo(room);
+          if (room.kind === "activity") maybeDeleteActivity(room);
+        }
+        drainHub();
+        acks.delete(playerId);
+        lastSeq.delete(playerId);
+        inputWindow.delete(playerId);
+        socialWindow.delete(playerId);
+      } catch (error) {
+        console.error(`disconnect cleanup failed: ${String(error)}`);
       }
-      drainHub();
-      acks.delete(playerId);
-      lastSeq.delete(playerId);
-      inputWindow.delete(playerId);
     });
   });
 
@@ -670,17 +1033,33 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     last = now;
     if (acc > MAX_CATCH_UP_MS) acc = MAX_CATCH_UP_MS; // drop backlog rather than spiral
     let steps = 0;
-    while (acc >= 1000 / TICK_HZ && steps < MAX_STEPS_PER_CALLBACK) {
-      for (const room of rooms.values()) stepRoom(room.world);
-      // Broadcast before the activity step: events it records at tick T are
-      // replayed after T's hash, so T's snapshot must not contain them yet.
-      for (const room of rooms.values()) {
-        if (room.world.tick % SNAPSHOT_EVERY === 0) broadcastSnapshot(room);
+    try {
+      while (acc >= 1000 / TICK_HZ && steps < MAX_STEPS_PER_CALLBACK) {
+        inTick = true;
+        try {
+          for (const room of rooms.values()) stepRoom(room.world);
+          // Broadcast before the activity step: events it records at tick T are
+          // replayed after T's hash, so T's snapshot must not contain them yet.
+          for (const room of rooms.values()) {
+            if (room.world.tick % SNAPSHOT_EVERY === 0) broadcastSnapshot(room);
+          }
+          // Rotate at the tick boundary: after this tick's broadcast, before the
+          // activity step or any message can record at this tick (see command-log).
+          for (const room of rooms.values()) maybeRotateRoomLog(room);
+          stepActivities();
+        } finally {
+          inTick = false;
+        }
+        acc -= 1000 / TICK_HZ;
+        steps++;
       }
-      stepActivities();
-      acc -= 1000 / TICK_HZ;
-      steps++;
+    } catch (error) {
+      // A store error mid-step must not kill the world loop; the step count is
+      // dropped so the next callback starts clean instead of catch-up spinning.
+      console.error(`tick failed: ${String(error)}`);
+      acc = 0;
     }
+    flushDeferredWrites();
   }, 4);
 
   const heartbeat = setInterval(() => {
@@ -697,43 +1076,60 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
   const sweeper = setInterval(() => {
     const now = Date.now();
-    for (const stored of store.listSessions()) {
+    // One listing for the whole sweep: expiry drops and capacity eviction
+    // share it, tracking the remaining count locally instead of re-querying.
+    const storedSessions = store.listSessions();
+    const dropped = new Set<string>();
+    for (const stored of storedSessions) {
       const live = sessionByPlayer.get(stored.session.playerId);
-      if (live?.ws !== undefined || now <= stored.expiresAt) continue;
+      // A live connection protects only its own row: rotated-away grace rows
+      // must still expire, or a leaked token would live as long as the owner.
+      const isLiveToken = live?.ws !== undefined && stored.tokenHash === hashToken(live.session.token);
+      if (isLiveToken || now <= stored.expiresAt) continue;
       dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
+      dropped.add(stored.tokenHash);
     }
-    if (store.listSessions().length > 4 * maxPlayers) {
-      const idle = store
-        .listSessions()
-        .filter((s) => sessionByPlayer.get(s.session.playerId)?.ws === undefined)
-        .sort((a, b) => a.expiresAt - b.expiresAt);
+    let remaining = storedSessions.length - dropped.size;
+    if (remaining > 4 * maxPlayers) {
+      // Never-played identities evict first (oldest first among them); a
+      // character with progression is evicted only when nothing else is
+      // idle, and even then only its credential goes (see dropStoredSession).
+      const idle = storedSessions
+        .filter((s) => !dropped.has(s.tokenHash) && sessionByPlayer.get(s.session.playerId)?.ws === undefined)
+        .map((s) => ({ s, neverPlayed: isNeverPlayed(store.loadCharacter(s.session.characterId)) }))
+        .sort((a, b) => (a.neverPlayed === b.neverPlayed ? a.s.expiresAt - b.s.expiresAt : a.neverPlayed ? -1 : 1))
+        .map(({ s }) => s);
       for (const stored of idle) {
-        if (store.listSessions().length <= 4 * maxPlayers) break;
+        if (remaining <= 4 * maxPlayers) break;
         dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
+        remaining--;
       }
     }
-  }, SWEEP_EVERY_MS);
+  }, sweepIntervalMs);
   sweeper.unref();
 
   function commandLog(roomId: RoomId = HUB_ID): FrozenLog | undefined {
     const room = rooms.get(roomId);
-    if (!room) return undefined;
-    return {
-      log: { ...room.log, events: room.log.events.map((e) => ({ ...e })) },
-      finalTick: room.world.tick,
-      finalSnapshot: snapshot(room.world),
-    };
+    if (room) return freezeRoomLog(room);
+    const finished = finishedLogs.get(roomId); // deleted activity rooms keep their audit log
+    return finished ? copyFrozenLog(finished) : undefined;
   }
 
-  async function close(): Promise<void> {
-    clearInterval(timer);
-    clearInterval(heartbeat);
-    clearInterval(sweeper);
-    for (const ws of wss.clients) ws.terminate();
-    clients.clear();
-    await new Promise<void>((resolve) => wss.close(() => resolve()));
-    await new Promise<void>((resolve) => http.close(() => resolve()));
-    store.close();
+  let closePromise: Promise<void> | undefined;
+  function close(): Promise<void> {
+    // Idempotent: a second signal (or a test racing cleanup) returns the same
+    // shutdown instead of re-closing the store and rejecting.
+    closePromise ??= (async () => {
+      clearInterval(timer);
+      clearInterval(heartbeat);
+      clearInterval(sweeper);
+      for (const ws of wss.clients) ws.terminate();
+      clients.clear();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      store.close();
+    })();
+    return closePromise;
   }
 
   return { port, close, commandLog };
@@ -745,13 +1141,34 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     .map((s) => s.trim())
     .filter(Boolean);
   const dataFile = process.env.DATA_FILE || undefined;
-  const server = await startServer({ allowedOrigins: allowed.length > 0 ? allowed : undefined, dataFile });
+  // Limits must be positive: a 0 from a typo would refuse every connection or
+  // close every socket on its first message. TRUST_PROXY alone may be 0.
+  const numberEnv = (name: string, allowZero = false): number | undefined => {
+    const raw = process.env[name]?.trim();
+    if (!raw) return undefined;
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < (allowZero ? 0 : 1)) {
+      throw new Error(`${name} must be a ${allowZero ? "non-negative" : "positive"} integer, got ${raw}`);
+    }
+    return value;
+  };
+  const server = await startServer({
+    allowedOrigins: allowed.length > 0 ? allowed : undefined,
+    dataFile,
+    maxConnections: numberEnv("MAX_CONNECTIONS"),
+    maxConnectionsPerIp: numberEnv("MAX_CONNECTIONS_PER_IP"),
+    maxMessagesPerSecond: numberEnv("MAX_MESSAGES_PER_SECOND"),
+    trustProxy: numberEnv("TRUST_PROXY", true),
+  });
   console.log(
     `mmorpg-room listening on http://localhost:${server.port} (websocket on the same port)${dataFile ? `, durable store ${dataFile}` : ", in-memory store"}`,
   );
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {
-      void server.close().then(() => process.exit(0));
+      void server.close().then(
+        () => process.exit(0),
+        () => process.exit(1),
+      );
     });
   }
 }
