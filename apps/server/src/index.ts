@@ -22,6 +22,7 @@ import {
   type Snapshot,
 } from "@far-beyond-the-sun/engine";
 import { record, type CommandLog } from "./command-log";
+import { InMemoryStore, SqliteStore, hashToken, type Store } from "./store";
 import {
   ACTIVITY_CAPACITY,
   ACTIVITY_KIND,
@@ -68,6 +69,10 @@ export interface StartOptions {
   activityTicks?: number;
   /** Players per activity. Tests shrink it; the hub option covers the other room. */
   activityCapacity?: number;
+  /** World-layer store (ADR 0003). Defaults to in-memory unless `dataFile` is set. */
+  store?: Store;
+  /** SQLite file for the durable store. Tests pass a temp path for restart coverage. */
+  dataFile?: string;
 }
 
 /** An immutable view of a room's command log, safe to replay after the server moves on. */
@@ -90,10 +95,6 @@ interface SessionRecord {
   expiresAt: number;
 }
 
-interface CharacterStore {
-  byId: Map<CharacterId, Character>;
-}
-
 const ARCHETYPES = [{ id: "spark", stats: { hp: 100, damage: 10, speed: SPEED } }];
 
 export async function startServer(opts: StartOptions = {}): Promise<RunningServer> {
@@ -107,10 +108,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const hub = createHub();
   const activities = new Map<RoomId, Room>();
   const rooms = new Map<RoomId, Room>([[hub.id, hub]]);
-  const sessions = new Map<string, SessionRecord>();
+  // Durable world layer (ADR 0003): characters, hashed sessions, id counters.
+  // sessionByPlayer is only the live runtime index (socket binding); the store
+  // is the durable truth and survives a restart when backed by SQLite.
+  const store = opts.store ?? (opts.dataFile ? new SqliteStore(opts.dataFile) : new InMemoryStore());
   const sessionByPlayer = new Map<PlayerId, SessionRecord>();
   const socketsByPlayer = new Map<PlayerId, WebSocket>();
-  const characters: CharacterStore = { byId: new Map() };
   const clients = new Set<WebSocket>();
   const alive = new Map<WebSocket, boolean>();
   const acks = new Map<PlayerId, number>();
@@ -118,10 +121,6 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const inputWindow = new Map<PlayerId, { start: number; count: number }>();
   /** Which authenticated player owns a socket; also marks a socket as welcomed. */
   const socketPlayer = new WeakMap<WebSocket, PlayerId>();
-  let nextPlayer = 1;
-  let nextCharacter = 1;
-  let nextActivity = 1;
-  let nextGroup = 1;
   let port = requestedPort;
 
   function capacity(room: Room): number {
@@ -179,10 +178,18 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     return win.count > MAX_INPUTS_PER_SECOND;
   }
 
-  function dropSession(token: string, rec: SessionRecord): void {
-    sessions.delete(token);
-    sessionByPlayer.delete(rec.session.playerId);
-    characters.byId.delete(rec.session.characterId);
+  function dropSession(rec: SessionRecord): void {
+    store.revokeSession(hashToken(rec.session.token));
+    store.deleteCharacter(rec.session.characterId);
+    if (sessionByPlayer.get(rec.session.playerId) === rec) sessionByPlayer.delete(rec.session.playerId);
+  }
+
+  /** Sweeper path: the session may exist only in the store (after a restart). */
+  function dropStoredSession(tokenHash: string, playerId: PlayerId, characterId: CharacterId): void {
+    store.revokeSession(tokenHash);
+    store.deleteCharacter(characterId);
+    const live = sessionByPlayer.get(playerId);
+    if (live && live.ws === undefined) sessionByPlayer.delete(playerId);
   }
 
   function createCharacter(id: CharacterId, n: number): Character {
@@ -226,6 +233,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (current === target) return;
     if (current) leaveRoom(current, rec.session.playerId);
     rec.session.roomId = target.id;
+    store.touchSession(hashToken(rec.session.token), rec.expiresAt, target.id);
     joinRoom(target, rec.session.playerId);
     if (rec.ws) sendRoom(rec.ws, target);
     if (current) broadcastRoomInfo(current);
@@ -272,10 +280,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       const won = playerId === winner;
       const xp = won ? WIN_XP : LOSE_XP;
       const rec = sessionByPlayer.get(playerId);
-      const character = rec ? characters.byId.get(rec.session.characterId) : undefined;
+      const character = rec ? store.loadCharacter(rec.session.characterId) : undefined;
       if (character) {
         character.xp += xp;
         character.level = 1 + Math.floor(character.xp / 100);
+        store.saveCharacter(character);
       }
       const ws = socketsByPlayer.get(playerId);
       if (ws && character) {
@@ -370,7 +379,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     } else if (mine) {
       mine.add(from);
     } else {
-      room.groups.set(`g_${nextGroup++}`, new Set([playerId, from]));
+      room.groups.set(`g_${store.nextId("group")}`, new Set([playerId, from]));
     }
     // The group is together now: drop invites inside it.
     const now = groupOf(room, playerId) ?? new Set([playerId, from]);
@@ -421,7 +430,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         sendError(ws, "room_full", "every activity is full");
         return;
       }
-      const id = `act-${nextActivity++}`;
+      const id = `act-${store.nextId("activity")}`;
       target = createActivity(id, activityTicks);
       activities.set(id, target);
       rooms.set(id, target);
@@ -441,26 +450,32 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   function handleHello(ws: WebSocket, token: string | undefined): SessionRecord | undefined {
     let rec: SessionRecord | undefined;
     if (token === undefined) {
-      const playerId = `p_${nextPlayer++}`;
-      const characterId = `c_${nextCharacter++}`;
-      characters.byId.set(characterId, createCharacter(characterId, nextCharacter - 1));
+      const playerN = store.nextId("player");
+      const characterN = store.nextId("character");
+      const playerId = `p_${playerN}`;
+      const characterId = `c_${characterN}`;
+      store.saveCharacter(createCharacter(characterId, characterN));
       rec = {
         session: { token: randomBytes(32).toString("base64url"), playerId, characterId, roomId: HUB_ID },
         expiresAt: Date.now() + sessionTtlMs,
       };
-      sessions.set(rec.session.token, rec);
+      store.createSession(hashToken(rec.session.token), rec.session, rec.expiresAt);
       sessionByPlayer.set(playerId, rec);
     } else {
-      rec = sessions.get(token);
-      if (!rec) {
+      const stored = store.findSession(hashToken(token));
+      if (!stored) {
         fail(ws, "invalid_token", "unknown token");
         return undefined;
       }
-      if (rec.ws === undefined && Date.now() > rec.expiresAt) {
-        dropSession(token, rec);
+      const live = sessionByPlayer.get(stored.session.playerId);
+      if (live?.ws === undefined && Date.now() > stored.expiresAt) {
+        dropStoredSession(hashToken(token), stored.session.playerId, stored.session.characterId);
         fail(ws, "token_expired", "the session expired; reconnect without a token");
         return undefined;
       }
+      // Rehydrate the runtime record (the presented token is the plaintext).
+      rec = live ?? { session: { ...stored.session, token }, expiresAt: stored.expiresAt };
+      if (!live) sessionByPlayer.set(stored.session.playerId, rec);
     }
 
     const playerId = rec.session.playerId;
@@ -469,7 +484,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     // An existing member is never refused: a room can be at capacity after
     // players return from an activity, and their own reconnect must still work.
     if (!room.players.has(playerId) && room.players.size >= capacity(room)) {
-      if (token === undefined) dropSession(rec.session.token, rec); // do not leak a never-used identity
+      if (token === undefined) dropSession(rec); // do not leak a never-used identity
       fail(ws, "room_full", "room is full");
       return undefined;
     }
@@ -483,6 +498,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
     rec.ws = ws;
     rec.expiresAt = Date.now() + sessionTtlMs;
+    store.touchSession(hashToken(rec.session.token), rec.expiresAt, rec.session.roomId);
     socketPlayer.set(ws, playerId);
     socketsByPlayer.set(playerId, ws);
     const resumed = room.players.has(playerId);
@@ -550,7 +566,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         sessionRecord = rec;
         playerId = rec.session.playerId;
         clearTimeout(helloTimer);
-        const character = characters.byId.get(rec.session.characterId);
+        const character = store.loadCharacter(rec.session.characterId);
         if (!character) {
           fail(ws, "internal", "session has no character");
           return;
@@ -621,6 +637,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       if (sessionRecord.ws !== ws) return; // a newer connection owns this session now
       sessionRecord.ws = undefined;
       sessionRecord.expiresAt = Date.now() + sessionTtlMs;
+      store.touchSession(hashToken(sessionRecord.session.token), sessionRecord.expiresAt, sessionRecord.session.roomId);
       socketsByPlayer.delete(playerId);
       const room = rooms.get(sessionRecord.session.roomId);
       if (room) {
@@ -680,15 +697,19 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
   const sweeper = setInterval(() => {
     const now = Date.now();
-    for (const [token, rec] of sessions) {
-      if (rec.ws !== undefined || now <= rec.expiresAt) continue;
-      dropSession(token, rec);
+    for (const stored of store.listSessions()) {
+      const live = sessionByPlayer.get(stored.session.playerId);
+      if (live?.ws !== undefined || now <= stored.expiresAt) continue;
+      dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
     }
-    if (sessions.size > 4 * maxPlayers) {
-      const idle = [...sessions.entries()].filter(([, rec]) => rec.ws === undefined).sort((a, b) => a[1].expiresAt - b[1].expiresAt);
-      for (const [token, rec] of idle) {
-        if (sessions.size <= 4 * maxPlayers) break;
-        dropSession(token, rec);
+    if (store.listSessions().length > 4 * maxPlayers) {
+      const idle = store
+        .listSessions()
+        .filter((s) => sessionByPlayer.get(s.session.playerId)?.ws === undefined)
+        .sort((a, b) => a.expiresAt - b.expiresAt);
+      for (const stored of idle) {
+        if (store.listSessions().length <= 4 * maxPlayers) break;
+        dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
       }
     }
   }, SWEEP_EVERY_MS);
@@ -712,6 +733,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     clients.clear();
     await new Promise<void>((resolve) => wss.close(() => resolve()));
     await new Promise<void>((resolve) => http.close(() => resolve()));
+    store.close();
   }
 
   return { port, close, commandLog };
@@ -722,8 +744,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  const server = await startServer({ allowedOrigins: allowed.length > 0 ? allowed : undefined });
-  console.log(`mmorpg-room listening on http://localhost:${server.port} (websocket on the same port)`);
+  const dataFile = process.env.DATA_FILE || undefined;
+  const server = await startServer({ allowedOrigins: allowed.length > 0 ? allowed : undefined, dataFile });
+  console.log(
+    `mmorpg-room listening on http://localhost:${server.port} (websocket on the same port)${dataFile ? `, durable store ${dataFile}` : ", in-memory store"}`,
+  );
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {
       void server.close().then(() => process.exit(0));

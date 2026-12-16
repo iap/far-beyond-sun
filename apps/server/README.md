@@ -8,7 +8,9 @@ send intent only.
 
 - Issues an opaque session token on `hello`, resumes a session by token, and
   replaces an older connection that reuses one.
-- Keeps an in-memory character per player and awards xp when an activity ends.
+- Keeps a character per player and awards xp when an activity ends, through
+  the world-layer `Store` (`src/store.ts`): in-memory by default, durable in
+  SQLite when `dataFile`/`DATA_FILE` is set (ADR 0003).
 - Runs a hub where players meet, group (an invite the other player accepts),
   chat, and up to two activity rooms (`spar`: hold the beacon) with launch and
   return. A player who returns to a full hub waits in the finished room until
@@ -19,11 +21,12 @@ send intent only.
 
 ## What it does not do
 
-- No persistence yet: tokens, characters and xp live in memory and die with the
-  process. The client keeps its token in `localStorage`, gets `invalid_token`
-  after a restart and starts a new identity. The boundary is decided in
-  ADR 0003 (durable world layer behind a `Store` seam, rooms ephemeral); the
-  durable implementation and its restart test are still to land.
+- Persistence is opt-in: without `DATA_FILE`, tokens, characters and xp live
+  in memory and die with the process (the client then gets `invalid_token`
+  after a restart and starts a new identity). With `DATA_FILE` set, the
+  ADR 0003 boundary is live: hashed sessions (SHA-256, never plaintext),
+  characters and id counters survive a restart in SQLite; rooms, groups,
+  chat and command logs remain ephemeral.
 - No matchmaking queue, guilds or trade; grouping is by explicit player id from
   the hub.
 - One activity kind only, and no client prediction, delta compression or
@@ -61,7 +64,8 @@ PORT=9000 npm run dev:server
 ```
 
 Environment: `PORT` (default 8787), `ALLOWED_ORIGINS` (comma-separated exact
-origins; defaults to this server's own localhost origins and Vite's dev origin).
+origins; defaults to this server's own localhost origins and Vite's dev origin),
+`DATA_FILE` (SQLite path for the durable store; unset means in-memory).
 
 ## Test
 

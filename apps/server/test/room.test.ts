@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
@@ -191,6 +194,29 @@ describe("mmorpg room prototype", () => {
 
     expect(b.welcome.session.playerId).toBe(a.welcome.session.playerId);
     await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "session_replaced"));
+  });
+
+  it("resumes a session and keeps id counters across a restart with a durable store", async () => {
+    const dataFile = join(mkdtempSync(join(tmpdir(), "fbts-server-")), "world.db");
+    server = await startServer({ port: 0, dataFile });
+    const a = await connect(server.port);
+    const token = a.welcome.session.token;
+    const playerId = a.welcome.session.playerId;
+    const characterId = a.welcome.session.characterId;
+    a.ws.close();
+    await server.close();
+    server = undefined;
+
+    server = await startServer({ port: 0, dataFile });
+    const b = await connect(server.port, token);
+    expect(b.welcome.session.playerId).toBe(playerId);
+    expect(b.welcome.session.characterId).toBe(characterId);
+    expect(b.welcome.character.id).toBe(characterId);
+
+    // Counters persisted: the next new identity continues the sequence.
+    const c = await connect(server.port);
+    expect(c.welcome.session.playerId).not.toBe(playerId);
+    expect(c.welcome.session.characterId).not.toBe(characterId);
   });
 
   it("stops a resumed character that was moving", async () => {

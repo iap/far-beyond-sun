@@ -2,11 +2,13 @@
 
 Status: **accepted** (creator direction, accepted on consolidation, 2026-12-16)
 Date: 2026-12-14
-Implementation: boundary accepted; the durable store is not yet landed. The
-server still keeps sessions, characters and id counters in direct in-memory
-maps inside `startServer` — the `Store` interface below is the planned seam,
-not code that exists yet — so a restart still wipes state until the interface,
-the SQLite store and its restart test land.
+Implementation: landed. `apps/server/src/store.ts` holds the `Store`
+interface, an in-memory implementation (default) and a SQLite implementation
+(`node:sqlite`, schema-versioned, no new dependency) selected by
+`dataFile`/`DATA_FILE`. Sessions are keyed by SHA-256 token hash, characters
+and monotonic counters persist, and `test/store.test.ts` plus the room
+restart test cover reopen/resume. Without `DATA_FILE` the server still runs
+fully in memory, as tests do.
 Related: [0001](ADR-0001-authoritative-server.md),
 [../architecture/MMORPG-RUNTIME.md](../architecture/MMORPG-RUNTIME.md),
 [../concepts/far-beyond-the-sun.md](../concepts/far-beyond-the-sun.md)
