@@ -10,14 +10,30 @@ export function shouldSendInput(dx: number, dy: number, lastDx: number, lastDy: 
   return dx !== lastDx || dy !== lastDy || dx !== 0 || dy !== 0;
 }
 
-/** Keyboard state sampled once per frame; the caller decides when to send. */
+/**
+ * Held-key state sampled once per frame; the caller decides when to send.
+ *
+ * A keyup delivered while the tab is hidden, the window blurred, or the host
+ * paused lands nowhere, so the held set is dropped on blur, pagehide and
+ * visibility-to-hidden as well — a phantom held key must never resurrect on
+ * return. Callers additionally `clear()` on host pause.
+ */
 export class Keyboard {
   private readonly keys = new Set<string>();
 
-  constructor(target: Window) {
+  constructor(target: Window, doc: Pick<Document, "addEventListener" | "visibilityState"> = document) {
     target.addEventListener("keydown", (e) => this.keys.add(e.key.toLowerCase()));
     target.addEventListener("keyup", (e) => this.keys.delete(e.key.toLowerCase()));
-    target.addEventListener("blur", () => this.keys.clear());
+    target.addEventListener("blur", () => this.clear());
+    target.addEventListener("pagehide", () => this.clear());
+    doc.addEventListener("visibilitychange", () => {
+      if (doc.visibilityState === "hidden") this.clear();
+    });
+  }
+
+  /** Forget every held key (blur/pagehide/hidden, host pause, caller reset). */
+  clear(): void {
+    this.keys.clear();
   }
 
   dx(): number {

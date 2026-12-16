@@ -56,6 +56,25 @@ function isValidPlayers(value: unknown): value is PlayerSnapshot[] {
   return Array.isArray(value) && value.every((p) => isRecord(p) && typeof p.id === "string" && isFiniteNumber(p.x) && isFiniteNumber(p.y));
 }
 
+function validIdList(value: unknown): PlayerId[] {
+  return Array.isArray(value) ? value.filter((v): v is PlayerId => typeof v === "string") : [];
+}
+
+function validGroups(value: unknown): PlayerId[][] {
+  return Array.isArray(value) ? value.filter((g): g is PlayerId[] => Array.isArray(g)).map(validIdList) : [];
+}
+
+function validInvites(value: unknown): RoomInfo["invites"] {
+  if (!Array.isArray(value)) return [];
+  const invites: RoomInfo["invites"] = [];
+  for (const invite of value) {
+    if (isRecord(invite) && typeof invite.from === "string" && typeof invite.to === "string") {
+      invites.push({ from: invite.from, to: invite.to });
+    }
+  }
+  return invites;
+}
+
 function validAck(value: unknown): Record<PlayerId, number> {
   if (!isRecord(value)) return {};
   const ack: Record<PlayerId, number> = {};
@@ -204,10 +223,20 @@ export class RoomClient {
   }
 
   private handle(msg: ServerMessage): void {
-    if (msg.v !== PROTOCOL_VERSION) {
+    if (!isRecord(msg)) {
+      this.badMessage(); // JSON null/array/scalar frames carry no version to read
+      return;
+    }
+    if (typeof msg.v === "number" && msg.v !== PROTOCOL_VERSION) {
       this.canRetry = false;
       this.handlers.onStatus("protocol mismatch");
       this.ws?.close();
+      return;
+    }
+    if (msg.v !== PROTOCOL_VERSION) {
+      // Missing/garbled version: drop this frame only. One junk frame must
+      // neither close the socket nor permanently disable reconnecting.
+      this.badMessage();
       return;
     }
     // Version alone does not make a payload safe to dereference: a malformed
@@ -234,8 +263,6 @@ export class RoomClient {
       if (
         !isRecord(msg.room) ||
         typeof msg.room.id !== "string" ||
-        !Array.isArray(msg.room.players) ||
-        !msg.room.players.every((p) => typeof p === "string") ||
         !isRecord(msg.snapshot) ||
         !isValidPlayers(msg.snapshot.players) ||
         !isFiniteNumber(msg.tick)
@@ -243,7 +270,26 @@ export class RoomClient {
         this.badMessage();
         return;
       }
-      this.handlers.onRoom(msg.room, { tick: msg.tick, players: msg.snapshot.players, ack: {}, receivedAt: performance.now() });
+      // Sanitise instead of dereferencing: main.ts filters room.invites and
+      // the renderer reads kind/beacon unconditionally, so garbage there
+      // must degrade to empty defaults, not throw in the socket handler.
+      const beacon =
+        isRecord(msg.room.beacon) && isFiniteNumber(msg.room.beacon.x) && isFiniteNumber(msg.room.beacon.y) && isFiniteNumber(msg.room.beacon.radius)
+          ? { x: msg.room.beacon.x, y: msg.room.beacon.y, radius: msg.room.beacon.radius }
+          : undefined;
+      const room: RoomInfo = {
+        id: msg.room.id,
+        kind: msg.room.kind === "activity" ? "activity" : "hub",
+        players: validIdList(msg.room.players),
+        groups: validGroups(msg.room.groups),
+        invites: validInvites(msg.room.invites),
+        ...(isFiniteNumber(msg.room.endsAtTick) ? { endsAtTick: msg.room.endsAtTick } : {}),
+        ...(beacon ? { beacon } : {}),
+      };
+      this.handlers.onRoom(room, { tick: msg.tick, players: msg.snapshot.players, ack: {}, receivedAt: performance.now() });
+    } else if (msg.t === "pong") {
+      // Valid frame with nothing for the UI to do (this client sends no pings).
+      return;
     } else if (msg.t === "snapshot") {
       if (!isFiniteNumber(msg.tick) || !isValidPlayers(msg.players)) {
         this.badMessage();

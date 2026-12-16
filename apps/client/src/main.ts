@@ -22,14 +22,25 @@ void platform.init();
 
 // The renderer and the frame loop start before any network call: OpenGame's
 // review sandbox has no internet and the first frame must still draw.
-const renderer = new ArenaRenderer(canvas);
-const keyboard = new Keyboard(window);
+let renderer: ArenaRenderer | undefined;
+const keyboard = new Keyboard(window, document);
 const predictor = new LocalPredictor();
 let predictorRoomId: string | undefined;
 let me: string | undefined;
 let characterName = "";
 let status = "";
 let room: RoomInfo | undefined;
+
+// WebGL has no fallback in three (r187 is WebGL2-only): a construction
+// failure must degrade to a readable HUD note with chat/network alive,
+// never abort the module to a blank canvas.
+let webglFailed = false;
+try {
+  renderer = new ArenaRenderer(canvas);
+} catch (error) {
+  webglFailed = true;
+  console.error(`WebGL unavailable, 3D view disabled: ${String(error)}`);
+}
 
 /**
  * The server address is baked in at build time from `VITE_WS_URL` (see
@@ -84,6 +95,7 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     status = "";
     predictor.reset();
     predictorRoomId = undefined;
+    renderer?.reset(); // never interpolate across a reconnect gap, same room or not
   },
   onRoom(next, snapshot) {
     room = next;
@@ -91,13 +103,13 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
       predictor.reset();
       predictorRoomId = next.id;
     }
-    renderer.setRoom(next);
-    renderer.push(snapshot);
+    renderer?.setRoom(next);
+    renderer?.push(snapshot);
     updateControls();
     log(`-- ${next.kind} ${next.id} · ${next.players.length} player(s) --`);
   },
   onSnapshot(snapshot) {
-    renderer.push(snapshot);
+    renderer?.push(snapshot);
     if (me) {
       const mine = snapshot.players.find((p) => p.id === me);
       // ack may be absent on room snapshots ({}): only reconcile when the
@@ -141,39 +153,60 @@ let hostPaused = false;
 let hostMuted = false;
 platform.onPause((paused) => {
   hostPaused = paused;
-  if (!paused) {
-    // Resume without a backlog burst: forget the last direction so a key still
-    // held resends once, cleanly, instead of replaying stale input.
-    lastDx = 0;
-    lastDy = 0;
-    lastSent = 0;
+  if (paused) {
+    // Stop at the source. The server keeps the last direction while we are
+    // paused (tab-hidden is a pause), so without an explicit release the
+    // character walks on unattended — scoring beacon ticks AFK — and both
+    // server and predictor keep integrating it. Send (0,0) now and feed it
+    // to the predictor like any other sent input.
+    const seq = client.sendInput(0, 0);
+    if (seq !== undefined) predictor.onSent(seq, 0, 0, performance.now());
+    keyboard.clear();
   }
+  // Both transitions forget the last direction: on resume a still-held key
+  // resends once, cleanly; a key released while paused needs nothing (the
+  // pause release above already stopped the character).
+  lastDx = 0;
+  lastDy = 0;
+  lastSent = 0;
 });
 platform.onMute((muted) => {
   hostMuted = muted;
 });
 
+let lastHudText = "";
+
 function frame(now: number): void {
-  // Any focused form control owns the keyboard: arrows in the target select
-  // must not also move the character.
-  const focus = document.activeElement;
-  const typing = focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement;
-  const dx = typing ? 0 : keyboard.dx();
-  const dy = typing ? 0 : keyboard.dy();
-  if (!hostPaused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
-    const seq = client.sendInput(dx, dy);
-    if (seq !== undefined) predictor.onSent(seq, dx, dy, now);
-    lastSent = now;
-    lastDx = dx;
-    lastDy = dy;
-  }
-  renderer.update(now, me, predictor.advance(now));
-  platform.ready(); // first playable frame drawn; the adapter forwards once
-  const player = platform.player();
-  const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
-  hud.textContent = `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"} · ${who}${hostPaused ? " · paused" : ""}${hostMuted ? " · muted" : ""}`;
+  // Schedule the next frame first: one exception anywhere below must never
+  // freeze the loop permanently (that was a screen-of-death failure mode).
   requestAnimationFrame(frame);
+  try {
+    // Any focused form control owns the keyboard: arrows in the target select
+    // must not also move the character.
+    const focus = document.activeElement;
+    const typing = focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement;
+    const dx = typing ? 0 : keyboard.dx();
+    const dy = typing ? 0 : keyboard.dy();
+    if (!hostPaused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
+      const seq = client.sendInput(dx, dy);
+      if (seq !== undefined) predictor.onSent(seq, dx, dy, now);
+      lastSent = now;
+      lastDx = dx;
+      lastDy = dy;
+    }
+    renderer?.update(now, me, predictor.advance(now));
+    platform.ready(); // first playable frame drawn; the adapter forwards once
+    const player = platform.player();
+    const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
+    const hudText = `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"} · ${who}${webglFailed ? " · no 3D view (WebGL unavailable)" : ""}${hostPaused ? " · paused" : ""}${hostMuted ? " · muted" : ""}`;
+    if (hudText !== lastHudText) {
+      hud.textContent = hudText;
+      lastHudText = hudText;
+    }
+  } catch (error) {
+    console.error(`frame failed: ${String(error)}`);
+  }
 }
 requestAnimationFrame(frame);
 
-window.addEventListener("resize", () => renderer.resize(canvas));
+window.addEventListener("resize", () => renderer?.resize(canvas));

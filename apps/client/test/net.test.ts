@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PROTOCOL_VERSION } from "@far-beyond-the-sun/engine";
+import { PROTOCOL_VERSION, type RoomInfo } from "@far-beyond-the-sun/engine";
 import { RoomClient, type RoomClientHandlers } from "../src/net";
 
 const TOKEN_KEY = "far-beyond-the-sun-token";
@@ -203,6 +203,49 @@ describe("RoomClient malformed server messages", () => {
     expect(handlers.onSnapshot).toHaveBeenCalledTimes(1);
     const snapshot = (handlers.onSnapshot.mock.calls[0] as [{ ack: Record<string, number> }])[0];
     expect(snapshot.ack).toEqual({});
+  });
+
+  it("drops null and version-less frames without closing or disabling retry", () => {
+    vi.useFakeTimers();
+    const { ws } = connectAndWelcome();
+    vi.clearAllMocks();
+    expect(() => ws.simulateMessage("null")).not.toThrow();
+    expect(() => ws.simulateMessage({ t: "snapshot", tick: 1, players: [] })).not.toThrow(); // no v at all
+    expect(handlers.onSnapshot).not.toHaveBeenCalled();
+    expect(ws.closed).toBe(false);
+
+    const before = FakeWebSocket.instances.length;
+    ws.simulateClose();
+    vi.advanceTimersByTime(1000);
+    expect(FakeWebSocket.instances.length).toBe(before + 1); // retry still alive
+  });
+
+  it("ignores pong frames instead of reporting them as bad messages", () => {
+    const { ws } = connectAndWelcome();
+    vi.clearAllMocks();
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "pong", ts: 123 });
+    expect(handlers.onStatus).not.toHaveBeenCalledWith("bad message from server");
+  });
+
+  it("sanitises a room message with garbage invites/groups/kind instead of throwing downstream", () => {
+    const { ws } = connectAndWelcome();
+    vi.clearAllMocks();
+    expect(() =>
+      ws.simulateMessage({
+        v: PROTOCOL_VERSION,
+        t: "room",
+        tick: 3,
+        room: { id: "hub-1", kind: "weird", players: ["p_1", 42], groups: null, invites: "garbage", beacon: { x: "no" } },
+        snapshot: { tick: 3, players: [{ id: "p_1", x: 1, y: 2 }] },
+      }),
+    ).not.toThrow();
+    expect(handlers.onRoom).toHaveBeenCalledTimes(1);
+    const roomArg = (handlers.onRoom.mock.calls[0] as [RoomInfo])[0];
+    expect(roomArg.kind).toBe("hub");
+    expect(roomArg.players).toEqual(["p_1"]);
+    expect(roomArg.groups).toEqual([]);
+    expect(roomArg.invites).toEqual([]);
+    expect(roomArg.beacon).toBeUndefined();
   });
 
   it("drops a welcome without a usable session and stays unauthenticated", () => {
