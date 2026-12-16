@@ -57,6 +57,8 @@ const SWEEP_EVERY_MS = 15_000;
 const DEFAULT_MAX_CONNECTIONS = 256;
 const DEFAULT_MAX_CONNECTIONS_PER_IP = 8;
 const DEFAULT_MAX_MESSAGES_PER_SECOND = 120;
+/** A rotated-away token stays valid this long: the client stores the new one from `welcome`. */
+const DEFAULT_TOKEN_GRACE_MS = 2 * 60 * 1000;
 /** Bounded retries for a failed award transaction before the xp is given up (and logged). */
 const MAX_AWARD_RETRIES = 3;
 /** Finished activity logs kept for audit after their room is deleted. */
@@ -95,6 +97,8 @@ export interface StartOptions {
   trustProxy?: number;
   /** Messages one socket may send per second (any content, any auth state). */
   maxMessagesPerSecond?: number;
+  /** How long a rotated-away token stays valid, so a lost `welcome` is recoverable. */
+  tokenGraceMs?: number;
   /** Sweeper interval. Tests shorten it to exercise capacity eviction. */
   sweepIntervalMs?: number;
 }
@@ -136,6 +140,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const maxConnectionsPerIp = opts.maxConnectionsPerIp ?? DEFAULT_MAX_CONNECTIONS_PER_IP;
   const trustProxy = Math.max(0, Math.floor(opts.trustProxy ?? 0));
   const maxMessagesPerSecond = opts.maxMessagesPerSecond ?? DEFAULT_MAX_MESSAGES_PER_SECOND;
+  const tokenGraceMs = opts.tokenGraceMs ?? DEFAULT_TOKEN_GRACE_MS;
   const sweepIntervalMs = opts.sweepIntervalMs ?? SWEEP_EVERY_MS;
 
   const hub = createHub();
@@ -297,7 +302,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
    * rows forever or evict real players' credentials ahead of its own.
    */
   function dropStoredSession(tokenHash: string, playerId: PlayerId, characterId: CharacterId): void {
-    if (isNeverPlayed(store.loadCharacter(characterId))) {
+    // A token in its rotation grace window shares its character with the
+    // rotated session: deleting the character for one row would break the
+    // other, possibly live, session.
+    const referencedElsewhere = store.listSessions().some((s) => s.tokenHash !== tokenHash && s.session.characterId === characterId);
+    if (!referencedElsewhere && isNeverPlayed(store.loadCharacter(characterId))) {
       store.transaction(() => {
         store.revokeSession(tokenHash);
         store.deleteCharacter(characterId);
@@ -699,6 +708,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         fail(ws, "token_expired", "the session expired; reconnect without a token");
         return undefined;
       }
+      // Check the character before anything rotates: a session whose
+      // character is gone can never be used (e.g. the row was quarantined as
+      // corrupt), so answer invalid_token now and leave no grace row behind.
+      if (!store.loadCharacter(stored.session.characterId)) {
+        store.revokeSession(hashToken(token));
+        if (live && live.ws === undefined) sessionByPlayer.delete(stored.session.playerId);
+        fail(ws, "invalid_token", "session has no character");
+        return undefined;
+      }
       // Rehydrate the runtime record (the presented token is the plaintext).
       rec = live ?? { session: { ...stored.session, token }, expiresAt: stored.expiresAt };
       if (!live) sessionByPlayer.set(stored.session.playerId, rec);
@@ -719,8 +737,26 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     // session must stay unbound so the sweeper can still expire it. Binding
     // first (the old order) leaked a session chained to a dead socket forever
     // when touchSession failed, because the close handler then returned early.
-    rec.expiresAt = Date.now() + sessionTtlMs;
-    store.touchSession(hashToken(rec.session.token), rec.expiresAt, rec.session.roomId);
+    //
+    // The token rotates on every resume, atomically: a leaked bearer token
+    // dies as soon as the real owner reconnects, instead of staying valid
+    // forever on a sliding expiry. The presented token keeps a short grace
+    // window, so a client that loses the `welcome` carrying the new token can
+    // still recover instead of orphaning its character.
+    const expiresAt = Date.now() + sessionTtlMs;
+    rec.expiresAt = expiresAt;
+    if (token !== undefined) {
+      const previous = rec.session;
+      const rotated: Session = { ...previous, token: randomBytes(32).toString("base64url") };
+      store.transaction(() => {
+        store.touchSession(hashToken(token), Date.now() + tokenGraceMs, previous.roomId);
+        store.createSession(hashToken(rotated.token), rotated, expiresAt);
+      });
+      rec.session = rotated;
+    } else {
+      // Fresh identity: its session was just created with the same expiry.
+      store.touchSession(hashToken(rec.session.token), expiresAt, rec.session.roomId);
+    }
     if (rec.ws && rec.ws !== ws) {
       const old = rec.ws;
       rec.ws = ws; // bind before telling the old socket: its close handler must see a new owner
@@ -847,11 +883,17 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         clearTimeout(helloTimer);
         const character = store.loadCharacter(rec.session.characterId);
         if (!character) {
-          // A session without its character can never be used (e.g. the row
-          // was quarantined as corrupt). Revoke it and answer invalid_token
-          // so the client clears the dead credential and starts fresh,
+          // Defensive: the character existed before rotation (checked in
+          // handleHello) but vanished in between. Revoke the rotated token
+          // and the presented one (now in its grace window) together, and
+          // answer invalid_token so the client clears the dead credential
           // instead of retrying it forever.
-          store.revokeSession(hashToken(rec.session.token));
+          const rotatedHash = hashToken(rec.session.token);
+          const presentedToken = parsed.token;
+          store.transaction(() => {
+            store.revokeSession(rotatedHash);
+            if (presentedToken !== undefined) store.revokeSession(hashToken(presentedToken));
+          });
           if (sessionByPlayer.get(playerId) === rec) sessionByPlayer.delete(playerId);
           fail(ws, "invalid_token", "session has no character");
           return;

@@ -7,7 +7,9 @@ send intent only.
 ## What it does
 
 - Issues an opaque session token on `hello`, resumes a session by token, and
-  replaces an older connection that reuses one.
+  replaces an older connection that reuses one. The token rotates on every
+  resume (the previous one keeps a short grace window so a lost `welcome` is
+  recoverable), so a leaked token dies once the owner reconnects.
 - Keeps a character per player and awards xp when an activity ends, through
   the world-layer `Store` (`src/store.ts`): in-memory by default, durable in
   SQLite when `dataFile`/`DATA_FILE` is set (ADR 0003).
@@ -32,6 +34,8 @@ send intent only.
   chat and command logs remain ephemeral.
 - No matchmaking queue, guilds or trade; grouping is by explicit player id from
   the hub.
+- No absolute token lifetime: expiry is sliding (idle TTL), bounded in value
+  by rotation rather than by age.
 - One activity kind only, and no delta compression or interest management.
   (The client does predict its own player locally and reconciles on ack.)
 - No TLS: put it behind a proxy for `wss` in production.

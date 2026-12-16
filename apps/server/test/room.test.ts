@@ -210,7 +210,52 @@ describe("mmorpg room prototype", () => {
     const b = await connect(server.port, token);
     expect(b.welcome.session.playerId).toBe(a.welcome.session.playerId);
     expect(b.welcome.session.characterId).toBe(a.welcome.session.characterId);
-    expect(b.welcome.session.token).toBe(token);
+    // The token rotates on resume: a leaked token dies when the owner returns.
+    expect(b.welcome.session.token).not.toBe(token);
+    // ...and the rotated token is the one that resumes next.
+    b.ws.close();
+    const c = await connect(server.port, b.welcome.session.token);
+    expect(c.welcome.session.characterId).toBe(a.welcome.session.characterId);
+  });
+
+  it("keeps the previous token usable during the rotation grace window", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, tokenGraceMs: 5000, sessionTtlMs: 60_000 });
+    const a = await connect(server.port);
+    const oldToken = a.welcome.session.token;
+    const characterId = a.welcome.session.characterId;
+    a.ws.close();
+    await sleep(50);
+
+    const b = await connect(server.port, oldToken);
+    expect(b.welcome.session.token).not.toBe(oldToken);
+    expect(b.welcome.session.characterId).toBe(characterId);
+    expect(store.listSessions().some((s) => s.tokenHash === hashToken(oldToken))).toBe(true); // grace row kept
+
+    // A client that lost the welcome carrying the new token can still recover.
+    b.ws.close();
+    await sleep(50);
+    const recovered = await connect(server.port, oldToken);
+    expect(recovered.welcome.session.characterId).toBe(characterId);
+  });
+
+  it("expires the rotated-away token after the grace window without losing the character", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, tokenGraceMs: 60, sweepIntervalMs: 25, sessionTtlMs: 60_000 });
+    const a = await connect(server.port);
+    const oldToken = a.welcome.session.token;
+    const characterId = a.welcome.session.characterId;
+    a.ws.close();
+    await sleep(50);
+
+    const b = await connect(server.port, oldToken); // rotates; old row enters grace
+    b.ws.close();
+    await waitFor(() => !store.listSessions().some((s) => s.tokenHash === hashToken(oldToken)));
+    // The rotated session still references the character, so the sweep must not delete it...
+    expect(store.loadCharacter(characterId)).toBeDefined();
+    // ...and the old (possibly leaked) token is dead.
+    const error = await connectExpectError(server.port, oldToken);
+    expect(error.code).toBe("invalid_token");
   });
 
   it("replaces an older connection that reuses the token", async () => {
