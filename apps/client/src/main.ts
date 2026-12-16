@@ -31,9 +31,16 @@ let characterName = "";
 let status = "";
 let room: RoomInfo | undefined;
 
-function wsUrl(): string {
+/**
+ * The server address is baked in at build time from `VITE_WS_URL` (see
+ * `.env.example`). Dev falls back to this host's :8787; a production build
+ * without the variable returns undefined so misconfiguration is visible in
+ * the HUD instead of retrying a wrong host (the game host) forever.
+ */
+function wsUrl(): string | undefined {
   const configured = import.meta.env.VITE_WS_URL as string | undefined;
   if (configured) return configured;
+  if (import.meta.env.PROD) return undefined;
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   return `${scheme}://${location.hostname || "localhost"}:8787`;
 }
@@ -68,7 +75,9 @@ function updateControls(): void {
   );
 }
 
-const client = new RoomClient(wsUrl(), {
+const url = wsUrl();
+if (!url) status = "misconfigured: VITE_WS_URL was not set at build time";
+const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
   onWelcome(session, character) {
     me = session.playerId;
     characterName = `${character.name} lv${character.level}`;
@@ -107,7 +116,7 @@ const client = new RoomClient(wsUrl(), {
     status = next;
   },
 });
-client.connect();
+if (url) client.connect();
 
 chatForm.addEventListener("submit", (event) => {
   event.preventDefault();

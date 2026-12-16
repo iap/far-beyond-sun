@@ -99,6 +99,9 @@ const ARCHETYPES = [{ id: "spark", stats: { hp: 100, damage: 10, speed: SPEED } 
 
 export async function startServer(opts: StartOptions = {}): Promise<RunningServer> {
   const requestedPort = opts.port ?? Number(process.env.PORT ?? 8787);
+  if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+    throw new Error(`invalid port ${requestedPort}: set PORT to an integer between 0 and 65535`);
+  }
   const maxPlayers = opts.maxPlayers ?? HUB_CAPACITY;
   const helloTimeoutMs = opts.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
   const sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
