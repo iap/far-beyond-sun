@@ -2,6 +2,7 @@ import {
   ARENA,
   TICK_HZ,
   addPlayer,
+  spawnEnemy,
   createRoom as createWorld,
   removePlayer,
   type PlayerId,
@@ -12,13 +13,19 @@ import {
 import { SIM_TAG, createCommandLog, record, rotateCommandLog, type CommandLog } from "./command-log";
 
 export const HUB_ID: RoomId = "hub-1";
-export const ACTIVITY_KIND = "spar";
+export type ActivityKind = "spar" | "dungeon";
+export const ACTIVITY_KINDS: readonly ActivityKind[] = ["spar", "dungeon"];
+export const ACTIVITY_KIND: ActivityKind = "spar";
 export const ACTIVITY_CAPACITY = 4;
 export const HUB_CAPACITY = 8;
 /** The beacon sits at the arena center, so it follows the engine's size. */
 export const ARENA_CENTER = ARENA / 2;
 export const BEACON_RADIUS = 80;
 export const ACTIVITY_TICKS = 30 * TICK_HZ;
+/** The dungeon allows a longer fight than the spar round. */
+export const DUNGEON_TICKS = 5 * 60 * TICK_HZ;
+export const DUNGEON_BOSS_HP = 200;
+export const DUNGEON_TRASH_HP = 75;
 export const MAX_ACTIVITIES = 2;
 export const WIN_XP = 100;
 export const LOSE_XP = 25;
@@ -31,7 +38,7 @@ export interface ChatLine {
 }
 
 export interface ActivityState {
-  kind: string;
+  kind: ActivityKind;
   /** In this room's own tick, so the room stays self-contained. */
   endsAtTick: number;
   /** Beacons held, one point per tick inside the beacon. */
@@ -66,19 +73,26 @@ export function createHub(): Room {
   };
 }
 
-export function createActivity(id: RoomId, ticks: number): Room {
+export function createActivity(id: RoomId, ticks: number, kind: ActivityKind = ACTIVITY_KIND): Room {
   const log = createCommandLog(SIM_TAG, TICK_HZ);
-  record(log, { tick: 0, type: "activity_created", activity: ACTIVITY_KIND, endsAtTick: ticks });
+  record(log, { tick: 0, type: "activity_created", activity: kind, endsAtTick: ticks });
+  const world = createWorld();
+  if (kind === "dungeon") {
+    // Content lives here for now; the eventual content pipeline moves it out.
+    spawnEnemy(world, "e_husk_1", "husk", { x: ARENA_CENTER - 160, y: ARENA_CENTER - 140 }, { hp: DUNGEON_TRASH_HP, damage: 8, aggroRadius: 350 });
+    spawnEnemy(world, "e_husk_2", "husk", { x: ARENA_CENTER + 160, y: ARENA_CENTER - 140 }, { hp: DUNGEON_TRASH_HP, damage: 8, aggroRadius: 350 });
+    spawnEnemy(world, "e_warden", "warden", { x: ARENA_CENTER, y: ARENA_CENTER - 220 }, { hp: DUNGEON_BOSS_HP, damage: 15, attackRange: 60, speed: 100 });
+  }
   return {
     id,
     kind: "activity",
-    world: createWorld(),
+    world,
     players: new Set(),
     groups: new Map(),
     invites: new Map(),
     chat: [],
     log,
-    activity: { kind: ACTIVITY_KIND, endsAtTick: ticks, scores: new Map(), finished: false },
+    activity: { kind, endsAtTick: ticks, scores: new Map(), finished: false },
   };
 }
 
@@ -128,10 +142,10 @@ export function roomInfo(room: Room): RoomInfo {
   };
 }
 
-/** One point per tick a player spends inside the beacon. */
+/** One point per tick a player spends inside the beacon (the spar rule). */
 export function scoreActivity(room: Room): void {
   const activity = room.activity;
-  if (!activity) return;
+  if (!activity || activity.kind !== "spar") return;
   for (const playerId of room.players) {
     const p = room.world.players.get(playerId);
     if (!p) continue;
@@ -161,7 +175,13 @@ export function activityWinner(room: Room): PlayerId | undefined {
 }
 
 export function activityFinished(room: Room): boolean {
-  return room.activity !== undefined && room.world.tick >= room.activity.endsAtTick;
+  const activity = room.activity;
+  if (!activity) return false;
+  if (activity.kind === "dungeon") {
+    // Cleared early when every enemy is down; the timer ends an uncleared run.
+    return room.world.enemies.size === 0 || room.world.tick >= activity.endsAtTick;
+  }
+  return room.world.tick >= activity.endsAtTick;
 }
 
 export function groupOf(room: Room, playerId: PlayerId): Set<PlayerId> | undefined {

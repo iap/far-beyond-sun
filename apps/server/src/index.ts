@@ -7,6 +7,7 @@ import {
   PROTOCOL_VERSION,
   SPEED,
   TICK_HZ,
+  attack,
   isClientMessage,
   messageVersion,
   setDirection,
@@ -25,8 +26,9 @@ import { record, type CommandLog } from "./command-log";
 import { InMemoryStore, SqliteStore, hashToken, type Store } from "./store";
 import {
   ACTIVITY_CAPACITY,
-  ACTIVITY_KIND,
+  ACTIVITY_KINDS,
   ACTIVITY_TICKS,
+  DUNGEON_TICKS,
   CHAT_HISTORY,
   HUB_CAPACITY,
   HUB_ID,
@@ -43,6 +45,7 @@ import {
   maybeRotateRoomLog,
   roomInfo,
   scoreActivity,
+  type ActivityKind,
   type ChatLine,
   type Room,
 } from "./rooms";
@@ -455,6 +458,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     activity.finished = true;
     const finishTick = room.world.tick;
     const winner = activityWinner(room);
+    // The dungeon is cooperative: everyone wins together exactly when it was
+    // cleared before the timer. Spar keeps the single highest scorer.
+    const cleared = activity.kind === "dungeon" ? room.world.enemies.size === 0 : undefined;
     // Award every scored participant, including one who disconnected before
     // the end: their credential survives until its TTL (expiry revokes the
     // session, never the character), and the result message is simply not
@@ -470,7 +476,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       try {
         store.transaction(() => {
           for (const playerId of [...activity.scores.keys()].sort()) {
-            const won = playerId === winner;
+            const won = cleared ?? playerId === winner;
             const xp = won ? WIN_XP : LOSE_XP;
             const rec = sessionByPlayer.get(playerId);
             const character = rec ? store.loadCharacter(rec.session.characterId) : undefined;
@@ -503,7 +509,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         tick: finishTick,
         type: "activity_result",
         activity: activity.kind,
-        winner: winner ?? null,
+        winner: cleared !== undefined ? null : (winner ?? null),
         scores: Object.fromEntries([...activity.scores.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
         xp: Object.fromEntries(awards.map((a) => [a.playerId, a.xp] as const)),
       });
@@ -656,13 +662,16 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       sendError(ws, "bad_input", "launch from the hub");
       return;
     }
-    if (activity !== ACTIVITY_KIND) {
+    if (!ACTIVITY_KINDS.includes(activity as ActivityKind)) {
       sendError(ws, "bad_input", `unknown activity: ${activity}`);
       return;
     }
+    const kind = activity as ActivityKind;
     const group = groupOf(room, playerId);
     const members = group ? [...group].sort() : [playerId];
-    let target = [...activities.values()].find((r) => !r.activity?.finished && r.players.size + members.length <= activityCapacity);
+    let target = [...activities.values()].find(
+      (r) => !r.activity?.finished && r.activity?.kind === kind && r.players.size + members.length <= activityCapacity,
+    );
     if (!target) {
       // Finished rooms only hold players waiting for a hub slot: they must not
       // block the launch that frees one.
@@ -672,7 +681,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         return;
       }
       const id = `act-${store.nextId("activity")}`;
-      target = createActivity(id, activityTicks);
+      target = createActivity(id, kind === "dungeon" ? DUNGEON_TICKS : activityTicks, kind);
       activities.set(id, target);
       rooms.set(id, target);
     }
@@ -952,11 +961,22 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       // Separate budgets: a chatty player must not starve their own movement
       // (input is the latency-critical path), and chat cannot use the whole
       // input allowance to grow the command log.
-      const isInput = parsed.t === "input";
+      const isInput = parsed.t === "input" || parsed.t === "attack";
       if (windowLimited(isInput ? inputWindow : socialWindow, playerId, isInput ? MAX_INPUTS_PER_SECOND : MAX_SOCIAL_PER_SECOND)) return;
 
       if (parsed.t === "ping") {
         send(ws, { v: PROTOCOL_VERSION, t: "pong", ts: parsed.ts });
+        return;
+      }
+      if (parsed.t === "attack") {
+        const rec = sessionByPlayer.get(playerId);
+        const room = rec ? rooms.get(rec.session.roomId) : undefined;
+        if (!room) return;
+        // PvE only for now: player-vs-player needs its own consent rules.
+        if (!room.world.enemies.has(parsed.target)) return;
+        if (attack(room.world, playerId, parsed.target)) {
+          record(room.log, { tick: room.world.tick, type: "attack", player: playerId, target: parsed.target });
+        }
         return;
       }
       if (parsed.t === "chat") {
@@ -979,6 +999,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         handleLaunch(ws, playerId, parsed.activity);
         return;
       }
+
+      if (parsed.t !== "input") return; // every other type returned above
 
       // input: monotonic sequence, server-side validated
       const rec = sessionByPlayer.get(playerId);

@@ -6,7 +6,7 @@ import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
 import { InMemoryStore, hashToken } from "../src/store";
 import { PROTOCOL_VERSION, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
-import { activityWinner, createActivity, createHub, joinRoom, leaveRoom, scoreActivity } from "../src/rooms";
+import { activityFinished, activityWinner, createActivity, createHub, joinRoom, leaveRoom, scoreActivity } from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
@@ -593,6 +593,56 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => b.messages.some((m) => m.t === "chat" && m.text === "earlier words"));
   });
 
+  it("runs a cooperative dungeon: enemies spawn, attacks land, clearing wins for everyone", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    const b = await connect(server.port);
+    const me = a.welcome.session.playerId;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: b.welcome.session.playerId }));
+    await waitFor(() => b.messages.some((m) => m.t === "room" && m.room.invites.length === 1));
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: me }));
+    await waitFor(() => a.messages.some((m) => m.t === "room" && m.room.groups.length === 1));
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "dungeon" }));
+    await waitFor(() => [...a.messages].reverse().find((m) => m.t === "room")?.room.kind === "activity");
+    const entered = [...a.messages].reverse().find((m) => m.t === "room");
+    if (entered?.t !== "room") throw new Error("no room message");
+    expect(entered.snapshot.enemies.map((e) => e.kind).sort()).toEqual(["husk", "husk", "warden"]);
+    // Wait for the first activity snapshot: the hub's last one has no enemies,
+    // and the kill loop below judges from `latest(a)`.
+    await waitFor(() => (latest(a)?.enemies.length ?? 0) > 0, 5000);
+
+    // Enemies chase; attack when in range. Cooldown means some swings miss.
+    const inRange = (target: string): boolean => {
+      const snap = latest(a);
+      const mine = snap?.players.find((p) => p.id === me);
+      const enemy = snap?.enemies.find((e) => e.id === target);
+      return mine !== undefined && enemy !== undefined && Math.hypot(enemy.x - mine.x, enemy.y - mine.y) <= 70;
+    };
+    const kill = async (target: string): Promise<void> => {
+      for (let guard = 0; guard < 60; guard++) {
+        if (!latest(a)?.enemies.some((e) => e.id === target)) return;
+        if (inRange(target)) a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target }));
+        await sleep(300);
+      }
+      throw new Error(`${target} did not die`);
+    };
+    await kill("e_husk_1");
+    await kill("e_husk_2");
+    await kill("e_warden");
+    // Every enemy hp the clients were shown: the boss really lost hp, not just vanished.
+    const wardenHps = a.messages.flatMap((m) => (m.t === "snapshot" ? m.enemies.filter((e) => e.id === "e_warden").map((e) => e.hp) : []));
+    expect(wardenHps.length).toBeGreaterThan(0);
+    expect(Math.min(...wardenHps)).toBeLessThan(200);
+
+    await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 15000);
+    const resultA = a.messages.find((m) => m.t === "result")!;
+    const resultB = b.messages.find((m) => m.t === "result")!;
+    expect(resultA.won).toBe(true);
+    expect(resultB.won).toBe(true);
+    expect([resultA.xp, resultB.xp]).toEqual([100, 100]);
+  }, 90000);
+
   it("launches a group into an activity and returns to the hub with xp", async () => {
     server = await startServer({ port: 0, activityTicks: 90 });
     const a = await connect(server.port);
@@ -749,6 +799,19 @@ describe("mmorpg room prototype", () => {
     room.activity!.scores.set("p_2", 3);
     leaveRoom(room, "p_1");
     expect(activityWinner(room)).toBe("p_1");
+  });
+
+  it("a dungeon finishes when cleared or when its timer ends", () => {
+    const dungeon = createActivity("act-d", 600, "dungeon");
+    expect(dungeon.world.enemies.size).toBeGreaterThan(0);
+    expect(activityFinished(dungeon)).toBe(false);
+    dungeon.world.enemies.clear();
+    expect(activityFinished(dungeon)).toBe(true);
+
+    const timed = createActivity("act-t", 60, "dungeon");
+    expect(activityFinished(timed)).toBe(false);
+    timed.world.tick = 60;
+    expect(activityFinished(timed)).toBe(true);
   });
 
   it("steps three rooms with sixteen players under the 8 ms p99 budget", () => {

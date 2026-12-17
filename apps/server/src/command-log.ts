@@ -24,6 +24,7 @@ export type LogInput =
   | { tick: number; type: "join"; player: PlayerId }
   | { tick: number; type: "leave"; player: PlayerId }
   | { tick: number; type: "input"; player: PlayerId; seq: number; dx: number; dy: number }
+  | { tick: number; type: "attack"; player: PlayerId; target: string }
   | { tick: number; type: "activity_created"; activity: string; endsAtTick: number }
   | {
       tick: number;
