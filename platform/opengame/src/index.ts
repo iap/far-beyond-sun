@@ -122,10 +122,16 @@ function warnIfFailed(op: string, result: unknown): void {
   }
 }
 
-export function createPlatform(runtime: OpenGameRuntime | null = getRuntime()): Platform {
-  let currentPlayer: OpenGamePlayer = normalizePlayer(runtime?.player);
+export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
+  // An explicit runtime wins, `null` forces the offline path, and `undefined`
+  // resolves per call so a late-injected global is still seen - the promise
+  // `getRuntime` documents.
+  const forced = runtime;
+  const current = (): OpenGameRuntime | undefined => (forced === null ? undefined : (forced ?? getRuntime()));
+
+  let currentPlayer: OpenGamePlayer = normalizePlayer(current()?.player);
   let currentPaused = false;
-  let currentMuted = runtime?.audio?.muted === true;
+  let currentMuted = current()?.audio?.muted === true;
   let readySent = false;
   let initPromise: Promise<void> | undefined;
 
@@ -176,37 +182,41 @@ export function createPlatform(runtime: OpenGameRuntime | null = getRuntime()): 
 
   /** Re-read the snapshot fields, for runtimes whose subscriptions have not fired yet. */
   function syncSnapshots(): void {
-    if (!runtime) return;
-    setPlayer(runtime.player);
-    if (typeof runtime.audio?.muted === "boolean") setMuted(runtime.audio.muted);
+    const rt = current();
+    if (!rt) return;
+    setPlayer(rt.player);
+    if (typeof rt.audio?.muted === "boolean") setMuted(rt.audio.muted);
   }
 
   return {
-    available: runtime !== null,
+    get available() {
+      return current() !== undefined;
+    },
 
     init() {
       initPromise ??= (async () => {
-        if (!runtime) return;
+        const rt = current();
+        if (!rt) return;
         let started: Promise<Environment> | undefined;
         try {
-          started = runtime.init?.();
+          started = rt.init?.();
         } catch {
           started = undefined;
         }
         // Subscribe synchronously after calling init(), before awaiting it:
         // identity arrives during load, and only the await waits for it.
         try {
-          runtime.player?.onChange?.((player) => setPlayer(player));
+          rt.player?.onChange?.((player) => setPlayer(player));
         } catch {
           // Keep the snapshot path; a runtime without onChange still works.
         }
         try {
-          runtime.onPause?.((paused) => setPaused(paused === true));
+          rt.onPause?.((paused) => setPaused(paused === true));
         } catch {
           // Pause stays unknown (false): rendering is never gated on it here.
         }
         try {
-          runtime.audio?.onHostMute?.((muted) => setMuted(muted === true));
+          rt.audio?.onHostMute?.((muted) => setMuted(muted === true));
         } catch {
           // Mute stays at the snapshot value.
         }
@@ -222,10 +232,11 @@ export function createPlatform(runtime: OpenGameRuntime | null = getRuntime()): 
     },
 
     ready() {
-      if (!runtime || readySent) return;
+      const rt = current();
+      if (!rt || readySent) return;
       readySent = true;
       try {
-        runtime.ready?.();
+        rt.ready?.();
       } catch {
         // Reporting readiness must never break the first frame.
       }
@@ -240,32 +251,34 @@ export function createPlatform(runtime: OpenGameRuntime | null = getRuntime()): 
     },
 
     inviteCode() {
-      const code = runtime?.invite?.code;
+      const code = current()?.invite?.code;
       return typeof code === "string" && code.length > 0 ? code : undefined;
     },
 
     inviteLink(code) {
       if (!code) return undefined;
       try {
-        return runtime?.invite?.link?.(code) ?? undefined;
+        return current()?.invite?.link?.(code) ?? undefined;
       } catch {
         return undefined;
       }
     },
 
     async unlock(achievementId) {
-      if (!runtime) return;
+      const rt = current();
+      if (!rt) return;
       try {
-        warnIfFailed("achievement unlock", await runtime.achievements?.unlock?.(achievementId));
+        warnIfFailed("achievement unlock", await rt.achievements?.unlock?.(achievementId));
       } catch (error) {
         console.warn(`[opengame] achievement unlock failed: ${String(error)}`);
       }
     },
 
     async submitScore(key, score, metadata) {
-      if (!runtime) return;
+      const rt = current();
+      if (!rt) return;
       try {
-        const board = runtime.leaderboard?.(key);
+        const board = rt.leaderboard?.(key);
         warnIfFailed("leaderboard submit", await board?.submit?.(score, metadata));
       } catch (error) {
         console.warn(`[opengame] leaderboard submit failed: ${String(error)}`);

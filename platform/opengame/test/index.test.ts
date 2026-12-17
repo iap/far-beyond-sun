@@ -210,6 +210,23 @@ describe("createPlatform with a fake og", () => {
   });
 });
 
+describe("late runtime injection", () => {
+  it("resolves the runtime per call, so a global injected after createPlatform is seen", async () => {
+    const platform = createPlatform(); // no global yet: the bundled SDK answers
+    (globalThis as { og?: unknown }).og = fakeOg(); // injected afterwards
+    await platform.init();
+    expect(platform.player().handle).toBe("ada");
+  });
+
+  it("createPlatform(null) stays offline even when a global exists", async () => {
+    (globalThis as { og?: unknown }).og = fakeOg();
+    const offline = createPlatform(null);
+    expect(offline.available).toBe(false);
+    await offline.init();
+    expect(offline.player()).toEqual(GUEST);
+  });
+});
+
 describe("getRuntime", () => {
   it("prefers an injected global og over the bundled SDK", () => {
     const og = fakeOg();
