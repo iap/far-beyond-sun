@@ -20,7 +20,12 @@ export const ACTIVITY_CAPACITY = 4;
 export const HUB_CAPACITY = 8;
 /** The beacon sits at the arena center, so it follows the engine's size. */
 export const ARENA_CENTER = ARENA / 2;
-export const BEACON_RADIUS = 80;
+/**
+ * Smaller than the 60-unit spawn offset on purpose: a player who never moves
+ * must not score, or the spar decides itself (everyone tied inside, winner by
+ * sorted id). Contesting the middle is the activity.
+ */
+export const BEACON_RADIUS = 40;
 export const ACTIVITY_TICKS = 30 * TICK_HZ;
 /** The dungeon allows a longer fight than the spar round. */
 export const DUNGEON_TICKS = 5 * 60 * TICK_HZ;

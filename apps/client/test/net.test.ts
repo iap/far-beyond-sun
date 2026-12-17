@@ -256,12 +256,20 @@ describe("RoomClient malformed server messages", () => {
       t: "snapshot",
       tick: 5,
       players: [{ id: "p_1", x: 10, y: 20, hp: 100, maxHp: 100 }],
-      enemies: [{ id: "e_1", kind: "husk", x: 1, y: 2, hp: 50 }, { id: 7, kind: "husk" }, null],
+      enemies: [
+        { id: "e_1", kind: "husk", x: 1, y: 2, hp: 50, strike: { x: 3, y: 4, atTick: 99 } },
+        { id: "e_2", kind: "husk", x: 5, y: 6, hp: 40, strike: { x: "no", y: 4, atTick: 99 } },
+        { id: 7, kind: "husk" },
+        null,
+      ],
       ack: {},
     });
     expect(handlers.onSnapshot).toHaveBeenCalledTimes(1);
     const snapshot = (handlers.onSnapshot.mock.calls[0] as [{ enemies: unknown[] }])[0];
-    expect(snapshot.enemies).toEqual([{ id: "e_1", kind: "husk", x: 1, y: 2, hp: 50 }]);
+    expect(snapshot.enemies).toEqual([
+      { id: "e_1", kind: "husk", x: 1, y: 2, hp: 50, strike: { x: 3, y: 4, atTick: 99 } },
+      { id: "e_2", kind: "husk", x: 5, y: 6, hp: 40 }, // malformed strike dropped, enemy kept
+    ]);
   });
 
   it("drops a welcome without a usable session and stays unauthenticated", () => {

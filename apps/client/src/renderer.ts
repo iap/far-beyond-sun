@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { ARENA, type EnemySnapshot, type PlayerId, type PlayerSnapshot } from "@far-beyond-the-sun/engine";
+import { ARENA, TELEGRAPH_RADIUS, TELEGRAPH_WINDUP_TICKS, type EnemySnapshot, type PlayerId, type PlayerSnapshot } from "@far-beyond-the-sun/engine";
 import { cameraDistance } from "./camera";
 
 const MAX_PLAYERS = 32;
@@ -51,6 +51,11 @@ export class ArenaRenderer {
   private readonly instances: THREE.InstancedMesh;
   private readonly enemyInstances: THREE.InstancedMesh;
   private readonly enemyById = new Map<string, EnemySnapshot>();
+  private readonly telegraphs: THREE.InstancedMesh;
+  private readonly flat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+  private readonly position = new THREE.Vector3();
+  private readonly scale = new THREE.Vector3();
+  private readonly telegraphColor = new THREE.Color();
   private readonly beacon: THREE.Mesh;
   private readonly matrix = new THREE.Matrix4();
   private readonly color = new THREE.Color();
@@ -100,6 +105,12 @@ export class ArenaRenderer {
     this.enemyInstances.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < MAX_ENEMIES; i++) this.enemyInstances.setColorAt(i, this.color.set(0xef4444));
     this.scene.add(this.enemyInstances);
+
+    const telegraphGeometry = new THREE.RingGeometry(0.94, 1, 48);
+    const telegraphMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false });
+    this.telegraphs = new THREE.InstancedMesh(telegraphGeometry, telegraphMaterial, MAX_ENEMIES);
+    this.telegraphs.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.telegraphs);
 
     this.camera = new THREE.PerspectiveCamera(55, 1, 10, 20000);
     this.resize(canvas);
@@ -189,6 +200,20 @@ export class ArenaRenderer {
     for (; ei < MAX_ENEMIES; ei++) this.enemyInstances.setMatrixAt(ei, this.matrix);
     this.enemyInstances.instanceMatrix.needsUpdate = true;
 
+    // Telegraphed strikes: the locked danger circle, yellow at wind-up start
+    // warming to red as the hit lands. Without it, dodging is blind.
+    let ti = 0;
+    for (const e of next.enemies) {
+      if (!e.strike) continue;
+      const progress = Math.min(Math.max(1 - (e.strike.atTick - next.tick) / TELEGRAPH_WINDUP_TICKS, 0), 1);
+      this.placeTelegraph(ti++, e.strike.x, e.strike.y, progress);
+      if (ti >= MAX_ENEMIES) break;
+    }
+    this.matrix.makeScale(0, 0, 0);
+    for (; ti < MAX_ENEMIES; ti++) this.telegraphs.setMatrixAt(ti, this.matrix);
+    this.telegraphs.instanceMatrix.needsUpdate = true;
+    if (this.telegraphs.instanceColor) this.telegraphs.instanceColor.needsUpdate = true;
+
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -218,6 +243,16 @@ export class ArenaRenderer {
 
   private pick(target: number): { prev: RenderSnapshot; next: RenderSnapshot; alpha: number } {
     return pickSnapshot(this.snapshots, target);
+  }
+
+  private placeTelegraph(index: number, x: number, y: number, progress: number): void {
+    if (index >= MAX_ENEMIES) return;
+    this.position.set(x - ARENA / 2, 3, y - ARENA / 2);
+    this.scale.setScalar(TELEGRAPH_RADIUS);
+    this.matrix.compose(this.position, this.flat, this.scale);
+    this.telegraphs.setMatrixAt(index, this.matrix);
+    // Hue 0.12 (amber) -> 0 (red) as the strike lands.
+    this.telegraphs.setColorAt(index, this.telegraphColor.setHSL(0.12 * (1 - progress), 1, 0.55));
   }
 
   private placeEnemy(index: number, x: number, y: number): void {
