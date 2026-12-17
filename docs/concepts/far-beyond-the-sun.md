@@ -205,7 +205,8 @@ type ServerMessage =
   time to first loop (metric 1), replay equality and p99 tick (metric 2),
   second-activity rate over at least 10 test sessions (metric 3), and p95
   input-to-visual latency plus the share of rollback frames (kill criterion
-  2). Replay equality runs in CI; the rest is recorded in a short report.
+  2). Replay equality runs in CI; the rest is recorded in
+  [slice-1](../reports/slice-1.md).
 - **Timebox:** one milestone (about four weeks). Then promote, reshape or
   kill against the criteria above.
 

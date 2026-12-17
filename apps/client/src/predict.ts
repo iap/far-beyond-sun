@@ -42,6 +42,26 @@ export function integrate(pos: Position, dx: number, dy: number, dtSeconds: numb
   return { x: clamp(pos.x + dir.x * SPEED * dtSeconds), y: clamp(pos.y + dir.y * SPEED * dtSeconds) };
 }
 
+/**
+ * Correction distance (world units) below which a reconciliation is not
+ * visible to the player. Kill criterion 2 counts a reconciliation as a
+ * rollback only when it exceeds this threshold, so a sub-pixel snap does not
+ * inflate the rollback rate.
+ */
+export const ROLLBACK_EPSILON = 0.5;
+
+/** Per-predictor reconciliation counters, read by the ?debug HUD. */
+export interface PredictorStats {
+  /** Snapshots reconciled against an existing prediction. */
+  reconciliations: number;
+  /** Reconciliations whose correction exceeded {@link ROLLBACK_EPSILON}. */
+  rollbacks: number;
+  /** Largest correction distance seen, in world units. */
+  maxCorrection: number;
+  /** Mean correction distance over every reconciliation, in world units. */
+  meanCorrection: number;
+}
+
 /** Upper bound on one advance, so a backgrounded tab cannot teleport on return. */
 const MAX_ADVANCE_MS = 250;
 
@@ -50,12 +70,20 @@ export class LocalPredictor {
   private pending: SentInput[] = [];
   private dir = { dx: 0, dy: 0 };
   private lastAdvance: number | undefined;
+  private reconciliations = 0;
+  private rollbacks = 0;
+  private maxCorrection = 0;
+  private totalCorrection = 0;
 
   reset(): void {
     this.predicted = undefined;
     this.pending = [];
     this.dir = { dx: 0, dy: 0 };
     this.lastAdvance = undefined;
+    this.reconciliations = 0;
+    this.rollbacks = 0;
+    this.maxCorrection = 0;
+    this.totalCorrection = 0;
   }
 
   /** Record an input that was actually sent (seq assigned by the transport). */
@@ -76,6 +104,7 @@ export class LocalPredictor {
    * the rest from the authoritative position up to the arrival time.
    */
   onSnapshot(x: number, y: number, ackSeq: number, receivedAt: number): void {
+    const before = this.predicted;
     this.pending = this.pending.filter((i) => i.seq > ackSeq);
     let pos: Position = { x, y };
     for (let i = 0; i < this.pending.length; i++) {
@@ -83,8 +112,27 @@ export class LocalPredictor {
       const end = i + 1 < this.pending.length ? this.pending[i + 1].at : receivedAt;
       pos = integrate(pos, input.dx, input.dy, Math.max(0, end - input.at) / 1000);
     }
+    // Measure only once a prediction existed: the first snapshot establishes
+    // the prediction rather than correcting one (kill criterion 2).
+    if (before) {
+      const correction = Math.hypot(pos.x - before.x, pos.y - before.y);
+      this.reconciliations++;
+      this.totalCorrection += correction;
+      if (correction > this.maxCorrection) this.maxCorrection = correction;
+      if (correction > ROLLBACK_EPSILON) this.rollbacks++;
+    }
     this.predicted = pos;
     this.lastAdvance = receivedAt;
+  }
+
+  /** Reconciliation counters for the ?debug HUD (kill criterion 2). */
+  stats(): PredictorStats {
+    return {
+      reconciliations: this.reconciliations,
+      rollbacks: this.rollbacks,
+      maxCorrection: this.maxCorrection,
+      meanCorrection: this.reconciliations === 0 ? 0 : this.totalCorrection / this.reconciliations,
+    };
   }
 
   /**

@@ -101,6 +101,23 @@ describe("combat primitives", () => {
     expect(setPlayerPower(room, "p_a", { maxHp: 0, damage: 1 })).toBe(false); // invalid power refused
   });
 
+  it("damages enemies with character power, not the melee constant", () => {
+    const room = createRoom();
+    const a = addPlayer(room, "p_a");
+    const e = spawnEnemy(room, "e_1", "husk", { x: a.x + 10, y: a.y }, { hp: 500 });
+    expect(setPlayerPower(room, "p_a", { maxHp: 120, damage: 60 })).toBe(true);
+    expect(a.damage).not.toBe(MELEE_DAMAGE); // the two paths must be distinguishable
+    expect(attack(room, "p_a", "e_1")).toBe(true);
+    expect(e.hp).toBe(500 - 60);
+
+    // Default power still deals the melee constant.
+    const room2 = createRoom();
+    const b = addPlayer(room2, "p_b");
+    const e2 = spawnEnemy(room2, "e_2", "husk", { x: b.x + 10, y: b.y }, { hp: 500 });
+    expect(attack(room2, "p_b", "e_2")).toBe(true);
+    expect(e2.hp).toBe(500 - MELEE_DAMAGE);
+  });
+
   it("derives level and stats from xp with one shared curve", () => {
     expect(levelFor(0)).toBe(1);
     expect(levelFor(99)).toBe(1);

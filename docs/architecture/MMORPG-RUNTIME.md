@@ -86,8 +86,9 @@ creator's server (Node)
 - **Phase 3 (in progress):** `apps/server` is the authoritative room, the
   client interpolates remote snapshots and predicts the local player with
   reconciliation against the server's `ack` (`apps/client/src/predict.ts`).
-  Two activity rooms run concurrently; the next step is a second activity
-  *kind*.
+  Two activity rooms run concurrently, and the dungeon kind exists beside the
+  arena spar. The next step is slice evidence: the playtest report and its
+  measurements in [../reports/slice-1.md](../reports/slice-1.md).
 
 The split is earned by a real second consumer (the server); do not add
 packages without one.
