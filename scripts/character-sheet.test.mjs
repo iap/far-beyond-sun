@@ -234,7 +234,8 @@ test("every committed sheet is visually valid: labels inside the canvas, none ov
       const size = Number(attrs.match(/font-size="([\d.]+)"/)?.[1] ?? 15);
       const tracking = Number(attrs.match(/letter-spacing="([\d.]+)"/)?.[1] ?? 0);
       const anchor = attrs.match(/text-anchor="(\w+)"/)?.[1] ?? "start";
-      const label = m[2].replace(/<[^>]+>/g, "");
+      // Visible text = the text nodes between tags, extracted (not sanitised).
+      const label = [...`>${m[2]}<`.matchAll(/>([^<]*)</g)].map((node) => node[1]).join("");
       if (!label.trim()) continue;
       const w = estW(label, size, tracking);
       const rotate = Number(attrs.match(/rotate\((-?[\d.]+)/)?.[1] ?? 0);
