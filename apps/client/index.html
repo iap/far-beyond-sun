@@ -16,14 +16,27 @@
     />
     <title>Far Beyond the Sun</title>
     <style>
+      :root {
+        /* One HUD unit: everything scales from it, nothing from raw viewport width. */
+        --u: clamp(12px, 0.45vw + 0.6vh, 20px);
+        --bg: #050a12;
+        --fg: #cbd5e1;
+        --dim: #7c8ba1;
+        --line: #1e3a5f;
+        --surface: rgba(7, 16, 29, 0.92);
+        --accent: #38bdf8;
+        --danger: #ef4444;
+        --warn: #f59e0b;
+        --good: #22c55e;
+      }
       html,
       body {
         margin: 0;
         height: 100%;
-        background: #050a12;
-        color: #cbd5e1;
+        background: var(--bg);
+        color: var(--fg);
         font:
-          14px system-ui,
+          var(--u) / 1.4 system-ui,
           sans-serif;
         overflow: hidden;
       }
@@ -34,66 +47,228 @@
         height: 100dvh; /* follows mobile toolbars; 100vh is the fallback */
         touch-action: none; /* a drag moves the character, never scrolls the page */
       }
+      [hidden] {
+        display: none !important;
+      }
+      button,
+      select {
+        font: inherit;
+        color: var(--fg);
+        background: #0a1626;
+        border: 1px solid var(--line);
+        border-radius: calc(var(--u) * 0.35);
+        padding: calc(var(--u) * 0.35) calc(var(--u) * 0.7);
+        min-height: 44px; /* touch target */
+      }
+      button:focus-visible,
+      select:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      button:hover:not(:disabled) {
+        background: #122640;
+      }
+      button:active:not(:disabled) {
+        background: #1a3455;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      /* The title is the press that starts play; the world already runs behind it. */
+      #title {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        gap: calc(var(--u) * 0.8);
+        background: rgba(5, 10, 18, 0.55);
+        text-align: center;
+      }
+      #title h1 {
+        margin: 0;
+        font-size: calc(var(--u) * 2.2);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      #title-status {
+        margin: 0;
+        color: var(--dim);
+        min-height: 1.4em;
+        max-width: 80vw;
+      }
       #hud {
         position: fixed;
-        top: 12px;
-        left: 12px;
-        padding: 6px 10px;
-        border: 1px solid #1e3a5f;
-        border-radius: 8px;
-        background: rgba(7, 16, 29, 0.8);
+        top: calc(12px + env(safe-area-inset-top));
+        left: calc(12px + env(safe-area-inset-left));
+        right: calc(12px + env(safe-area-inset-right));
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        pointer-events: none;
         font-variant-numeric: tabular-nums;
+      }
+      #hud span {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 6px 10px;
+        max-width: 45vw;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #hp {
+        position: fixed;
+        left: 50%;
+        transform: translateX(-50%);
+        bottom: calc(16px + env(safe-area-inset-bottom));
+        width: min(320px, 60vw);
+        height: calc(var(--u) * 1.1);
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: var(--surface);
+        overflow: hidden;
+        pointer-events: none;
+        font-variant-numeric: tabular-nums;
+      }
+      #hp-fill {
+        height: 100%;
+        width: 100%;
+        background: var(--good);
+        transition: width 0.15s linear;
+      }
+      #hp-text {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        font-size: calc(var(--u) * 0.8);
+      }
+      #bar {
+        position: fixed;
+        left: calc(12px + env(safe-area-inset-left));
+        bottom: calc(12px + env(safe-area-inset-bottom));
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        max-width: calc(100vw - 24px);
         pointer-events: none;
       }
-      #panel {
-        position: fixed;
-        left: 12px;
-        bottom: 12px;
-        width: 360px;
-        max-width: calc(100vw - 24px);
-        display: grid;
-        gap: 6px;
+      #bar > * {
+        pointer-events: auto;
       }
-      #actions select {
+      #bar select {
         flex: 1;
-        background: #0a1626;
-        color: #cbd5e1;
-        border: 1px solid #1e3a5f;
-        border-radius: 6px;
-        padding: 6px 8px;
-        font-size: 16px; /* under 16px iOS Safari zooms on focus */
-      }
-      button {
-        background: #122640;
-        color: #cbd5e1;
-        border: 1px solid #1e3a5f;
-        border-radius: 6px;
-        padding: 6px 10px;
-        cursor: pointer;
-      }
-      #actions {
-        display: flex;
-        gap: 6px;
+        min-width: 8em;
       }
       #invites {
-        display: flex;
-        flex-wrap: wrap;
+        position: fixed;
+        left: calc(12px + env(safe-area-inset-left));
+        bottom: calc(68px + env(safe-area-inset-bottom));
+        display: grid;
         gap: 6px;
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        pointer-events: none;
+      }
+      #invites li {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 6px;
+        pointer-events: auto;
+      }
+      dialog {
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: #0a1626;
+        color: var(--fg);
+        padding: calc(var(--u) * 1.2);
+        min-width: min(320px, 80vw);
+        text-align: center;
+      }
+      /* Static backdrop: a blurred one over WebGL costs frames (repo rule). */
+      dialog::backdrop {
+        background: rgba(5, 10, 18, 0.6);
+      }
+      dialog h2 {
+        margin: 0 0 calc(var(--u) * 0.5);
+      }
+      dialog p {
+        margin: 0 0 calc(var(--u) * 0.8);
+        color: var(--dim);
+      }
+      #result[data-won="true"] h2 {
+        color: var(--good);
+      }
+      #result[data-won="false"] h2 {
+        color: var(--danger);
+      }
+      #debug {
+        position: fixed;
+        right: 0;
+        bottom: 0;
+        font-size: 10px;
+        color: var(--dim);
+        pointer-events: none;
+        max-width: 60vw;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+          animation: none !important;
+        }
       }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
-    <div id="hud">booting…</div>
-    <div id="panel">
-      <div id="actions">
-        <select id="target"></select>
-        <button id="group">Invite</button>
-        <button id="launch">Launch spar</button>
-        <button id="launch-dungeon">Dungeon</button>
-      </div>
-      <div id="invites"></div>
+
+    <section id="title">
+      <h1>Far Beyond the Sun</h1>
+      <button id="play" disabled>Enter</button>
+      <button id="retry" hidden>Retry</button>
+      <p id="title-status" role="status">connecting…</p>
+    </section>
+
+    <header id="hud" hidden>
+      <span id="who"></span>
+      <span id="where"></span>
+    </header>
+
+    <div id="hp" hidden>
+      <div id="hp-fill"></div>
+      <span id="hp-text"></span>
     </div>
+
+    <nav id="bar" hidden>
+      <select id="target" aria-label="Player to invite"></select>
+      <button id="group">Invite</button>
+      <button id="launch">Spar</button>
+      <button id="launch-dungeon">Dungeon</button>
+    </nav>
+    <ol id="invites" aria-label="Group invites"></ol>
+
+    <dialog id="result">
+      <h2 id="result-title"></h2>
+      <p id="result-detail"></p>
+      <button id="continue">Continue</button>
+    </dialog>
+
+    <dialog id="pause">
+      <h2>Paused</h2>
+      <p>The world keeps running.</p>
+      <button id="resume">Resume</button>
+      <button id="hud-toggle">HUD: on</button>
+    </dialog>
+
+    <div id="debug" hidden></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
