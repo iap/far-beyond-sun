@@ -76,7 +76,7 @@ final state, and activity outcomes match the replay.
 
 ```bash
 npm install                 # from the repository root
-npm run dev:server          # ws://localhost:8787
+npm run dev:server          # ws://localhost:8787 (tsx watch: restarts on change)
 PORT=9000 npm run dev:server
 ```
 

@@ -674,9 +674,11 @@ describe("mmorpg room prototype", () => {
     expect(resultA.won).toBe(true);
     expect(resultB.won).toBe(true);
     expect([resultA.xp, resultB.xp]).toEqual([100, 100]);
-    // Level-up changes real power and the clear drops loot, all in the payload.
-    expect(resultA.character.level).toBe(2);
-    expect(resultA.character.stats.damage).toBe(30);
+    // One win banks 100 xp: below the 150 curve, so no level yet (content is
+    // not outgrown in a single run); the clear still drops loot.
+    expect(resultA.character.xp).toBe(100);
+    expect(resultA.character.level).toBe(1);
+    expect(resultA.character.stats.damage).toBe(25);
     expect(resultA.character.items).toContain("warden-core");
   }, 60000);
 

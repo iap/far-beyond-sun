@@ -5,8 +5,11 @@
  */
 import { MAX_HP, MELEE_DAMAGE, SPEED } from "./sim";
 
-/** XP per level: level 1 at 0 xp, one level per 100 xp. */
-export const XP_PER_LEVEL = 100;
+/**
+ * XP per level. At 150 a won activity (100 xp) no longer levels a character in
+ * one run: content was outgrown after a single win when this was 100.
+ */
+export const XP_PER_LEVEL = 150;
 
 export interface CombatStats {
   hp: number;
@@ -22,5 +25,5 @@ export function levelFor(xp: number): number {
 /** The stats a character of this level fights with. */
 export function statsForLevel(level: number): CombatStats {
   const l = Math.max(1, Math.floor(level));
-  return { hp: MAX_HP + (l - 1) * 10, damage: MELEE_DAMAGE + (l - 1) * 5, speed: SPEED };
+  return { hp: MAX_HP + (l - 1) * 10, damage: MELEE_DAMAGE + (l - 1) * 3, speed: SPEED };
 }
