@@ -9,12 +9,16 @@ import {
   TICK_HZ,
   attack,
   isClientMessage,
+  levelFor,
+  setPlayerPower,
+  statsForLevel,
   messageVersion,
   setDirection,
   snapshot,
   stepRoom,
   type Character,
   type CharacterId,
+  type CombatStats,
   type ErrorCode,
   type PlayerId,
   type RoomId,
@@ -131,9 +135,15 @@ interface SessionRecord {
   expiresAt: number;
   /** Origin of this session chain; rotation keeps it (absolute lifetime). */
   createdAt: number;
+  /**
+   * Cached character stats, so applying power when the tick moves a player
+   * needs no store read (ADR 0003: the loop does not touch the store).
+   * Loaded at hello, updated after every award or loot change.
+   */
+  stats?: CombatStats;
 }
 
-const ARCHETYPES = [{ id: "spark", stats: { hp: 100, damage: 10, speed: SPEED } }];
+const ARCHETYPES = [{ id: "spark" }];
 
 export async function startServer(opts: StartOptions = {}): Promise<RunningServer> {
   const envPort = process.env.PORT?.trim(); // "" must mean unset, not ephemeral 0
@@ -341,8 +351,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       level: 1,
       xp: 0,
       items: [],
-      stats: { ...archetype.stats },
+      stats: statsForLevel(1),
     };
+  }
+
+  /** Give a just-joined room player its character's power (from the cached stats). */
+  function applyPower(room: Room, rec: SessionRecord): void {
+    const stats = rec.stats;
+    if (!stats) return;
+    setPlayerPower(room.world, rec.session.playerId, { maxHp: stats.hp, damage: stats.damage });
   }
 
   function sendRoom(ws: WebSocket, room: Room): void {
@@ -375,6 +392,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     rec.session.roomId = target.id;
     touchSessionDuringTick(hashToken(rec.session.token), rec.expiresAt, target.id);
     joinRoom(target, rec.session.playerId);
+    applyPower(target, rec);
     if (rec.ws) sendRoom(rec.ws, target);
     if (current) broadcastRoomInfo(current);
     broadcastRoomInfo(target);
@@ -482,7 +500,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
             const character = rec ? store.loadCharacter(rec.session.characterId) : undefined;
             if (!character) continue;
             character.xp += xp;
-            character.level = 1 + Math.floor(character.xp / 100);
+            character.level = levelFor(character.xp);
+            character.stats = statsForLevel(character.level); // level changes real power
+            if (cleared) {
+              // Dungeon clear loot rides the result's character payload.
+              if (!character.items.includes("warden-core")) character.items.push("warden-core");
+            }
             store.saveCharacter(character);
             awards.push({ playerId, won, xp, character });
           }
@@ -502,6 +525,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         return;
       }
       awardRetries.delete(room.id);
+      // The cached stats follow the committed character, so the next room move
+      // applies the new power without a store read.
+      for (const award of awards) {
+        const rec = sessionByPlayer.get(award.playerId);
+        if (rec) rec.stats = award.character.stats;
+      }
       // Audit trail: recorded only after the award transaction commits, so
       // the log can never claim xp that was rolled back. `finishTick`, not
       // the flush tick — deferred execution may run several steps later.
@@ -811,6 +840,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     socketsByPlayer.set(playerId, ws);
     const resumed = room.players.has(playerId);
     joinRoom(room, playerId);
+    applyPower(room, rec);
     if (resumed) {
       // A resumed session may still carry the previous connection's direction,
       // and a fresh idle client sends nothing to stop it. Stop the character
@@ -941,6 +971,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           fail(ws, "invalid_token", "session has no character");
           return;
         }
+        rec.stats = character.stats; // cache for tick-time power application
         const room = rooms.get(rec.session.roomId)!;
         send(ws, { v: PROTOCOL_VERSION, t: "welcome", session: rec.session, character, tick: room.world.tick, snapshot: snapshot(room.world) });
         sendRoom(ws, room);

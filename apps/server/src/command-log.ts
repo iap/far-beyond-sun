@@ -50,6 +50,8 @@ export interface LogBasePlayer {
   dirX: number;
   dirY: number;
   hp: number;
+  maxHp: number;
+  damage: number;
   slot: number;
   lastAttackTick: number;
   respawnAtTick?: number;
@@ -165,6 +167,8 @@ export function rotateCommandLog(log: CommandLog, world: RoomState): boolean {
       dirX: p.dirX,
       dirY: p.dirY,
       hp: p.hp,
+      maxHp: p.maxHp,
+      damage: p.damage,
       slot: p.slot,
       lastAttackTick: p.lastAttackTick,
       ...(p.respawnAtTick !== undefined ? { respawnAtTick: p.respawnAtTick } : {}),

@@ -11,8 +11,11 @@
  *
  * v4 adds combat: player snapshots carry `hp` (down players stay listed at
  * hp 0 until they respawn) and snapshots carry the room's enemies.
+ *
+ * v5 adds the attack command and character-driven power: player snapshots
+ * carry `maxHp` too, so a client can draw an hp bar without guessing.
  */
-export const PROTOCOL_VERSION = 4 as const;
+export const PROTOCOL_VERSION = 5 as const;
 
 /** Server-issued identifiers. Never key anything by a client-supplied string. */
 export type PlayerId = string;
@@ -26,6 +29,8 @@ export interface PlayerSnapshot {
   y: number;
   /** Current hit points; 0 while down (respawn is the engine's). */
   hp: number;
+  /** Hit-point ceiling from the character's stats. */
+  maxHp: number;
 }
 
 /** One non-player actor; `kind` names the content (e.g. a boss), hp 0 never ships. */
