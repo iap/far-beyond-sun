@@ -9,7 +9,10 @@ import {
   attack,
   createRoom,
   isDown,
+  levelFor,
   setDirection,
+  setPlayerPower,
+  statsForLevel,
   snapshot,
   spawnPoint,
   stepRoom,
@@ -72,6 +75,37 @@ describe("combat primitives", () => {
     expect(b.respawnAtTick).toBeUndefined();
     expect(b.hp).toBe(MAX_HP);
     expect({ x: b.x, y: b.y }).toEqual(spawn); // death costs position, never progression
+  });
+
+  it("uses character power: damage from stats, respawn at the character's ceiling", () => {
+    const room = createRoom();
+    const a = addPlayer(room, "p_a");
+    const b = addPlayer(room, "p_b");
+    expect(setPlayerPower(room, "p_a", { maxHp: 120, damage: 60 })).toBe(true);
+    expect(a.maxHp).toBe(120);
+    expect(a.hp).toBe(120);
+    expect(a.damage).toBe(60);
+    b.x = a.x + 10;
+    b.y = a.y;
+    expect(attack(room, "p_a", "p_b")).toBe(true);
+    expect(b.hp).toBe(MAX_HP - 60);
+    for (let i = 0; i < ATTACK_COOLDOWN_TICKS; i++) stepRoom(room);
+    expect(attack(room, "p_a", "p_b")).toBe(true);
+    expect(b.hp).toBe(0);
+    expect(b.respawnAtTick).toBeDefined();
+    for (let i = 0; i < RESPAWN_TICKS; i++) stepRoom(room);
+    expect(b.hp).toBe(b.maxHp);
+    expect(setPlayerPower(room, "p_a", { maxHp: 0, damage: 1 })).toBe(false); // invalid power refused
+  });
+
+  it("derives level and stats from xp with one shared curve", () => {
+    expect(levelFor(0)).toBe(1);
+    expect(levelFor(99)).toBe(1);
+    expect(levelFor(100)).toBe(2);
+    expect(levelFor(250)).toBe(3);
+    expect(levelFor(-5)).toBe(1);
+    expect(statsForLevel(1)).toEqual({ hp: MAX_HP, damage: MELEE_DAMAGE, speed: 220 });
+    expect(statsForLevel(2)).toEqual({ hp: MAX_HP + 10, damage: MELEE_DAMAGE + 5, speed: 220 });
   });
 
   it("snapshots carry hp, so replay hashes cover combat state", () => {

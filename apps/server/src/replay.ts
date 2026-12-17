@@ -63,6 +63,8 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
       !Number.isFinite(p.dirX) ||
       !Number.isFinite(p.dirY) ||
       !Number.isFinite(p.hp) ||
+      !Number.isFinite(p.maxHp) ||
+      !Number.isFinite(p.damage) ||
       !Number.isInteger(p.slot) ||
       !Number.isFinite(p.lastAttackTick) ||
       (p.respawnAtTick !== undefined && !Number.isFinite(p.respawnAtTick))
@@ -125,6 +127,8 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
       dirX: p.dirX,
       dirY: p.dirY,
       hp: p.hp,
+      maxHp: p.maxHp,
+      damage: p.damage,
       slot: p.slot,
       lastAttackTick: p.lastAttackTick,
       ...(p.respawnAtTick !== undefined ? { respawnAtTick: p.respawnAtTick } : {}),

@@ -19,8 +19,9 @@ export const SPEED = 220;
  * inputs to (0, 0) (hypot overflow) and is shared with the client predictor.
  * v3: combat primitives (hp, attacks, down/respawn) in the shared step.
  * v4: enemies (spawn, chase/attack AI, telegraphed strikes) in the shared step.
+ * v5: character-driven combat power (maxHp, damage) on players.
  */
-export const SIM_VERSION = 4;
+export const SIM_VERSION = 5;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -67,6 +68,10 @@ export interface PlayerState {
   dirX: number;
   dirY: number;
   hp: number;
+  /** Character-derived ceiling; respawn restores exactly this. */
+  maxHp: number;
+  /** Character-derived damage per landed attack. */
+  damage: number;
   /** Spawn slot, kept so a respawn returns to the same spawn point. */
   slot: number;
   /** Tick of the last accepted attack (cooldown). */
@@ -163,11 +168,26 @@ export function addPlayer(room: RoomState, id: PlayerId): PlayerState {
     dirX: 0,
     dirY: 0,
     hp: MAX_HP,
+    maxHp: MAX_HP,
+    damage: MELEE_DAMAGE,
     slot,
     lastAttackTick: -ATTACK_COOLDOWN_TICKS,
   };
   room.players.set(id, p);
   return p;
+}
+
+/**
+ * Apply character-derived power to a player already in the room: the hp
+ * ceiling (and a full heal, as on entering a room), and attack damage.
+ */
+export function setPlayerPower(room: RoomState, id: PlayerId, power: { maxHp: number; damage: number }): boolean {
+  const p = room.players.get(id);
+  if (!p || !Number.isFinite(power.maxHp) || power.maxHp <= 0 || !Number.isFinite(power.damage) || power.damage < 0) return false;
+  p.maxHp = power.maxHp;
+  p.hp = power.maxHp;
+  p.damage = power.damage;
+  return true;
 }
 
 /** Down (between death and respawn): cannot move, attack or be attacked. */
@@ -195,7 +215,7 @@ export function attack(room: RoomState, attackerId: PlayerId, targetId: PlayerId
   if (Math.hypot(target.x - attacker.x, target.y - attacker.y) > ATTACK_RANGE) return false;
   attacker.lastAttackTick = room.tick;
   if (playerTarget) {
-    damagePlayer(room, playerTarget, MELEE_DAMAGE);
+    damagePlayer(room, playerTarget, attacker.damage);
   } else {
     const enemy = enemyTarget!;
     enemy.hp = Math.max(0, enemy.hp - MELEE_DAMAGE);
@@ -237,7 +257,7 @@ export function stepRoom(room: RoomState): void {
       if (room.tick >= p.respawnAtTick) {
         // Back at the spawn point, whole again: death never costs progression.
         p.respawnAtTick = undefined;
-        p.hp = MAX_HP;
+        p.hp = p.maxHp;
         p.dirX = 0;
         p.dirY = 0;
         Object.assign(p, spawnPoint(p.slot));
@@ -305,7 +325,7 @@ function stepEnemies(room: RoomState): void {
 
 export function snapshot(room: RoomState): Snapshot {
   const players: PlayerSnapshot[] = [];
-  for (const p of room.players.values()) players.push({ id: p.id, x: p.x, y: p.y, hp: p.hp });
+  for (const p of room.players.values()) players.push({ id: p.id, x: p.x, y: p.y, hp: p.hp, maxHp: p.maxHp });
   const enemies: EnemySnapshot[] = [];
   for (const e of room.enemies.values()) enemies.push({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp });
   return { tick: room.tick, players, enemies };

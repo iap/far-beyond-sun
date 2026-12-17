@@ -163,6 +163,14 @@ describe("mmorpg room prototype", () => {
     expect(latest(a)!.players.find((p) => p.id === me)!.x).toBe(stoppedAt);
   });
 
+  it("gives a fresh player its level-1 power in the snapshot", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    const mine = a.welcome.snapshot.players.find((p) => p.id === a.welcome.session.playerId)!;
+    expect(mine.hp).toBe(100);
+    expect(mine.maxHp).toBe(100);
+  });
+
   it("rejects a third client after the handshake", async () => {
     server = await startServer({ port: 0, maxPlayers: 2 });
     await connect(server.port);
@@ -641,6 +649,10 @@ describe("mmorpg room prototype", () => {
     expect(resultA.won).toBe(true);
     expect(resultB.won).toBe(true);
     expect([resultA.xp, resultB.xp]).toEqual([100, 100]);
+    // Level-up changes real power and the clear drops loot, all in the payload.
+    expect(resultA.character.level).toBe(2);
+    expect(resultA.character.stats.damage).toBe(30);
+    expect(resultA.character.items).toContain("warden-core");
   }, 90000);
 
   it("launches a group into an activity and returns to the hub with xp", async () => {
