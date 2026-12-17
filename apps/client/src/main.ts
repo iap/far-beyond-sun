@@ -3,7 +3,7 @@ import type { RoomInfo } from "@far-beyond-the-sun/engine";
 import { RoomClient } from "./net";
 import { LocalPredictor } from "./predict";
 import { ArenaRenderer } from "./renderer";
-import { Keyboard, PointerStick, shouldSendInput } from "./input";
+import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 const hud = document.querySelector<HTMLDivElement>("#hud")!;
@@ -26,6 +26,7 @@ let renderer: ArenaRenderer | undefined;
 const keyboard = new Keyboard(window, document);
 // Virtual stick on the game view: touch or mouse drag, no hardware needed.
 const stick = new PointerStick(canvas, window, document);
+const gamepad = new GamepadInput();
 const predictor = new LocalPredictor();
 let predictorRoomId: string | undefined;
 let me: string | undefined;
@@ -191,9 +192,11 @@ function frame(now: number): void {
     // must not also move the character.
     const focus = document.activeElement;
     const typing = focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement;
-    // A held stick owns direction (analog); otherwise the keyboard does.
-    const dx = typing ? 0 : stick.active() ? stick.dx() : keyboard.dx();
-    const dy = typing ? 0 : stick.active() ? stick.dy() : keyboard.dy();
+    // Priority: a held pointer stick, then a deflected gamepad, then keys.
+    const pad = gamepad.poll();
+    const padActive = pad.dx !== 0 || pad.dy !== 0;
+    const dx = typing ? 0 : stick.active() ? stick.dx() : padActive ? pad.dx : keyboard.dx();
+    const dy = typing ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
     if (!hostPaused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
       const seq = client.sendInput(dx, dy);
       if (seq !== undefined) predictor.onSent(seq, dx, dy, now);

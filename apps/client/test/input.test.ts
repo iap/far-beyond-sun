@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Keyboard, PointerStick, STICK_RADIUS, shouldSendInput } from "../src/input";
+import { GamepadInput, Keyboard, PointerStick, STICK_RADIUS, shouldSendInput, type PadState } from "../src/input";
 
 describe("input send policy", () => {
   it("sends a direction change, including the release", () => {
@@ -152,5 +152,49 @@ describe("PointerStick", () => {
     const rightClick = fakeStick();
     rightClick.target.dispatch("pointerdown", pointer({ button: 2 }));
     expect(rightClick.stick.active()).toBe(false);
+  });
+});
+
+function pad(over: { axes?: number[]; pressed?: number[] } = {}): PadState {
+  const pressed = new Set(over.pressed ?? []);
+  return {
+    axes: over.axes ?? [0, 0],
+    buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: pressed.has(i) })),
+  };
+}
+
+describe("GamepadInput", () => {
+  it("reads nothing without a pad, and survives a missing or throwing API", () => {
+    expect(new GamepadInput(() => [null]).poll()).toEqual({ dx: 0, dy: 0 });
+    const throwing = new GamepadInput(() => {
+      throw new Error("no gamepad api");
+    });
+    expect(throwing.poll()).toEqual({ dx: 0, dy: 0 });
+  });
+
+  it("applies a radial deadzone and rescales the first movement past it", () => {
+    let state = pad({ axes: [0.1, 0.1] }); // inside the deadzone
+    const input = new GamepadInput(() => [state]);
+    expect(input.poll()).toEqual({ dx: 0, dy: 0 });
+
+    state = pad({ axes: [1, 0] });
+    expect(input.poll()).toEqual({ dx: 1, dy: 0 });
+
+    state = pad({ axes: [0.575, 0] }); // half past the deadzone: (0.575-0.15)/0.85
+    expect(input.poll().dx).toBeCloseTo(0.5);
+  });
+
+  it("clamps a diagonal to unit length", () => {
+    const input = new GamepadInput(() => [pad({ axes: [1, 1] })]);
+    const { dx, dy } = input.poll();
+    expect(Math.hypot(dx, dy)).toBeCloseTo(1);
+    expect(dx).toBeCloseTo(Math.SQRT1_2);
+  });
+
+  it("adds D-pad buttons to the stick", () => {
+    expect(new GamepadInput(() => [pad({ pressed: [14] })]).poll()).toEqual({ dx: -1, dy: 0 }); // left
+    const diagonal = new GamepadInput(() => [pad({ pressed: [12, 15] })]).poll(); // up + right
+    expect(diagonal.dx).toBeCloseTo(Math.SQRT1_2);
+    expect(diagonal.dy).toBeCloseTo(-Math.SQRT1_2);
   });
 });
