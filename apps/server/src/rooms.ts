@@ -29,8 +29,30 @@ export const BEACON_RADIUS = 40;
 export const ACTIVITY_TICKS = 30 * TICK_HZ;
 /** The dungeon allows a longer fight than the spar round. */
 export const DUNGEON_TICKS = 5 * 60 * TICK_HZ;
-export const DUNGEON_BOSS_HP = 200;
-export const DUNGEON_TRASH_HP = 75;
+/**
+ * Encounter numbers in one place (tuned with a headless bot: a naive solo
+ * player clears in ~31 s with real deaths; the warden out-ranges the player).
+ * Tests override them through StartOptions.dungeonContent so the protocol
+ * loop stays fast while a unit test pins the production values.
+ */
+export interface DungeonContent {
+  huskHp: number;
+  huskDamage: number;
+  huskSpeed: number;
+  wardenHp: number;
+  wardenDamage: number;
+  wardenRange: number;
+  wardenSpeed: number;
+}
+export const DUNGEON_CONTENT: DungeonContent = {
+  huskHp: 160,
+  huskDamage: 12,
+  huskSpeed: 150,
+  wardenHp: 800,
+  wardenDamage: 22,
+  wardenRange: 95,
+  wardenSpeed: 175,
+};
 export const MAX_ACTIVITIES = 2;
 export const WIN_XP = 100;
 export const LOSE_XP = 25;
@@ -78,15 +100,29 @@ export function createHub(): Room {
   };
 }
 
-export function createActivity(id: RoomId, ticks: number, kind: ActivityKind = ACTIVITY_KIND): Room {
+export function createActivity(id: RoomId, ticks: number, kind: ActivityKind = ACTIVITY_KIND, content: DungeonContent = DUNGEON_CONTENT): Room {
   const log = createCommandLog(SIM_TAG, TICK_HZ);
   record(log, { tick: 0, type: "activity_created", activity: kind, endsAtTick: ticks });
   const world = createWorld();
   if (kind === "dungeon") {
     // Content lives here for now; the eventual content pipeline moves it out.
-    spawnEnemy(world, "e_husk_1", "husk", { x: ARENA_CENTER - 160, y: ARENA_CENTER - 140 }, { hp: DUNGEON_TRASH_HP, damage: 8, aggroRadius: 350 });
-    spawnEnemy(world, "e_husk_2", "husk", { x: ARENA_CENTER + 160, y: ARENA_CENTER - 140 }, { hp: DUNGEON_TRASH_HP, damage: 8, aggroRadius: 350 });
-    spawnEnemy(world, "e_warden", "warden", { x: ARENA_CENTER, y: ARENA_CENTER - 220 }, { hp: DUNGEON_BOSS_HP, damage: 15, attackRange: 60, speed: 100 });
+    const husk = { hp: content.huskHp, damage: content.huskDamage, speed: content.huskSpeed, aggroRadius: 400 };
+    spawnEnemy(world, "e_husk_1", "husk", { x: ARENA_CENTER - 160, y: ARENA_CENTER - 140 }, husk);
+    spawnEnemy(world, "e_husk_2", "husk", { x: ARENA_CENTER + 160, y: ARENA_CENTER - 140 }, husk);
+    // The warden out-ranges the player (95 vs 70) and is nearly as fast: you
+    // cannot kite it for free; dodge the telegraph and punish the recovery.
+    spawnEnemy(
+      world,
+      "e_warden",
+      "warden",
+      { x: ARENA_CENTER, y: ARENA_CENTER - 220 },
+      {
+        hp: content.wardenHp,
+        damage: content.wardenDamage,
+        attackRange: content.wardenRange,
+        speed: content.wardenSpeed,
+      },
+    );
   }
   return {
     id,

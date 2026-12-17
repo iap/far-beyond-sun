@@ -4,6 +4,24 @@ import { cameraDistance } from "./camera";
 
 const MAX_PLAYERS = 32;
 const MAX_ENEMIES = 16;
+/** Framing half-width for activities: the fight happens near the middle, not across the arena. */
+const ACTIVITY_VIEW_HALF = 320;
+
+/** Soft interior with a crisp rim: the danger zone reads without hiding the floor. */
+function radialFadeTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  gradient.addColorStop(0, "rgba(255,255,255,0.10)");
+  gradient.addColorStop(0.8, "rgba(255,255,255,0.25)");
+  gradient.addColorStop(1, "rgba(255,255,255,0.55)");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  return new THREE.CanvasTexture(canvas);
+}
 /** Render this far behind the newest snapshot so remote motion interpolates instead of snapping. */
 const INTERPOLATION_MS = 100;
 
@@ -56,6 +74,14 @@ export class ArenaRenderer {
   private readonly position = new THREE.Vector3();
   private readonly scale = new THREE.Vector3();
   private readonly telegraphColor = new THREE.Color();
+  private readonly telegraphFill: THREE.InstancedMesh;
+  private readonly hpRings: THREE.InstancedMesh;
+  /** Last hp seen per actor (``e:<id>`` / ``p:<id>``), the hp ceiling ever seen, and hit-flash deadlines. */
+  private readonly lastHp = new Map<string, number>();
+  private readonly maxHp = new Map<string, number>();
+  private readonly flashUntil = new Map<string, number>();
+  /** Framing half-width: the whole arena for the hub, the fight area for activities. */
+  private sceneHalf = ARENA / 2;
   private readonly beacon: THREE.Mesh;
   private readonly matrix = new THREE.Matrix4();
   private readonly color = new THREE.Color();
@@ -112,6 +138,16 @@ export class ArenaRenderer {
     this.telegraphs.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.scene.add(this.telegraphs);
 
+    const fillMaterial = new THREE.MeshBasicMaterial({ map: radialFadeTexture(), transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    this.telegraphFill = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 48), fillMaterial, MAX_ENEMIES);
+    this.telegraphFill.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.telegraphFill);
+
+    const hpMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false });
+    this.hpRings = new THREE.InstancedMesh(new THREE.RingGeometry(0.8, 1, 24), hpMaterial, MAX_ENEMIES);
+    this.hpRings.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.hpRings);
+
     this.camera = new THREE.PerspectiveCamera(55, 1, 10, 20000);
     this.resize(canvas);
   }
@@ -128,9 +164,9 @@ export class ArenaRenderer {
     this.fitCamera();
   }
 
-  /** Keep the whole arena in view: portrait viewports need the camera farther back. */
+  /** Keep the framed area in view: portrait viewports need the camera farther back. */
   private fitCamera(): void {
-    const distance = cameraDistance(this.camera.aspect, this.camera.fov, this.offset.y, this.offset.z, ARENA / 2);
+    const distance = cameraDistance(this.camera.aspect, this.camera.fov, this.offset.y, this.offset.z, this.sceneHalf);
     this.camera.position.copy(this.offset).setLength(distance);
     this.camera.lookAt(0, 0, 0);
   }
@@ -148,6 +184,7 @@ export class ArenaRenderer {
   update(now: number, me: string | undefined, local?: { x: number; y: number }): void {
     const target = now - INTERPOLATION_MS;
     const { prev, next, alpha } = this.pick(target);
+    this.trackHits(next, now);
     const byId = this.byId;
     byId.clear();
     for (const p of next.players) byId.set(p.id, p);
@@ -163,14 +200,14 @@ export class ArenaRenderer {
         px = p.x + (n.x - p.x) * alpha;
         py = p.y + (n.y - p.y) * alpha;
       }
-      this.place(i++, p.id, px, py, me);
+      this.place(i++, p.id, px, py, me, now);
       byId.delete(p.id);
       if (i >= MAX_PLAYERS) break;
     }
     if (i < MAX_PLAYERS) {
       for (const n of byId.values()) {
         const useLocal = n.id === me && local;
-        this.place(i++, n.id, useLocal ? local.x : n.x, useLocal ? local.y : n.y, me);
+        this.place(i++, n.id, useLocal ? local.x : n.x, useLocal ? local.y : n.y, me, now);
         if (i >= MAX_PLAYERS) break;
       }
     }
@@ -186,19 +223,25 @@ export class ArenaRenderer {
     let ei = 0;
     for (const e of prev.enemies) {
       const n = enemyById.get(e.id);
-      this.placeEnemy(ei++, n ? e.x + (n.x - e.x) * alpha : e.x, n ? e.y + (n.y - e.y) * alpha : e.y);
+      this.placeEnemy(ei++, e.id, n ? e.x + (n.x - e.x) * alpha : e.x, n ? e.y + (n.y - e.y) * alpha : e.y, n?.hp ?? e.hp, now);
       enemyById.delete(e.id);
       if (ei >= MAX_ENEMIES) break;
     }
     if (ei < MAX_ENEMIES) {
       for (const n of enemyById.values()) {
-        this.placeEnemy(ei++, n.x, n.y);
+        this.placeEnemy(ei++, n.id, n.x, n.y, n.hp, now);
         if (ei >= MAX_ENEMIES) break;
       }
     }
     this.matrix.makeScale(0, 0, 0);
-    for (; ei < MAX_ENEMIES; ei++) this.enemyInstances.setMatrixAt(ei, this.matrix);
+    for (; ei < MAX_ENEMIES; ei++) {
+      this.enemyInstances.setMatrixAt(ei, this.matrix);
+      this.hpRings.setMatrixAt(ei, this.matrix);
+    }
     this.enemyInstances.instanceMatrix.needsUpdate = true;
+    this.hpRings.instanceMatrix.needsUpdate = true;
+    if (this.enemyInstances.instanceColor) this.enemyInstances.instanceColor.needsUpdate = true;
+    if (this.hpRings.instanceColor) this.hpRings.instanceColor.needsUpdate = true;
 
     // Telegraphed strikes: the locked danger circle, yellow at wind-up start
     // warming to red as the hit lands. Without it, dodging is blind.
@@ -210,7 +253,12 @@ export class ArenaRenderer {
       if (ti >= MAX_ENEMIES) break;
     }
     this.matrix.makeScale(0, 0, 0);
-    for (; ti < MAX_ENEMIES; ti++) this.telegraphs.setMatrixAt(ti, this.matrix);
+    for (; ti < MAX_ENEMIES; ti++) {
+      this.telegraphs.setMatrixAt(ti, this.matrix);
+      this.telegraphFill.setMatrixAt(ti, this.matrix);
+    }
+    this.telegraphFill.instanceMatrix.needsUpdate = true;
+    if (this.telegraphFill.instanceColor) this.telegraphFill.instanceColor.needsUpdate = true;
     this.telegraphs.instanceMatrix.needsUpdate = true;
     if (this.telegraphs.instanceColor) this.telegraphs.instanceColor.needsUpdate = true;
 
@@ -219,6 +267,13 @@ export class ArenaRenderer {
 
   /** Show the activity objective when the room has one; the server owns its position and radius. */
   setRoom(room: { id: string; kind: string; beacon?: { x: number; y: number; radius: number } }): void {
+    // The fight happens near the middle: frame it, do not render a 1000-unit
+    // arena around a 40-unit beacon. The hub keeps the wide view.
+    const half = room.kind === "activity" ? ACTIVITY_VIEW_HALF : ARENA / 2;
+    if (half !== this.sceneHalf) {
+      this.sceneHalf = half;
+      this.fitCamera();
+    }
     this.beacon.visible = room.kind === "activity" && room.beacon !== undefined;
     if (room.beacon) {
       this.beacon.position.set(room.beacon.x - ARENA / 2, 1, room.beacon.y - ARENA / 2);
@@ -253,19 +308,69 @@ export class ArenaRenderer {
     this.telegraphs.setMatrixAt(index, this.matrix);
     // Hue 0.12 (amber) -> 0 (red) as the strike lands.
     this.telegraphs.setColorAt(index, this.telegraphColor.setHSL(0.12 * (1 - progress), 1, 0.55));
+
+    // Interior fill that closes in as the strike lands: the danger reads at a glance.
+    this.position.y = 2.4; // below the rim: no z-fighting
+    this.scale.setScalar(TELEGRAPH_RADIUS * (0.35 + 0.65 * progress));
+    this.matrix.compose(this.position, this.flat, this.scale);
+    this.telegraphFill.setMatrixAt(index, this.matrix);
+    this.telegraphFill.setColorAt(index, this.telegraphColor.setHSL(0.12 * (1 - progress), 1, 0.32));
   }
 
-  private placeEnemy(index: number, x: number, y: number): void {
+  private placeEnemy(index: number, id: string, x: number, y: number, hp: number, now: number): void {
     if (index >= MAX_ENEMIES) return;
     this.matrix.makeTranslation(x - ARENA / 2, 18, y - ARENA / 2);
     this.enemyInstances.setMatrixAt(index, this.matrix);
+    const flashing = (this.flashUntil.get(`e:${id}`) ?? 0) > now;
+    this.enemyInstances.setColorAt(index, this.color.set(flashing ? 0xffffff : 0xef4444));
+
+    // Hp as a shrinking ground ring (a shape cue, not only a colour): the
+    // ceiling is the largest hp ever seen for this id.
+    const ceiling = this.maxHp.get(`e:${id}`) ?? hp;
+    const fraction = ceiling > 0 ? Math.min(Math.max(hp / ceiling, 0), 1) : 0;
+    this.position.set(x - ARENA / 2, 1.5, y - ARENA / 2);
+    this.scale.setScalar(14 + 14 * fraction);
+    this.matrix.compose(this.position, this.flat, this.scale);
+    this.hpRings.setMatrixAt(index, this.matrix);
+    this.hpRings.setColorAt(index, this.color.set(fraction > 0.5 ? 0x22c55e : fraction > 0.25 ? 0xf59e0b : 0xef4444));
   }
 
-  private place(index: number, id: string, x: number, y: number, me: string | undefined): void {
+  private place(index: number, id: string, x: number, y: number, me: string | undefined, now: number): void {
     if (index >= MAX_PLAYERS) return; // beyond capacity: never write out of range
     this.matrix.makeTranslation(x - ARENA / 2, 14, y - ARENA / 2);
     this.instances.setMatrixAt(index, this.matrix);
-    this.instances.setColorAt(index, this.color.set(id === me ? 0xfacc15 : 0x38bdf8));
+    const flashing = (this.flashUntil.get(`p:${id}`) ?? 0) > now;
+    this.instances.setColorAt(index, this.color.set(flashing ? 0xffffff : id === me ? 0xfacc15 : 0x38bdf8));
+  }
+
+  /**
+   * Remember each actor's hp so a drop between snapshots can flash white for
+   * a few frames, and keep the largest hp ever seen as its bar ceiling. Stale
+   * ids are pruned so the maps stay bounded by the actors on screen.
+   */
+  private trackHits(next: RenderSnapshot, now: number): void {
+    const seen = new Set<string>();
+    for (const p of next.players) {
+      const key = `p:${p.id}`;
+      seen.add(key);
+      const before = this.lastHp.get(key);
+      if (before !== undefined && p.hp < before) this.flashUntil.set(key, now + 120);
+      this.lastHp.set(key, p.hp);
+    }
+    for (const e of next.enemies) {
+      const key = `e:${e.id}`;
+      seen.add(key);
+      const before = this.lastHp.get(key);
+      if (before !== undefined && e.hp < before) this.flashUntil.set(key, now + 120);
+      this.lastHp.set(key, e.hp);
+      this.maxHp.set(key, Math.max(this.maxHp.get(key) ?? 0, e.hp));
+    }
+    for (const key of this.lastHp.keys()) {
+      if (seen.has(key)) continue;
+      this.lastHp.delete(key);
+      this.maxHp.delete(key);
+      this.flashUntil.delete(key);
+    }
   }
 
   /** Release every GPU resource this renderer owns (hot reload, embedding, tests). */
