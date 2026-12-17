@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
-import { PROTOCOL_VERSION, TICK_HZ, addPlayer, createRoom, setDirection, snapshot, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
+import { PROTOCOL_VERSION, TICK_HZ, addPlayer, createRoom, setDirection, snapshot, spawnEnemy, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "../src/canonical";
 import { createCommandLog, record, rotateCommandLog, SIM_TAG } from "../src/command-log";
 import { replay } from "../src/replay";
@@ -90,7 +90,7 @@ describe("command-log replay", () => {
     for (const client of [a, b2]) {
       for (const m of client.messages) {
         if (m.t !== "snapshot" || m.tick > frozen.finalTick) continue;
-        const hash = hashSnapshot({ tick: m.tick, players: m.players });
+        const hash = hashSnapshot({ tick: m.tick, players: m.players, enemies: m.enemies });
         const prev = broadcasts.get(m.tick);
         if (prev === undefined) broadcasts.set(m.tick, hash);
         else expect(hash).toBe(prev); // both clients saw the same state
@@ -160,7 +160,7 @@ describe("command-log replay", () => {
       for (const m of client.messages) {
         if (m.t === "room") current = m.room.id;
         else if (m.t === "snapshot" && current === "hub-1" && m.tick <= frozen.finalTick) {
-          broadcasts.set(m.tick, hashSnapshot({ tick: m.tick, players: m.players }));
+          broadcasts.set(m.tick, hashSnapshot({ tick: m.tick, players: m.players, enemies: m.enemies }));
         }
       }
     }
@@ -194,6 +194,7 @@ describe("command-log replay", () => {
     setDirection(world, "p_1", 1, 0);
     record(log, { tick: 0, type: "input", player: "p_1", seq: 1, dx: 1, dy: 0 });
     stepRoom(world); // tick 1: p_1 has moved, dir (1, 0) is live state
+    spawnEnemy(world, "e_1", "drone", { x: 520, y: 480 }); // an enemy the checkpoint must carry
     setDirection(world, "p_2", 0, 1);
     record(log, { tick: 1, type: "input", player: "p_2", seq: 1, dx: 0, dy: 1 });
     expect(log.events.length).toBe(4); // past the soft bound until the tick boundary
@@ -204,6 +205,7 @@ describe("command-log replay", () => {
     expect(log.base.tick).toBe(2);
     expect(log.base.nextSlot).toBe(2);
     expect(log.base.players).toHaveLength(2);
+    expect(log.base.enemies).toHaveLength(1);
     expect(log.events).toHaveLength(0); // every pre-checkpoint event folded into the base
 
     // After rotation: a new join must spawn from the preserved nextSlot, and

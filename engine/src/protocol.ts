@@ -10,7 +10,7 @@
  * result.
  *
  * v4 adds combat: player snapshots carry `hp` (down players stay listed at
- * hp 0 until they respawn).
+ * hp 0 until they respawn) and snapshots carry the room's enemies.
  */
 export const PROTOCOL_VERSION = 4 as const;
 
@@ -18,6 +18,7 @@ export const PROTOCOL_VERSION = 4 as const;
 export type PlayerId = string;
 export type CharacterId = string;
 export type RoomId = string;
+export type EnemyId = string;
 
 export interface PlayerSnapshot {
   id: PlayerId;
@@ -27,9 +28,19 @@ export interface PlayerSnapshot {
   hp: number;
 }
 
+/** One non-player actor; `kind` names the content (e.g. a boss), hp 0 never ships. */
+export interface EnemySnapshot {
+  id: EnemyId;
+  kind: string;
+  x: number;
+  y: number;
+  hp: number;
+}
+
 export interface Snapshot {
   tick: number;
   players: PlayerSnapshot[];
+  enemies: EnemySnapshot[];
 }
 
 /** The character the player carries through the world (concept data contract). */
@@ -102,7 +113,7 @@ export type ClientMessage =
 export type ServerMessage =
   | { v: typeof PROTOCOL_VERSION; t: "welcome"; session: Session; character: Character; tick: number; snapshot: Snapshot }
   | { v: typeof PROTOCOL_VERSION; t: "room"; room: RoomInfo; tick: number; snapshot: Snapshot }
-  | { v: typeof PROTOCOL_VERSION; t: "snapshot"; tick: number; players: PlayerSnapshot[]; ack: Record<PlayerId, number> }
+  | { v: typeof PROTOCOL_VERSION; t: "snapshot"; tick: number; players: PlayerSnapshot[]; enemies: EnemySnapshot[]; ack: Record<PlayerId, number> }
   | { v: typeof PROTOCOL_VERSION; t: "chat"; from: PlayerId; text: string; tick: number }
   | { v: typeof PROTOCOL_VERSION; t: "result"; activity: string; won: boolean; xp: number; score: number; character: Character }
   | { v: typeof PROTOCOL_VERSION; t: "pong"; ts: number }
