@@ -1,17 +1,12 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
-import { ATTACK_RANGE, type RoomInfo } from "@far-beyond-the-sun/engine";
+import { ATTACK_RANGE, TICK_HZ, type RoomInfo } from "@far-beyond-the-sun/engine";
 import { RoomClient, type RoomSnapshot } from "./net";
 import { LocalPredictor } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
+import { Ui, formatClock } from "./ui";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
-const hud = document.querySelector<HTMLDivElement>("#hud")!;
-const groupButton = document.querySelector<HTMLButtonElement>("#group")!;
-const invitesEl = document.querySelector<HTMLDivElement>("#invites")!;
-const targetSelect = document.querySelector<HTMLSelectElement>("#target")!;
-const launchButton = document.querySelector<HTMLButtonElement>("#launch")!;
-const dungeonButton = document.querySelector<HTMLButtonElement>("#launch-dungeon")!;
 
 const platform = createPlatform();
 // Start the handshake now (identity arrives during load) but never block the
@@ -31,12 +26,14 @@ let me: string | undefined;
 let characterName = "";
 let status = "";
 let room: RoomInfo | undefined;
+let launchKind = "Arena";
+let entered = false;
 /** The newest authoritative snapshot: attack targeting and the hp readout. */
 let last: RoomSnapshot | undefined;
 
 // WebGL has no fallback in three (r187 is WebGL2-only): a construction
-// failure must degrade to a readable HUD note with chat/network alive,
-// never abort the module to a blank canvas.
+// failure must degrade to a readable note with the network alive, never
+// abort the module to a blank canvas.
 let webglFailed = false;
 try {
   renderer = new ArenaRenderer(canvas);
@@ -48,8 +45,8 @@ try {
 /**
  * The server address is baked in at build time from `VITE_WS_URL` (see
  * `.env.example`). Dev falls back to this host's :8787; a production build
- * without the variable returns undefined so misconfiguration is visible in
- * the HUD instead of retrying a wrong host (the game host) forever.
+ * without the variable returns undefined so misconfiguration is visible
+ * instead of retrying a wrong host (the game host) forever.
  */
 function wsUrl(): string | undefined {
   const configured = import.meta.env.VITE_WS_URL as string | undefined;
@@ -59,30 +56,49 @@ function wsUrl(): string | undefined {
   return `${scheme}://${location.hostname || "localhost"}:8787`;
 }
 
-/** Reflect the current room: who can be invited, and every invite waiting for an answer. */
-function updateControls(): void {
-  const others = room?.players.filter((p) => p !== me) ?? [];
-  const selected = targetSelect.value;
-  targetSelect.replaceChildren(...others.map((id) => new Option(id, id)));
-  if (others.includes(selected)) targetSelect.value = selected;
-  groupButton.disabled = others.length === 0;
-
-  const invites = room?.invites.filter((i) => i.to === me) ?? [];
-  invitesEl.replaceChildren(
-    ...invites.flatMap((invite) => {
-      const accept = document.createElement("button");
-      accept.textContent = `Accept ${invite.from}`;
-      accept.addEventListener("click", () => client.sendGroupAccept(invite.from));
-      const decline = document.createElement("button");
-      decline.textContent = `Decline ${invite.from}`;
-      decline.addEventListener("click", () => client.sendGroupDecline(invite.from));
-      return [accept, decline];
-    }),
-  );
-}
-
 const url = wsUrl();
 if (!url) status = "misconfigured: VITE_WS_URL was not set at build time";
+
+const ui = new Ui({
+  play: () => {
+    entered = true;
+    ui.enterGame();
+    ui.setScreen(room?.kind === "activity" ? "activity" : "hub");
+    syncHud();
+  },
+  retry: () => location.reload(),
+  invite: (target) => client.sendGroup(target),
+  launch: (activity) => {
+    launchKind = activity === "dungeon" ? "Dungeon" : "Spar";
+    client.sendLaunch(activity);
+  },
+  accept: (from) => client.sendGroupAccept(from),
+  decline: (from) => client.sendGroupDecline(from),
+  resume: () => {
+    if (ui.isPauseOpen()) ui.closePause();
+    lastDx = 0;
+    lastDy = 0;
+    lastSent = 0;
+  },
+  toggleHud: () => ui.toggleHud(),
+  dismissResult: () => {
+    // The server already returned the players to the hub; nothing to undo.
+  },
+});
+
+function clockText(): string {
+  const ends = room?.endsAtTick;
+  const tick = last?.tick;
+  if (ends === undefined || tick === undefined) return "--:--";
+  return formatClock((ends - tick) / TICK_HZ);
+}
+
+/** Recompute the two HUD fields from state; cheap no-ops when nothing changed. */
+function syncHud(): void {
+  const place = room?.kind === "activity" ? `${launchKind} · ${clockText()}` : room ? "The Hub" : "connecting…";
+  ui.setIdentity(characterName || me || "", status ? `${place} · ${status}` : place);
+}
+
 const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
   onWelcome(session, character) {
     me = session.playerId;
@@ -91,6 +107,9 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     predictor.reset();
     predictorRoomId = undefined;
     renderer?.reset(); // never interpolate across a reconnect gap, same room or not
+    const player = platform.player();
+    ui.setTitleStatus(player.signedIn ? `@${player.handle ?? player.id ?? "player"}` : "connected", true);
+    syncHud();
   },
   onRoom(next, snapshot) {
     room = next;
@@ -101,34 +120,39 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     }
     renderer?.setRoom(next);
     renderer?.push(snapshot);
-    updateControls();
+    if (entered) ui.setScreen(next.kind === "activity" ? "activity" : "hub");
+    ui.setTargets(next.players.filter((p) => p !== me));
+    ui.setInvites(next.invites, me);
+    ui.setHp(undefined); // the room message carries no ack; hp waits for a snapshot
+    syncHud();
   },
   onSnapshot(snapshot) {
     last = snapshot;
     renderer?.push(snapshot);
     if (me) {
       const mine = snapshot.players.find((p) => p.id === me);
+      ui.setHp(mine);
       // ack may be absent on room snapshots ({}): only reconcile when the
       // server actually acknowledged inputs in this snapshot.
       if (mine && me in snapshot.ack) predictor.onSnapshot(mine.x, mine.y, snapshot.ack[me], snapshot.receivedAt);
     }
+    syncHud(); // clock
   },
   onResult(result) {
     characterName = `${result.character.name} lv${result.character.level}`;
+    ui.showResult(result);
+    syncHud();
   },
   onStatus(next) {
     status = next;
+    ui.setTitleStatus(next, me !== undefined);
+    syncHud();
   },
 });
 if (url) client.connect();
+ui.setTitleStatus(status || "connecting…", false);
 
-groupButton.addEventListener("click", () => {
-  if (targetSelect.value) client.sendGroup(targetSelect.value);
-});
-launchButton.addEventListener("click", () => client.sendLaunch("spar"));
-dungeonButton.addEventListener("click", () => client.sendLaunch("dungeon"));
-
-// Space strikes the nearest enemy: the server decides whether it lands.
+/** Space strikes the nearest enemy: the server decides whether it lands. */
 window.addEventListener("keydown", (event) => {
   if (event.key !== " ") return;
   const focus = document.activeElement;
@@ -150,50 +174,67 @@ window.addEventListener("keydown", (event) => {
   if (target !== undefined && nearest <= ATTACK_RANGE) client.sendAttack(target);
 });
 
+/** P toggles the pause dialog (Escape closes it natively through the dialog). */
+window.addEventListener("keydown", (event) => {
+  if (event.key.toLowerCase() !== "p" || event.repeat) return;
+  const focus = document.activeElement;
+  if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement) return;
+  event.preventDefault();
+  if (ui.isPauseOpen()) ui.closePause();
+  else {
+    ui.openPause();
+    releaseInput();
+  }
+});
+
 let lastSent = 0;
 let lastDx = 0;
 let lastDy = 0;
 
-// Host pause/mute (OpenGame poster, tab switch): this is a shared online room,
-// so pause stops only our own input — rendering and incoming snapshots carry
-// on, and local loading is never gated on resume. No audio exists yet; the
-// mute flag is surfaced in the HUD so a future sound path gates on it.
-let hostPaused = false;
-let hostMuted = false;
-platform.onPause((paused) => {
-  hostPaused = paused;
-  if (paused) {
-    // Stop at the source. The server keeps the last direction while we are
-    // paused (tab-hidden is a pause), so without an explicit release the
-    // character walks on unattended — scoring beacon ticks AFK — and both
-    // server and predictor keep integrating it. Send (0,0) now and feed it
-    // to the predictor like any other sent input; when it cannot be sent
-    // (reconnecting) the predictor is still stopped locally.
-    const now = performance.now();
-    const seq = client.sendInput(0, 0);
-    if (seq !== undefined) predictor.onSent(seq, 0, 0, now);
-    predictor.stop(now);
-    keyboard.clear();
-    stick.release();
-  }
-  // Both transitions forget the last direction: on resume a still-held key
-  // resends once, cleanly; a key released while paused needs nothing (the
-  // pause release above already stopped the character).
+/**
+ * Stop at the source. The server keeps the last direction while we are paused
+ * (tab-hidden is a pause), so without an explicit release the character walks
+ * on unattended — scoring beacon ticks AFK. Send (0,0) and feed it to the
+ * predictor like any other sent input; when it cannot be sent (reconnecting)
+ * the predictor is still stopped locally.
+ */
+function releaseInput(): void {
+  const now = performance.now();
+  const seq = client.sendInput(0, 0);
+  if (seq !== undefined) predictor.onSent(seq, 0, 0, now);
+  predictor.stop(now);
+  keyboard.clear();
+  stick.release();
+  // On resume a still-held key resends once, cleanly.
   lastDx = 0;
   lastDy = 0;
   lastSent = 0;
+}
+
+// Host pause/mute (OpenGame poster, tab switch): the shared world keeps
+// running; pause stops only our own input and shows the pause dialog.
+let hostPaused = false;
+platform.onPause((paused) => {
+  hostPaused = paused;
+  if (paused) {
+    releaseInput();
+    ui.openPause();
+  } else {
+    ui.closePause();
+  }
 });
 platform.onMute((muted) => {
-  hostMuted = muted;
+  if (muted) syncHud();
 });
 
-let lastHudText = "";
+const debugEnabled = new URLSearchParams(location.search).has("debug");
 
 function frame(now: number): void {
   // Schedule the next frame first: one exception anywhere below must never
-  // freeze the loop permanently (that was a screen-of-death failure mode).
+  // freeze the loop permanently.
   requestAnimationFrame(frame);
   try {
+    const paused = hostPaused || ui.isPauseOpen();
     // Any focused form control owns the keyboard: arrows in the target select
     // must not also move the character.
     const focus = document.activeElement;
@@ -201,9 +242,9 @@ function frame(now: number): void {
     // Priority: a held pointer stick, then a deflected gamepad, then keys.
     const pad = gamepad.poll();
     const padActive = pad.dx !== 0 || pad.dy !== 0;
-    const dx = typing ? 0 : stick.active() ? stick.dx() : padActive ? pad.dx : keyboard.dx();
-    const dy = typing ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
-    if (!hostPaused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
+    const dx = typing || paused ? 0 : stick.active() ? stick.dx() : padActive ? pad.dx : keyboard.dx();
+    const dy = typing || paused ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
+    if (!paused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
       const seq = client.sendInput(dx, dy);
       if (seq !== undefined) predictor.onSent(seq, dx, dy, now);
       lastSent = now;
@@ -212,14 +253,14 @@ function frame(now: number): void {
     }
     renderer?.update(now, me, predictor.advance(now));
     platform.ready(); // first playable frame drawn; the adapter forwards once
-    const player = platform.player();
-    const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
-    const mine = last?.players.find((p) => p.id === me);
-    const hp = mine ? ` · hp ${mine.hp}/${mine.maxHp}` : "";
-    const hudText = `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view (WebGL unavailable)" : ""}${hostPaused ? " · paused" : ""}${hostMuted ? " · muted" : ""}`;
-    if (hudText !== lastHudText) {
-      hud.textContent = hudText;
-      lastHudText = hudText;
+    if (debugEnabled) {
+      const mine = last?.players.find((p) => p.id === me);
+      const hp = mine ? ` · hp ${mine.hp}/${mine.maxHp}` : "";
+      const player = platform.player();
+      const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
+      ui.setDebug(
+        `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view" : ""}${hostPaused ? " · host-paused" : ""}`,
+      );
     }
   } catch (error) {
     console.error(`frame failed: ${String(error)}`);
