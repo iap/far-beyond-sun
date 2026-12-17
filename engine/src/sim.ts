@@ -21,7 +21,7 @@ export const SPEED = 220;
  * v4: enemies (spawn, chase/attack AI, telegraphed strikes) in the shared step.
  * v5: character-driven combat power (maxHp, damage) on players.
  */
-export const SIM_VERSION = 5;
+export const SIM_VERSION = 6;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -31,6 +31,9 @@ export const ATTACK_RANGE = 70;
 export const ATTACK_COOLDOWN_TICKS = 30;
 /** 3 s down before respawning at the spawn point, hp full. */
 export const RESPAWN_TICKS = 180;
+
+/** Enemy body radius, for separation against players and each other. */
+export const ENEMY_RADIUS = 18;
 
 /** Enemy defaults: one generic chaser; each spawn may override them. */
 export const ENEMY_SPEED = 120;
@@ -267,7 +270,49 @@ export function stepRoom(room: RoomState): void {
     p.x = clamp(p.x + p.dirX * SPEED * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
     p.y = clamp(p.y + p.dirY * SPEED * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
   }
+  // Settle bodies before the AI aims (a telegraph must lock on a real position)
+  // and again after it moves, so chasing enemies cannot end up stacked either.
+  separateBodies(room);
   stepEnemies(room);
+  separateBodies(room);
+}
+
+/**
+ * Push overlapping bodies apart, deterministically: players and enemies are
+ * one list sorted by id, every pair is resolved in that order with an equal
+ * push, and the arena clamp keeps everyone inside. Without it, actors occupy
+ * the same point exactly (the spawn slots do, and enemies chasing the same
+ * player do), which makes the fight unreadable and would break any future
+ * body-blocking or PvP. Down players are not obstacles.
+ */
+function separateBodies(room: RoomState): void {
+  const bodies: Array<{ body: { x: number; y: number }; radius: number }> = [
+    ...[...room.players.values()]
+      .filter((p) => !isDown(p, room.tick))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map((p) => ({ body: p, radius: PLAYER_RADIUS })),
+    ...[...room.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((e) => ({ body: e, radius: ENEMY_RADIUS })),
+  ];
+  for (let i = 0; i < bodies.length; i++) {
+    for (let j = i + 1; j < bodies.length; j++) {
+      const a = bodies[i].body;
+      const b = bodies[j].body;
+      const min = bodies[i].radius + bodies[j].radius;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq >= min * min) continue;
+      // Exactly stacked: split along +x, a deterministic axis independent of Map order.
+      const dist = Math.sqrt(distSq);
+      const ux = dist > 0 ? dx / dist : 1;
+      const uy = dist > 0 ? dy / dist : 0;
+      const half = (min - dist) / 2;
+      a.x = clamp(a.x - ux * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+      a.y = clamp(a.y - uy * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+      b.x = clamp(b.x + ux * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+      b.y = clamp(b.y + uy * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+    }
+  }
 }
 
 /**
