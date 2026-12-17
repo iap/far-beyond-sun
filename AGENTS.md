@@ -71,6 +71,22 @@ npm run dev:server # authoritative world server
 Per game, run from `games/<slug>/`: `npm run dev`, `npm test`,
 `npm run build` (a game may also define `simulate` for headless runs).
 
+## Review before merge
+
+CI green is necessary, not sufficient. A review bot can post findings without
+any CLI installed, and a passing check icon is not a clean review.
+
+- Read every review on the current head SHA: bot comments and inline comments
+  (`gh pr view <n> --json comments,reviews`,
+  `gh api repos/<owner>/<repo>/pulls/<n>/comments`), `reviewDecision`, and each
+  bot's last-reviewed commit. Name every finding and its disposition in the PR.
+- Fix a finding or refute it with evidence; refutations get a reply, not
+  silence. Re-trigger the review after pushing.
+- If no reviewer is present at all, run an independent review before merging
+  (Greptile CLI when it is signed in, otherwise a fresh-context review subagent
+  over `git diff <base> <head>`) and record its verdict in the PR.
+- Never merge with unresolved threads, a stale review, or unread bot output.
+
 ## Repo conventions
 
 - Branches and commit messages follow `CONTRIBUTING.md` (`feat/ fix/ docs/
