@@ -11,6 +11,7 @@
 // paper, and a `screen` layer (id, level, xp, items, stats, side, acceptance)
 // that is runtime state and review. docs/world/characters/README.md shows a
 // worked example; an engine Character alone is not a valid record.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -106,6 +107,24 @@ function fit(s, size, maxW, tracking = 0, where = "its slot") {
 }
 
 /** Cut a free-form value (an item name) to its slot instead of overflowing it. */
+/**
+ * Stable document identity for a record: the slug's trailing number, so the
+ * six sheets are FBS-CHR-0001..0006 rather than one shared placeholder.
+ */
+export function docId(record) {
+  const n = String(record.print.slug).match(/(\d+)$/)?.[1] ?? "0";
+  return `FBS-CHR-${n.padStart(4, "0")}`;
+}
+
+/**
+ * Content-derived revision: the first six hex of SHA-256 over the print layer.
+ * It changes exactly when what reaches paper changes, so it can never drift
+ * from the sheet the way a hand-maintained letter would.
+ */
+export function revisionOf(record) {
+  return createHash("sha256").update(JSON.stringify(record.print)).digest("hex").slice(0, 6).toUpperCase();
+}
+
 export function clip(s, size, maxW, tracking = 0) {
   if (estW(s, size, tracking) <= maxW) return s;
   let cut = s;
@@ -940,10 +959,10 @@ function titleBlock(record, d, checks) {
     ["SIDE", sideOrder.map((s) => s.toUpperCase()).join(" / ")],
     ["FORM / GENDER", `${record.print.body.form.toUpperCase()} / ${record.print.body.gender.toUpperCase()}`],
     ["HEIGHT", `${d.m.total} M  (APPEARANCE: PROPOSAL)`],
-    ["SCALE / UNITS", `${d.pxPerM} PX/M / M, PX`],
+    ["SCALE / UNITS", `${d.pxPerM} PX/M (100% ZOOM) / M, PX`],
     ["STATUS", "PROPOSAL - NOT CANON"],
     ["SOURCE", `docs/world/characters/${record.print.slug}.json`],
-    ["DOC / REV", "FBS-CHR-0001 / A"],
+    ["DOC / REV", `${docId(record)} / ${revisionOf(record)}`],
     ["DERIVED", `PASS: ${checks[0].key} ${checks[0].value}, ${checks[1].key} ${checks[1].value}`],
     ["DERIVED", `PASS: ${checks[2].key} ${checks[2].value}, ${checks[3].key} ${checks[3].value}, ${checks[4].key} ${checks[4].value}`],
     ["ASSERTED", `SILHOUETTE ${acc.silhouette.toUpperCase()}, CAMERA ${acc.camera.toUpperCase()}; LOD ${acc.lod.toUpperCase()}`],
@@ -1032,7 +1051,7 @@ export function renderSheet(record) {
   if (failed.length) throw new Error(`derived acceptance failed: ${failed.map((c) => `${c.key} ${c.value}`).join(", ")}`);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${CANVAS.w}" height="${CANVAS.h}" viewBox="0 0 ${CANVAS.w} ${CANVAS.h}">
 <title>${esc(record.print.name)} - character record sheet</title>
-<desc>Generated from ${esc(record.print.slug)}: ${esc(record.print.body.form)} ${esc(record.print.body.gender)}, ${esc(record.print.archetype)} archetype, ${esc(record.screen.side)} side, level ${record.screen.level}. The print layer is durable form; runtime state stays in the screen layer. Sheet scale ${d.pxPerM} px/m.</desc>
+<desc>Generated from ${esc(record.print.slug)}: ${esc(record.print.body.form)} ${esc(record.print.body.gender)}, ${esc(record.print.archetype)} archetype, ${esc(record.screen.side)} side, level ${record.screen.level}. The print layer is durable form; runtime state stays in the screen layer. Sheet scale ${d.pxPerM} px/m at 100% zoom (a printed page is not to scale; use the 1 m bar). Document ${docId(record)} revision ${revisionOf(record)}.</desc>
 ${defs()}
 ${style()}
 <rect width="${CANVAS.w}" height="${CANVAS.h}" fill="${INK.ground}"/>
