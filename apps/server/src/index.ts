@@ -32,6 +32,7 @@ import {
   ACTIVITY_CAPACITY,
   ACTIVITY_KINDS,
   ACTIVITY_TICKS,
+  DUNGEON_CONTENT,
   DUNGEON_TICKS,
   CHAT_HISTORY,
   HUB_CAPACITY,
@@ -51,6 +52,7 @@ import {
   scoreActivity,
   type ActivityKind,
   type ChatLine,
+  type DungeonContent,
   type Room,
 } from "./rooms";
 
@@ -111,6 +113,8 @@ export interface StartOptions {
   maxMessagesPerSecond?: number;
   /** One-shot grace for a rotated-away token, so a client that lost `welcome` can recover. */
   tokenGraceMs?: number;
+  /** Dungeon encounter numbers; tests shrink them, production uses DUNGEON_CONTENT. */
+  dungeonContent?: Partial<DungeonContent>;
   /** Sweeper interval. Tests shorten it to exercise capacity eviction. */
   sweepIntervalMs?: number;
 }
@@ -162,6 +166,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const trustProxy = Math.max(0, Math.floor(opts.trustProxy ?? 0));
   const maxMessagesPerSecond = opts.maxMessagesPerSecond ?? DEFAULT_MAX_MESSAGES_PER_SECOND;
   const tokenGraceMs = opts.tokenGraceMs ?? DEFAULT_TOKEN_GRACE_MS;
+  const dungeonContent: DungeonContent = { ...DUNGEON_CONTENT, ...opts.dungeonContent };
   const sweepIntervalMs = opts.sweepIntervalMs ?? SWEEP_EVERY_MS;
 
   const hub = createHub();
@@ -710,7 +715,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         return;
       }
       const id = `act-${store.nextId("activity")}`;
-      target = createActivity(id, kind === "dungeon" ? DUNGEON_TICKS : activityTicks, kind);
+      target = createActivity(id, kind === "dungeon" ? DUNGEON_TICKS : activityTicks, kind, dungeonContent);
       activities.set(id, target);
       rooms.set(id, target);
     }

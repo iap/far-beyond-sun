@@ -5,8 +5,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
 import { InMemoryStore, hashToken } from "../src/store";
-import { PROTOCOL_VERSION, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
-import { ARENA_CENTER, BEACON_RADIUS, activityFinished, activityWinner, createActivity, createHub, joinRoom, leaveRoom, scoreActivity } from "../src/rooms";
+import { PROTOCOL_VERSION, snapshot, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
+import {
+  ARENA_CENTER,
+  BEACON_RADIUS,
+  DUNGEON_CONTENT,
+  activityFinished,
+  activityWinner,
+  createActivity,
+  createHub,
+  joinRoom,
+  leaveRoom,
+  scoreActivity,
+} from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
@@ -602,7 +613,12 @@ describe("mmorpg room prototype", () => {
   });
 
   it("runs a cooperative dungeon: enemies spawn, attacks land, clearing wins for everyone", async () => {
-    server = await startServer({ port: 0 });
+    // Shrunk encounter numbers keep the protocol loop fast; the production
+    // values are pinned by the unit test below.
+    server = await startServer({
+      port: 0,
+      dungeonContent: { huskHp: 50, huskDamage: 2, wardenHp: 100, wardenDamage: 5, wardenRange: 60, wardenSpeed: 100 },
+    });
     const a = await connect(server.port);
     const b = await connect(server.port);
     const me = a.welcome.session.playerId;
@@ -620,17 +636,26 @@ describe("mmorpg room prototype", () => {
     // and the kill loop below judges from `latest(a)`.
     await waitFor(() => (latest(a)?.enemies.length ?? 0) > 0, 5000);
 
-    // Enemies chase; attack when in range. Cooldown means some swings miss.
-    const inRange = (target: string): boolean => {
-      const snap = latest(a);
-      const mine = snap?.players.find((p) => p.id === me);
-      const enemy = snap?.enemies.find((e) => e.id === target);
-      return mine !== undefined && enemy !== undefined && Math.hypot(enemy.x - mine.x, enemy.y - mine.y) <= 70;
-    };
+    // Play like a player: walk to the enemy, then attack when in range.
+    // (Enemies may prefer the other, stationary player, so standing still
+    // can deadlock out of range.) Cooldown means some swings miss.
+    let seq = 0;
     const kill = async (target: string): Promise<void> => {
       for (let guard = 0; guard < 60; guard++) {
-        if (!latest(a)?.enemies.some((e) => e.id === target)) return;
-        if (inRange(target)) a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target }));
+        const snap = latest(a);
+        const enemy = snap?.enemies.find((e) => e.id === target);
+        if (!enemy) return;
+        const mine = snap?.players.find((p) => p.id === me);
+        if (mine) {
+          const dx = enemy.x - mine.x;
+          const dy = enemy.y - mine.y;
+          if (Math.hypot(dx, dy) <= 70) {
+            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: 0, dy: 0 }));
+            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target }));
+          } else {
+            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: Math.sign(dx), dy: Math.sign(dy) }));
+          }
+        }
         await sleep(300);
       }
       throw new Error(`${target} did not die`);
@@ -641,7 +666,7 @@ describe("mmorpg room prototype", () => {
     // Every enemy hp the clients were shown: the boss really lost hp, not just vanished.
     const wardenHps = a.messages.flatMap((m) => (m.t === "snapshot" ? m.enemies.filter((e) => e.id === "e_warden").map((e) => e.hp) : []));
     expect(wardenHps.length).toBeGreaterThan(0);
-    expect(Math.min(...wardenHps)).toBeLessThan(200);
+    expect(Math.min(...wardenHps)).toBeLessThan(100);
 
     await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 15000);
     const resultA = a.messages.find((m) => m.t === "result")!;
@@ -653,7 +678,7 @@ describe("mmorpg room prototype", () => {
     expect(resultA.character.level).toBe(2);
     expect(resultA.character.stats.damage).toBe(30);
     expect(resultA.character.items).toContain("warden-core");
-  }, 90000);
+  }, 60000);
 
   it("launches a group into an activity and returns to the hub with xp", async () => {
     server = await startServer({ port: 0, activityTicks: 90 });
@@ -826,6 +851,14 @@ describe("mmorpg room prototype", () => {
     p.y = ARENA_CENTER;
     scoreActivity(room);
     expect(room.activity!.scores.get("p_1")).toBe(1);
+  });
+
+  it("the production dungeon uses the tuned encounter numbers", () => {
+    const dungeon = createActivity("act-c", 600, "dungeon");
+    const byId = new Map(snapshot(dungeon.world).enemies.map((e) => [e.id, e.hp]));
+    expect(byId.get("e_warden")).toBe(DUNGEON_CONTENT.wardenHp);
+    expect(byId.get("e_husk_1")).toBe(DUNGEON_CONTENT.huskHp);
+    expect(byId.get("e_husk_2")).toBe(DUNGEON_CONTENT.huskHp);
   });
 
   it("a dungeon finishes when cleared or when its timer ends", () => {
