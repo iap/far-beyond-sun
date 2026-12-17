@@ -118,6 +118,14 @@ export interface StartOptions {
   dungeonContent?: Partial<DungeonContent>;
   /** Sweeper interval. Tests shorten it to exercise capacity eviction. */
   sweepIntervalMs?: number;
+  /**
+   * Measurement hook: one sample per fixed step covering the whole step
+   * (every room's step, broadcast, log rotation and activity rules), as wall
+   * milliseconds and CPU milliseconds (user+system, so OS descheduling is
+   * excluded but GC is not). Omitted in production; the load harness supplies
+   * it. A throwing hook is swallowed: measuring must never break the world.
+   */
+  onTickTiming?: (wallMs: number, cpuMs: number) => void;
 }
 
 /** An immutable view of a room's command log, safe to replay after the server moves on. */
@@ -248,13 +256,17 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
   const wss = new WebSocketServer({ server: http, maxPayload: MAX_MESSAGE_BYTES });
 
-  function send(ws: WebSocket, msg: ServerMessage): void {
+  function sendPayload(ws: WebSocket, payload: string): void {
     if (ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
       ws.terminate();
       return;
     }
-    ws.send(JSON.stringify(msg));
+    ws.send(payload);
+  }
+
+  function send(ws: WebSocket, msg: ServerMessage): void {
+    sendPayload(ws, JSON.stringify(msg));
   }
 
   function sendError(ws: WebSocket, code: ErrorCode, message: string): void {
@@ -384,9 +396,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const snap = snapshot(room.world);
     const ack: Record<PlayerId, number> = {};
     for (const playerId of room.players) ack[playerId] = acks.get(playerId) ?? 0;
+    // One serialization per room: every member receives the identical payload,
+    // and the 20 Hz broadcast is the tick's largest allocation source.
+    const payload = JSON.stringify({ v: PROTOCOL_VERSION, t: "snapshot", tick: snap.tick, players: snap.players, enemies: snap.enemies, ack });
     for (const playerId of room.players) {
       const ws = socketsByPlayer.get(playerId);
-      if (ws) send(ws, { v: PROTOCOL_VERSION, t: "snapshot", tick: snap.tick, players: snap.players, enemies: snap.enemies, ack });
+      if (ws) sendPayload(ws, payload);
     }
   }
 
@@ -1113,6 +1128,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     let steps = 0;
     try {
       while (acc >= 1000 / TICK_HZ && steps < MAX_STEPS_PER_CALLBACK) {
+        const stepStarted = performance.now();
+        const cpuStarted = process.cpuUsage();
         inTick = true;
         try {
           for (const room of rooms.values()) stepRoom(room.world);
@@ -1130,6 +1147,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         }
         acc -= 1000 / TICK_HZ;
         steps++;
+        if (opts.onTickTiming) {
+          const wall = performance.now() - stepStarted;
+          const cpu = process.cpuUsage(cpuStarted);
+          try {
+            opts.onTickTiming(wall, (cpu.user + cpu.system) / 1000);
+          } catch {
+            // A measurement hook must never break the world loop.
+          }
+        }
       }
     } catch (error) {
       // A store error mid-step must not kill the world loop; the step count is
