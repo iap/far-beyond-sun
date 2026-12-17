@@ -61,7 +61,7 @@ creator's server (Node)
 - **Determinism:** seeded RNG, ordered command log, shared `step`. The server's
   command log replays world state and activity outcomes (scores, winner, xp)
   exactly; social commands are recorded for audit but not replayed into state.
-- **Rooms:** each match (`spar` today) is an isolated room. The persistent
+- **Rooms:** each match (`spar` and `dungeon`) is an isolated room. The persistent
   world layer (characters, inventory, social) sits beside it and never shares
   mutable state with a room.
 - **Sharding:** one process per world shard; rooms are independent; no

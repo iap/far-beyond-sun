@@ -39,12 +39,15 @@ time and CPU time (user+system).
 
 Four 15 s runs on the machine above:
 
-| run | p50 cpu | p95 cpu | p99 cpu (ms) | p99 wall (ms) |
-|---|---|---|---|---|
-| 1 | 0.46 | 1.10 | 2.60 | 16.4 |
-| 2 | 0.40 | 1.04 | 4.37 | 37.0 |
-| 3 | 0.08 | 1.16 | 2.13 | 20.5 |
-| 4 | 0.45 | 1.19 | 4.40 | 55.7 |
+| run | p99 cpu (ms) | p99 wall (ms) |
+|---|---|---|
+| 1 | 2.60 | 16.4 |
+| 2 | 4.37 | 37.0 |
+| 3 | 2.13 | 20.5 |
+| 4 | 4.40 | 55.7 |
+
+Only p99 was retained from the first three runs; the fourth was captured with
+full percentiles (`p50 cpu 0.45 · p95 cpu 1.19 · max 30.57`).
 
 - **CPU p99: 2.1-4.4 ms, under the 8 ms budget.** This is the tick's own work,
   and it is the number that answers whether the tick fits.
@@ -67,7 +70,7 @@ playtest has been run for this report.
 | # | Criterion | State |
 |---|---|---|
 | 1 | Two players have nothing to do together after 10 minutes | **Not measured** (needs testers). The hub has no bots and no solo activity to fall back on, so an empty world stays a real risk. |
-| 2 | Input-to-visual p95 > 150 ms, or visible rollback on > 2% of frames | **Instrumented, not measured.** `?debug` shows rtt and the rollback share (corrections / reconciles, a correction being a reconcile that moves the hero more than `VISIBLE_ROLLBACK` = 2 world units). No browser session was run for this report. |
+| 2 | Input-to-visual p95 > 150 ms, or visible rollback on > 2% of frames | **Instrumented, not measured.** `?debug` shows rtt and the rollback share (corrections / advanced frames, a correction being a reconcile that moves the hero more than `VISIBLE_ROLLBACK` = 2 world units). No browser session was run for this report. |
 | 3 | Any seed diverges between server and client replay | **Partly covered.** Server replay equality is tested; prediction shares the engine's constants and normaliser with unit tests, but no seeded client/server sweep exists. |
 | 4 | The slice cannot be built in one timebox | Not applicable - the slice exists. |
 
@@ -78,8 +81,8 @@ playtest has been run for this report.
   and enemies are the only target the server allows - so levels were dead in
   the dungeon. One line, one regression test, `SIM_VERSION` bumped to 7.
 - **Snapshots are serialized once per room** (`apps/server/src/index.ts`)
-  instead of once per player; the 20 Hz broadcast was the tick's largest
-  allocation source. Behaviour is byte-identical.
+  instead of once per player; the 20 Hz broadcast repeated the same
+  `JSON.stringify` once per member. Behaviour is byte-identical.
 - **A tick-timing hook** (`onTickTiming`, wall + CPU) and the load harness
   above, so the budget is measurable instead of asserted.
 - **Rollback counters** in `LocalPredictor`, shown in `?debug` with rtt.

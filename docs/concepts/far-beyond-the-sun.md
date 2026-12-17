@@ -198,9 +198,9 @@ type ServerMessage =
   rooms in one process?
 - **Build (done):** the hub plus up to two activity rooms in `apps/server`
   over two activity kinds (`spar`, `dungeon`), with launch and return, chat,
-  grouping, and a Three.js client in `apps/client`. The token handshake, reconnect by token, the character store
-  behind the Store seam (in-memory by default, SQLite when `DATA_FILE` is set)
-  and the replay test landed first.
+  grouping, and a Three.js client in `apps/client`. The token handshake,
+  reconnect by token, the character store behind the Store seam (in-memory by
+  default, SQLite when `DATA_FILE` is set) and the replay test landed first.
 - **Measure:** every metric and every kill criterion the slice can observe --
   time to first loop (metric 1), replay equality and p99 tick (metric 2),
   second-activity rate over at least 10 test sessions (metric 3), and p95
