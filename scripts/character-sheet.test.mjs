@@ -5,15 +5,18 @@ import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  CANVAS,
   DEFAULT_RECORD,
   PX_PER_M,
   TYPE,
   acceptanceChecks,
   clip,
   derive,
+  docId,
   estW,
   jointsOf,
   renderSheet,
+  revisionOf,
   validateRecord,
   writeAtomic,
 } from "./character-sheet.mjs";
@@ -215,4 +218,64 @@ test("bad records are rejected", () => {
   assert.ok(validateRecord(withScreen({ level: 0 })).some((e) => e.startsWith("screen.level")));
   assert.ok(validateRecord(withScreen({ items: [1] })).some((e) => e.startsWith("screen.items")));
   assert.ok(validateRecord({ ...record(), print: { ...record().print, emblem: "star" } }).some((e) => e.includes("emblem")));
+});
+
+test("every committed sheet is visually valid: labels inside the canvas, none overlapping", () => {
+  const dir = dirname(DEFAULT_RECORD);
+  const sheets = readdirSync(dir).filter((f) => f.endsWith(".svg"));
+  assert.ok(sheets.length >= 6, "expected the six committed sheets");
+  for (const file of sheets) {
+    const svg = readFileSync(join(dir, file), "utf8");
+    const boxes = [];
+    for (const m of svg.matchAll(/<text ([^>]*)>([\s\S]*?)<\/text>/g)) {
+      const attrs = m[1];
+      const x = Number(attrs.match(/\bx="([\d.-]+)"/)?.[1] ?? 0);
+      const y = Number(attrs.match(/\by="([\d.-]+)"/)?.[1] ?? 0);
+      const size = Number(attrs.match(/font-size="([\d.]+)"/)?.[1] ?? 15);
+      const tracking = Number(attrs.match(/letter-spacing="([\d.]+)"/)?.[1] ?? 0);
+      const anchor = attrs.match(/text-anchor="(\w+)"/)?.[1] ?? "start";
+      const label = m[2].replace(/<[^>]+>/g, "");
+      if (!label.trim()) continue;
+      const w = estW(label, size, tracking);
+      const rotate = Number(attrs.match(/rotate\((-?[\d.]+)/)?.[1] ?? 0);
+      if (Math.abs(Math.abs(rotate) - 90) < 1) {
+        // Rotated dimension text runs vertically: footprint is height x width.
+        boxes.push({ label, left: x - size / 2, right: x + size / 2, top: y - w / 2, bottom: y + w / 2 });
+        continue;
+      }
+      const left = anchor === "middle" ? x - w / 2 : anchor === "end" ? x - w : x;
+      boxes.push({ label, left, right: left + w, top: y - size, bottom: y });
+    }
+    assert.ok(boxes.length > 0, `${file}: no text found`);
+    for (const b of boxes) {
+      assert.ok(b.left >= -1 && b.right <= CANVAS.w + 1, `${file}: label "${b.label}" leaves the canvas horizontally`);
+      assert.ok(b.top >= -1 && b.bottom <= CANVAS.h + 1, `${file}: label "${b.label}" leaves the canvas vertically`);
+    }
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i];
+        const b = boxes[j];
+        const overlap = a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+        assert.ok(!overlap, `${file}: labels overlap: "${a.label}" and "${b.label}"`);
+      }
+    }
+  }
+});
+
+test("each sheet has its own document id and a content-derived revision", () => {
+  const dir = dirname(DEFAULT_RECORD);
+  const records = readdirSync(dir).filter((f) => f.endsWith(".json"));
+  const ids = new Set();
+  for (const file of records) {
+    const record = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    const id = docId(record);
+    assert.match(id, /^FBS-CHR-\d{4}$/);
+    assert.ok(!ids.has(id), `duplicate document id ${id}`);
+    ids.add(id);
+    const svg = readFileSync(join(dir, `${record.print.slug}.svg`), "utf8");
+    assert.ok(svg.includes(`${id} / ${revisionOf(record)}`), `${file}: title block does not carry ${id} / ${revisionOf(record)}`);
+    // The revision follows the print layer exactly.
+    const changed = { ...record, print: { ...record.print, name: `${record.print.name}!` } };
+    assert.notEqual(revisionOf(changed), revisionOf(record));
+  }
 });

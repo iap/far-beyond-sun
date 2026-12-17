@@ -84,3 +84,25 @@ the title block.
 
 The figure is a schematic blockout, not concept art. Concept art stays a
 separate, hand-authored artifact.
+
+## Sheet standard
+
+The conventions the generator enforces, so a new sheet needs no redesign:
+
+- **Canvas:** 1600 x 1000 SVG, generated only. The record is the source;
+  the SVG is never hand-edited, and `character-sheet:check` fails if it is
+  stale.
+- **Scale:** 300 px per metre at 100% zoom (`PX_PER_M`). Every labelled
+  number derives from the record's one anchor (`heightM`); a printed page
+  is not to scale, so print readers use the 1 m bar.
+- **Type:** every font size is a declared `TYPE` role, never below
+  `MIN_TYPE` (14 px).
+- **Forms:** human, android and alien share one skeleton; `FORM_SCALE`
+  narrows the non-human widths, it does not change the layout.
+- **Document identity:** `DOC / REV` is `FBS-CHR-<slug number> / <revision>`,
+  where the revision is the first six hex of SHA-256 over the record's print
+  layer - it changes exactly when what reaches paper changes.
+- **Validation:** besides determinism, derivation and panel checks, a test
+  parses every committed SVG and asserts each label stays inside the canvas
+  and no two labels overlap (rotated dimension text measured vertically),
+  using the generator's own conservative width estimate.
