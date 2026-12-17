@@ -125,3 +125,71 @@ export class PointerStick {
     return this.dir.dy;
   }
 }
+
+/** Below this stick deflection the pad reads as neutral (drift, worn sticks). */
+export const PAD_DEADZONE = 0.15;
+/** Standard-mapping D-pad button indexes. */
+const DPAD = { up: 12, down: 13, left: 14, right: 15 } as const;
+
+/** The slice of a DOM Gamepad this input reads (structural, so tests need no DOM). */
+export interface PadState {
+  axes: ArrayLike<number>;
+  buttons: ArrayLike<{ pressed: boolean }>;
+}
+
+/**
+ * Gamepad input, polled once per frame: left analog stick plus D-pad, with a
+ * radial deadzone rescaled so the first movement past it is slow, not a jump.
+ * The result is an analog vector of at most unit length - the same shape the
+ * pointer stick produces - so the engine's normaliser handles it unchanged.
+ *
+ * `getPads` is injectable for tests; the default guards environments without
+ * the Gamepad API (it is not implemented everywhere).
+ */
+export class GamepadInput {
+  private dir = { dx: 0, dy: 0 };
+
+  constructor(
+    private readonly getPads: () => ArrayLike<PadState | null> = () =>
+      typeof navigator !== "undefined" && typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [],
+  ) {}
+
+  /** Read the first connected pad; call once per frame and read dx()/dy() after. */
+  poll(): { dx: number; dy: number } {
+    let pad: PadState | null | undefined;
+    try {
+      pad = Array.from(this.getPads()).find((p) => p !== null);
+    } catch {
+      pad = undefined; // a throwing implementation is a missing one
+    }
+    if (!pad) {
+      this.dir = { dx: 0, dy: 0 };
+      return this.dir;
+    }
+    const p = pad;
+    let dx = p.axes[0] ?? 0;
+    let dy = p.axes[1] ?? 0;
+    const pressed = (index: number): boolean => p.buttons[index]?.pressed === true;
+    if (pressed(DPAD.left)) dx -= 1;
+    if (pressed(DPAD.right)) dx += 1;
+    if (pressed(DPAD.up)) dy -= 1;
+    if (pressed(DPAD.down)) dy += 1;
+
+    const len = Math.hypot(dx, dy);
+    if (!(len >= PAD_DEADZONE)) {
+      this.dir = { dx: 0, dy: 0 }; // inside the deadzone, or no usable axes
+    } else {
+      const magnitude = Math.min(1, (len - PAD_DEADZONE) / (1 - PAD_DEADZONE));
+      this.dir = { dx: (dx / len) * magnitude, dy: (dy / len) * magnitude };
+    }
+    return this.dir;
+  }
+
+  dx(): number {
+    return this.dir.dx;
+  }
+
+  dy(): number {
+    return this.dir.dy;
+  }
+}

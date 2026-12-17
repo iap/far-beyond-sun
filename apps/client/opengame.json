@@ -8,7 +8,7 @@
     "output": "dist"
   },
   "sdk": "^0.5.1",
-  "controls": ["keyboard", "mouse"],
+  "controls": ["keyboard", "mouse", "gamepad"],
   "requires": {
     "renderer": "webgl2",
     "desktopOnly": true
