@@ -18,8 +18,12 @@ describe("enemy AI", () => {
     const enemy = spawnEnemy(room, "e_1", "drone", { x: p.x + 30, y: p.y }); // inside attack range
     stepRoom(room);
     expect(enemy.strikeAtTick).toBeDefined(); // wind-up started, point locked
+    // The snapshot exposes the warning a client must draw to make dodging possible.
+    const strike = snapshot(room).enemies[0].strike;
+    expect(strike).toEqual({ x: p.x, y: p.y, atTick: enemy.strikeAtTick });
     for (let i = 0; i < TELEGRAPH_WINDUP_TICKS + 1; i++) stepRoom(room);
     expect(p.hp).toBe(MAX_HP - ENEMY_DAMAGE);
+    expect(snapshot(room).enemies[0].strike).toBeUndefined(); // consumed by the strike
   });
 
   it("lets a player dodge by leaving the locked circle", () => {

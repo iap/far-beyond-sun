@@ -78,10 +78,19 @@ function validInvites(value: unknown): RoomInfo["invites"] {
 
 function validEnemies(value: unknown): EnemySnapshot[] {
   if (!Array.isArray(value)) return [];
-  return value.filter(
-    (e): e is EnemySnapshot =>
-      isRecord(e) && typeof e.id === "string" && typeof e.kind === "string" && isFiniteNumber(e.x) && isFiniteNumber(e.y) && isFiniteNumber(e.hp),
-  );
+  const enemies: EnemySnapshot[] = [];
+  for (const e of value) {
+    if (!isRecord(e) || typeof e.id !== "string" || typeof e.kind !== "string" || !isFiniteNumber(e.x) || !isFiniteNumber(e.y) || !isFiniteNumber(e.hp)) {
+      continue;
+    }
+    // A malformed telegraph is dropped, never trusted: the renderer reads it.
+    const strike =
+      isRecord(e.strike) && isFiniteNumber(e.strike.x) && isFiniteNumber(e.strike.y) && isFiniteNumber(e.strike.atTick)
+        ? { x: e.strike.x, y: e.strike.y, atTick: e.strike.atTick }
+        : undefined;
+    enemies.push({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp, ...(strike ? { strike } : {}) });
+  }
+  return enemies;
 }
 
 function validAck(value: unknown): Record<PlayerId, number> {

@@ -14,8 +14,11 @@
  *
  * v5 adds the attack command and character-driven power: player snapshots
  * carry `maxHp` too, so a client can draw an hp bar without guessing.
+ *
+ * v6 exposes an enemy's telegraphed strike (locked point and landing tick) so
+ * a client can draw the warning it must dodge.
  */
-export const PROTOCOL_VERSION = 5 as const;
+export const PROTOCOL_VERSION = 6 as const;
 
 /** Server-issued identifiers. Never key anything by a client-supplied string. */
 export type PlayerId = string;
@@ -40,6 +43,8 @@ export interface EnemySnapshot {
   x: number;
   y: number;
   hp: number;
+  /** Present while a strike winds up: the locked danger point and when it lands. */
+  strike?: { x: number; y: number; atTick: number };
 }
 
 export interface Snapshot {

@@ -6,7 +6,7 @@ import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
 import { InMemoryStore, hashToken } from "../src/store";
 import { PROTOCOL_VERSION, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
-import { activityFinished, activityWinner, createActivity, createHub, joinRoom, leaveRoom, scoreActivity } from "../src/rooms";
+import { ARENA_CENTER, BEACON_RADIUS, activityFinished, activityWinner, createActivity, createHub, joinRoom, leaveRoom, scoreActivity } from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
@@ -811,6 +811,21 @@ describe("mmorpg room prototype", () => {
     room.activity!.scores.set("p_2", 3);
     leaveRoom(room, "p_1");
     expect(activityWinner(room)).toBe("p_1");
+  });
+
+  it("an idle player at spawn does not score the spar beacon", () => {
+    const room = createActivity("act-s", 600);
+    joinRoom(room, "p_1");
+    const p = room.world.players.get("p_1")!;
+    // Spawns sit outside the beacon on purpose: standing still must not win.
+    expect(Math.hypot(p.x - ARENA_CENTER, p.y - ARENA_CENTER)).toBeGreaterThan(BEACON_RADIUS);
+    scoreActivity(room);
+    expect(room.activity!.scores.get("p_1")).toBe(0);
+
+    p.x = ARENA_CENTER;
+    p.y = ARENA_CENTER;
+    scoreActivity(room);
+    expect(room.activity!.scores.get("p_1")).toBe(1);
   });
 
   it("a dungeon finishes when cleared or when its timer ends", () => {

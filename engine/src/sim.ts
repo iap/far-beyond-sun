@@ -327,6 +327,15 @@ export function snapshot(room: RoomState): Snapshot {
   const players: PlayerSnapshot[] = [];
   for (const p of room.players.values()) players.push({ id: p.id, x: p.x, y: p.y, hp: p.hp, maxHp: p.maxHp });
   const enemies: EnemySnapshot[] = [];
-  for (const e of room.enemies.values()) enemies.push({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp });
+  for (const e of room.enemies.values()) {
+    enemies.push({
+      id: e.id,
+      kind: e.kind,
+      x: e.x,
+      y: e.y,
+      hp: e.hp,
+      ...(e.strikeAtTick !== undefined ? { strike: { x: e.strikeX ?? e.x, y: e.strikeY ?? e.y, atTick: e.strikeAtTick } } : {}),
+    });
+  }
   return { tick: room.tick, players, enemies };
 }
