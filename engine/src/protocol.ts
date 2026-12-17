@@ -108,6 +108,7 @@ export type ClientMessage =
   | { v: typeof PROTOCOL_VERSION; t: "group_accept"; from: PlayerId }
   | { v: typeof PROTOCOL_VERSION; t: "group_decline"; from: PlayerId }
   | { v: typeof PROTOCOL_VERSION; t: "launch"; activity: string }
+  | { v: typeof PROTOCOL_VERSION; t: "attack"; target: string }
   | { v: typeof PROTOCOL_VERSION; t: "ping"; ts: number };
 
 export type ServerMessage =
@@ -153,6 +154,9 @@ export function isClientMessage(value: unknown): value is ClientMessage {
   }
   if (m.t === "launch") {
     return typeof m.activity === "string" && m.activity.length > 0 && m.activity.length <= MAX_ID_LENGTH;
+  }
+  if (m.t === "attack") {
+    return typeof m.target === "string" && m.target.length > 0 && m.target.length <= MAX_ID_LENGTH;
   }
   if (m.t === "ping") return typeof m.ts === "number" && Number.isFinite(m.ts);
   return false;
