@@ -1,7 +1,19 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
-import { PROTOCOL_VERSION, TICK_HZ, addPlayer, createRoom, setDirection, snapshot, spawnEnemy, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
+import {
+  PROTOCOL_VERSION,
+  TICK_HZ,
+  addPlayer,
+  attack,
+  createRoom,
+  setDirection,
+  setPlayerPower,
+  snapshot,
+  spawnEnemy,
+  stepRoom,
+  type ServerMessage,
+} from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "../src/canonical";
 import { createCommandLog, record, rotateCommandLog, SIM_TAG } from "../src/command-log";
 import { replay } from "../src/replay";
@@ -166,6 +178,50 @@ describe("command-log replay", () => {
     }
     expect(broadcasts.size).toBeGreaterThan(0);
     for (const [tick, hash] of broadcasts) expect(result.broadcastHashes.get(tick)).toBe(hash);
+  });
+
+  it("records character power when a player enters an activity", async () => {
+    server = await startServer({ port: 0, activityTicks: 600 });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => server!.commandLog("act-1") !== undefined);
+    const frozen = server!.commandLog("act-1")!;
+    // Without this event a join after the checkpoint replays with default
+    // stats, and PvE damage (which comes from the character) diverges.
+    expect(frozen.log.events.find((e) => e.type === "power")).toMatchObject({ player: a.welcome.session.playerId, maxHp: 100, damage: 25 });
+    expect(replay(frozen.log, frozen.finalTick).finalHash).toBe(hashSnapshot(frozen.finalSnapshot));
+  });
+
+  it("replays character power as a world command", () => {
+    const enemy = {
+      id: "e_1",
+      kind: "husk",
+      x: 480,
+      y: 500,
+      hp: 500,
+      maxHp: 500,
+      speed: 0,
+      damage: 0,
+      aggroRadius: 0,
+      attackRange: 0,
+      attackCooldownTicks: 60,
+      lastAttackTick: -60,
+    };
+    const log = createCommandLog();
+    log.base = { tick: 0, nextSlot: 0, players: [], enemies: [enemy] };
+    record(log, { tick: 0, type: "join", player: "p_a" });
+    record(log, { tick: 0, type: "power", player: "p_a", maxHp: 120, damage: 60 });
+    record(log, { tick: 0, type: "attack", player: "p_a", target: "e_1" });
+
+    // The same commands applied directly: 60 damage leaves the husk at 440,
+    // the default 25 would leave 475, so the hash binds the power event.
+    const live = createRoom();
+    live.enemies.set(enemy.id, { ...enemy });
+    addPlayer(live, "p_a");
+    setPlayerPower(live, "p_a", { maxHp: 120, damage: 60 });
+    expect(attack(live, "p_a", "e_1")).toBe(true);
+    expect(live.enemies.get("e_1")!.hp).toBe(440);
+    expect(replay(log, 0).finalHash).toBe(hashSnapshot(snapshot(live)));
   });
 
   it("refuses stale, mismatched or pre-checkpoint logs", () => {

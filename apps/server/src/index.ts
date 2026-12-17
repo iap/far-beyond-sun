@@ -365,7 +365,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   function applyPower(room: Room, rec: SessionRecord): void {
     const stats = rec.stats;
     if (!stats) return;
-    setPlayerPower(room.world, rec.session.playerId, { maxHp: stats.hp, damage: stats.damage });
+    if (!setPlayerPower(room.world, rec.session.playerId, { maxHp: stats.hp, damage: stats.damage })) return;
+    // The log must carry power too: a join after the checkpoint would replay
+    // with default stats, and since melee damage against enemies comes from
+    // the character, the replayed fight would diverge from the live one.
+    record(room.log, { tick: room.world.tick, type: "power", player: rec.session.playerId, maxHp: stats.hp, damage: stats.damage });
   }
 
   function sendRoom(ws: WebSocket, room: Room): void {
