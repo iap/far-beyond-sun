@@ -47,13 +47,16 @@ const MAX_ADVANCE_MS = 250;
 
 /**
  * A correction smaller than this many world units is a fraction of a body
- * (radius 16) and not a visible rollback. The share of reconciles at or above
- * it is the kill criterion's "rollback on more than 2% of frames" signal.
+ * (radius 16) and not a visible rollback. The kill criterion asks for the
+ * share of rendered frames with a visible rollback, so the counter divides
+ * corrections by frames advanced, not by snapshots reconciled.
  */
 export const VISIBLE_ROLLBACK = 2;
 
 /** Cumulative prediction quality counters, kept for the session and shown in ?debug. */
 export interface PredictionCounters {
+  /** Rendered frames that advanced an existing prediction. */
+  frames: number;
   /** Snapshots that reconciled an existing prediction. */
   reconciles: number;
   /** Of those, how many moved the drawn hero by more than VISIBLE_ROLLBACK. */
@@ -68,7 +71,7 @@ export class LocalPredictor {
   private dir = { dx: 0, dy: 0 };
   private lastAdvance: number | undefined;
   /** Not cleared by reset(): the metric is for the whole session, not one room. */
-  readonly counters: PredictionCounters = { reconciles: 0, corrections: 0, lastCorrection: 0 };
+  readonly counters: PredictionCounters = { frames: 0, reconciles: 0, corrections: 0, lastCorrection: 0 };
 
   reset(): void {
     this.predicted = undefined;
@@ -132,6 +135,7 @@ export class LocalPredictor {
   /** Advance the prediction to `now`, integrating the latest sent direction. */
   advance(now: number): Position | undefined {
     if (!this.predicted) return undefined;
+    this.counters.frames++;
     if (this.lastAdvance === undefined) this.lastAdvance = now;
     const dtMs = Math.min(Math.max(0, now - this.lastAdvance), MAX_ADVANCE_MS);
     this.lastAdvance = now;

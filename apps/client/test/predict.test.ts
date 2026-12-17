@@ -88,24 +88,31 @@ describe("LocalPredictor", () => {
     expect(p.advance(300)).toEqual({ x: 500, y: 500 }); // direction was cleared too
   });
 
-  it("counts reconciles and visible corrections for the rollback metric", () => {
+  it("counts visible corrections against advanced frames, not snapshots", () => {
     const p = new LocalPredictor();
     p.onSnapshot(100, 100, 0, 0); // no prediction yet: not counted
-    expect(p.counters.reconciles).toBe(0);
+    expect(p.counters.frames).toBe(0);
     p.onSent(1, 1, 0, 10);
     p.advance(110); // predicted 100 + 22 (100 ms at engine speed)
+    p.advance(120); // two rendered frames so far
+    expect(p.counters.frames).toBe(2);
     p.onSnapshot(150, 100, 1, 200); // everything acked: snaps forward, a visible correction
     expect(p.counters.reconciles).toBe(1);
     expect(p.counters.corrections).toBe(1);
-    expect(p.counters.lastCorrection).toBeCloseTo(150 - (100 + SPEED * 0.1));
+    expect(p.counters.frames).toBe(2);
+    expect(p.counters.lastCorrection).toBeCloseTo(150 - (100 + SPEED * 0.11));
     expect(p.counters.lastCorrection).toBeGreaterThan(VISIBLE_ROLLBACK);
 
-    p.onSnapshot(150, 100, 1, 300); // nothing pending: no correction
+    p.onSent(2, 0, 0, 200); // direction released after the correction
+    p.advance(300); // the correction frame and after are new frames too
+    p.onSnapshot(150, 100, 1, 300); // direction was released: no correction
+    expect(p.counters.frames).toBe(3);
     expect(p.counters.reconciles).toBe(2);
     expect(p.counters.corrections).toBe(1);
     expect(p.counters.lastCorrection).toBe(0);
 
     p.reset(); // the counters are for the session, not one room
+    expect(p.counters.frames).toBe(3);
     expect(p.counters.reconciles).toBe(2);
   });
 });
