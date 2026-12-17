@@ -77,7 +77,8 @@ Each session (repeat until 10 sessions are logged):
   4. Launch one spar together and play it to the result screen.
   5. Stop the stopwatch at the first result. Write the time down.
   6. Click Continue on the spar result dialog, confirm you are back in the
-     hub, then launch one dungeon together and play it out.
+     hub, then invite each other again (launching consumed the group) and
+     launch one dungeon together; play it out.
   7. Before logging out, note whether a second activity was launched.
   8. During both activities, read the ?debug HUD: the rollback frame share
      (`rb <rollbacks>/<frames> frames (<pct>%)`) and the RTT. Write down the
@@ -121,6 +122,37 @@ One row per session; 10 rows minimum before the decision.
 | Session | Tester | Browser | Join -> first result | Second activity? | Worst rollback | Worst RTT | Notes |
 |---|---|---|---|---|---|---|---|
 |  |  |  |  |  |  |  |  |
+
+## Automated run (agent-driven, not a playtest)
+
+An agent drove two isolated headless browser sessions through the loop on
+2026-12-17, branch `fix/rollback-metric-replay-power` (working tree), macOS
+12.7.6, headless Chromium shell 1228 over CDP with software WebGL, server
+`PORT=8877`, client Vite `5174`. This is mechanical evidence that the loop runs
+and the readouts produce numbers. It is **not** the human fun signal and it does
+not decide metrics 1-3 or kill criteria 1-2.
+
+What ran: two fresh identities joined the hub, one invited the other, the
+invite was accepted, a spar was launched and played 30 s to a result (Victory,
++100 xp / Defeat, +25 xp), Continue returned both to the hub, and a dungeon was
+launched and fought for 187 s until its five-minute timer ended it (Defeat,
++25 xp). Two activity rooms ran one after the other.
+
+Measured during the spar: rollback share 0.4% of frames (2/513, max correction
+44.0u) and 0.6% (3/528, max 45.1u) -- below the 2% line. RTT 167-182 ms. The
+latency readout peaked at 383 ms over 18 samples, but it was collected in a
+headless shell with CDP-injected input and software rendering, so it says
+nothing about a real browser and is recorded only as a number this run
+produced.
+
+Gaps the run exposed (fixed in the kit or reported):
+- Launching consumes the group: the script now says to invite again before
+  the second activity.
+- The player who did not launch the activity sees a generic "Arena" label,
+  because `RoomInfo` carries no activity kind.
+- Rare rollback spikes of ~45u: body separation runs on the server but is not
+  predicted by the client, so overlapping bodies reconcile with a visible
+  correction.
 
 ## Findings
 
