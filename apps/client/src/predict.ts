@@ -45,11 +45,30 @@ export function integrate(pos: Position, dx: number, dy: number, dtSeconds: numb
 /** Upper bound on one advance, so a backgrounded tab cannot teleport on return. */
 const MAX_ADVANCE_MS = 250;
 
+/**
+ * A correction smaller than this many world units is a fraction of a body
+ * (radius 16) and not a visible rollback. The share of reconciles at or above
+ * it is the kill criterion's "rollback on more than 2% of frames" signal.
+ */
+export const VISIBLE_ROLLBACK = 2;
+
+/** Cumulative prediction quality counters, kept for the session and shown in ?debug. */
+export interface PredictionCounters {
+  /** Snapshots that reconciled an existing prediction. */
+  reconciles: number;
+  /** Of those, how many moved the drawn hero by more than VISIBLE_ROLLBACK. */
+  corrections: number;
+  /** |reconciled - predicted| of the most recent reconcile, in world units. */
+  lastCorrection: number;
+}
+
 export class LocalPredictor {
   private predicted: Position | undefined;
   private pending: SentInput[] = [];
   private dir = { dx: 0, dy: 0 };
   private lastAdvance: number | undefined;
+  /** Not cleared by reset(): the metric is for the whole session, not one room. */
+  readonly counters: PredictionCounters = { reconciles: 0, corrections: 0, lastCorrection: 0 };
 
   reset(): void {
     this.predicted = undefined;
@@ -76,6 +95,7 @@ export class LocalPredictor {
    * the rest from the authoritative position up to the arrival time.
    */
   onSnapshot(x: number, y: number, ackSeq: number, receivedAt: number): void {
+    const before = this.predicted;
     this.pending = this.pending.filter((i) => i.seq > ackSeq);
     let pos: Position = { x, y };
     for (let i = 0; i < this.pending.length; i++) {
@@ -85,6 +105,13 @@ export class LocalPredictor {
     }
     this.predicted = pos;
     this.lastAdvance = receivedAt;
+    if (before) {
+      // How far reconciliation moved the drawn hero: the rollback magnitude.
+      const correction = Math.hypot(pos.x - before.x, pos.y - before.y);
+      this.counters.reconciles++;
+      this.counters.lastCorrection = correction;
+      if (correction > VISIBLE_ROLLBACK) this.counters.corrections++;
+    }
   }
 
   /**

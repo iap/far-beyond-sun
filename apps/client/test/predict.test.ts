@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ARENA, PLAYER_RADIUS, SPEED } from "@far-beyond-the-sun/engine";
-import { LocalPredictor, integrate } from "../src/predict";
+import { LocalPredictor, VISIBLE_ROLLBACK, integrate } from "../src/predict";
 
 describe("integrate", () => {
   it("moves at engine speed and clamps inside the arena", () => {
@@ -86,5 +86,26 @@ describe("LocalPredictor", () => {
     expect(p.advance(100)).toBeUndefined();
     p.onSnapshot(500, 500, 0, 200);
     expect(p.advance(300)).toEqual({ x: 500, y: 500 }); // direction was cleared too
+  });
+
+  it("counts reconciles and visible corrections for the rollback metric", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0); // no prediction yet: not counted
+    expect(p.counters.reconciles).toBe(0);
+    p.onSent(1, 1, 0, 10);
+    p.advance(110); // predicted 100 + 22 (100 ms at engine speed)
+    p.onSnapshot(150, 100, 1, 200); // everything acked: snaps forward, a visible correction
+    expect(p.counters.reconciles).toBe(1);
+    expect(p.counters.corrections).toBe(1);
+    expect(p.counters.lastCorrection).toBeCloseTo(150 - (100 + SPEED * 0.1));
+    expect(p.counters.lastCorrection).toBeGreaterThan(VISIBLE_ROLLBACK);
+
+    p.onSnapshot(150, 100, 1, 300); // nothing pending: no correction
+    expect(p.counters.reconciles).toBe(2);
+    expect(p.counters.corrections).toBe(1);
+    expect(p.counters.lastCorrection).toBe(0);
+
+    p.reset(); // the counters are for the session, not one room
+    expect(p.counters.reconciles).toBe(2);
   });
 });

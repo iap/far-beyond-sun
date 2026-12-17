@@ -272,8 +272,11 @@ function frame(now: number): void {
       const hp = mine ? ` · hp ${mine.hp}/${mine.maxHp}` : "";
       const player = platform.player();
       const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
+      const counts = predictor.counters;
+      const rollback =
+        counts.reconciles > 0 ? ` · rollback ${Math.round((counts.corrections / counts.reconciles) * 100)}% (${counts.corrections}/${counts.reconciles})` : "";
       ui.setDebug(
-        `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view" : ""}${hostPaused ? " · host-paused" : ""}${lastRtt !== undefined ? ` · rtt ${lastRtt}ms` : ""}`,
+        `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view" : ""}${hostPaused ? " · host-paused" : ""}${lastRtt !== undefined ? ` · rtt ${lastRtt}ms` : ""}${rollback}`,
       );
     }
   } catch (error) {
