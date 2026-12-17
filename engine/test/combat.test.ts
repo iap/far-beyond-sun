@@ -101,11 +101,12 @@ describe("combat primitives", () => {
   it("derives level and stats from xp with one shared curve", () => {
     expect(levelFor(0)).toBe(1);
     expect(levelFor(99)).toBe(1);
-    expect(levelFor(100)).toBe(2);
-    expect(levelFor(250)).toBe(3);
+    expect(levelFor(149)).toBe(1);
+    expect(levelFor(150)).toBe(2);
+    expect(levelFor(300)).toBe(3);
     expect(levelFor(-5)).toBe(1);
     expect(statsForLevel(1)).toEqual({ hp: MAX_HP, damage: MELEE_DAMAGE, speed: 220 });
-    expect(statsForLevel(2)).toEqual({ hp: MAX_HP + 10, damage: MELEE_DAMAGE + 5, speed: 220 });
+    expect(statsForLevel(2)).toEqual({ hp: MAX_HP + 10, damage: MELEE_DAMAGE + 3, speed: 220 });
   });
 
   it("snapshots carry hp, so replay hashes cover combat state", () => {

@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Authoritative room server for Far Beyond the Sun",
   "scripts": {
-    "dev": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "test": "vitest run",
     "test:replay": "vitest run test/replay.test.ts",
