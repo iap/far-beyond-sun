@@ -20,8 +20,11 @@ export const SPEED = 220;
  * v3: combat primitives (hp, attacks, down/respawn) in the shared step.
  * v4: enemies (spawn, chase/attack AI, telegraphed strikes) in the shared step.
  * v5: character-driven combat power (maxHp, damage) on players.
+ * v7: a player's attack damages enemies with their character's damage too,
+ *     not the constant melee damage (levels were dead against the only
+ *     reachable target).
  */
-export const SIM_VERSION = 6;
+export const SIM_VERSION = 7;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -221,7 +224,7 @@ export function attack(room: RoomState, attackerId: PlayerId, targetId: PlayerId
     damagePlayer(room, playerTarget, attacker.damage);
   } else {
     const enemy = enemyTarget!;
-    enemy.hp = Math.max(0, enemy.hp - MELEE_DAMAGE);
+    enemy.hp = Math.max(0, enemy.hp - attacker.damage);
     if (enemy.hp === 0) room.enemies.delete(enemy.id);
   }
   return true;

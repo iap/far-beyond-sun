@@ -112,6 +112,21 @@ describe("combat primitives", () => {
     expect(statsForLevel(2)).toEqual({ hp: MAX_HP + 10, damage: MELEE_DAMAGE + 3, speed: 220 });
   });
 
+  it("applies character damage to enemies, not only to players", () => {
+    // Enemies are the only target the server lets a client attack, so a level's
+    // damage must reach them; it used to be the constant melee damage.
+    const room = createRoom();
+    const a = addPlayer(room, "p_a");
+    const enemy = spawnEnemy(room, "e_1", "husk", { x: a.x + 10, y: a.y }, { hp: 100 });
+    expect(setPlayerPower(room, "p_a", { maxHp: 120, damage: 60 })).toBe(true);
+    expect(attack(room, "p_a", "e_1")).toBe(true);
+    expect(enemy.hp).toBe(40);
+    for (let i = 0; i < ATTACK_COOLDOWN_TICKS; i++) stepRoom(room);
+    expect(attack(room, "p_a", "e_1")).toBe(true);
+    expect(enemy.hp).toBe(0);
+    expect(room.enemies.has("e_1")).toBe(false); // a killed enemy leaves the room
+  });
+
   it("separates exactly stacked bodies deterministically", () => {
     const run = () => {
       const room = createRoom();
