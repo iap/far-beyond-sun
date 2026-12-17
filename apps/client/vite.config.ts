@@ -12,5 +12,9 @@ export default defineConfig({
   build: {
     outDir: "dist",
     target: "es2022",
+    // The polyfill ships as an inline script, which the page's CSP
+    // (script-src 'self') would block; es2022-target browsers all support
+    // modulepreload natively.
+    modulePreload: { polyfill: false },
   },
 });
