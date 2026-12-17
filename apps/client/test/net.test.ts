@@ -248,6 +248,22 @@ describe("RoomClient malformed server messages", () => {
     expect(roomArg.beacon).toBeUndefined();
   });
 
+  it("sanitises enemies in snapshots instead of trusting them", () => {
+    const { ws } = connectAndWelcome();
+    vi.clearAllMocks();
+    ws.simulateMessage({
+      v: PROTOCOL_VERSION,
+      t: "snapshot",
+      tick: 5,
+      players: [{ id: "p_1", x: 10, y: 20, hp: 100, maxHp: 100 }],
+      enemies: [{ id: "e_1", kind: "husk", x: 1, y: 2, hp: 50 }, { id: 7, kind: "husk" }, null],
+      ack: {},
+    });
+    expect(handlers.onSnapshot).toHaveBeenCalledTimes(1);
+    const snapshot = (handlers.onSnapshot.mock.calls[0] as [{ enemies: unknown[] }])[0];
+    expect(snapshot.enemies).toEqual([{ id: "e_1", kind: "husk", x: 1, y: 2, hp: 50 }]);
+  });
+
   it("drops a welcome without a usable session and stays unauthenticated", () => {
     const client = new RoomClient("ws://server.test:8787", handlers);
     client.connect();

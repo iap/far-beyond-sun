@@ -1,6 +1,6 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
-import type { RoomInfo } from "@far-beyond-the-sun/engine";
-import { RoomClient } from "./net";
+import { ATTACK_RANGE, type RoomInfo } from "@far-beyond-the-sun/engine";
+import { RoomClient, type RoomSnapshot } from "./net";
 import { LocalPredictor } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
@@ -14,6 +14,7 @@ const groupButton = document.querySelector<HTMLButtonElement>("#group")!;
 const invitesEl = document.querySelector<HTMLDivElement>("#invites")!;
 const targetSelect = document.querySelector<HTMLSelectElement>("#target")!;
 const launchButton = document.querySelector<HTMLButtonElement>("#launch")!;
+const dungeonButton = document.querySelector<HTMLButtonElement>("#launch-dungeon")!;
 
 const platform = createPlatform();
 // Start the handshake now (identity arrives during load) but never block the
@@ -33,6 +34,8 @@ let me: string | undefined;
 let characterName = "";
 let status = "";
 let room: RoomInfo | undefined;
+/** The newest authoritative snapshot: attack targeting and the hp readout. */
+let last: RoomSnapshot | undefined;
 
 // WebGL has no fallback in three (r187 is WebGL2-only): a construction
 // failure must degrade to a readable HUD note with chat/network alive,
@@ -102,6 +105,7 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
   },
   onRoom(next, snapshot) {
     room = next;
+    last = snapshot;
     if (next.id !== predictorRoomId) {
       predictor.reset();
       predictorRoomId = next.id;
@@ -112,6 +116,7 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     log(`-- ${next.kind} ${next.id} · ${next.players.length} player(s) --`);
   },
   onSnapshot(snapshot) {
+    last = snapshot;
     renderer?.push(snapshot);
     if (me) {
       const mine = snapshot.players.find((p) => p.id === me);
@@ -143,6 +148,29 @@ groupButton.addEventListener("click", () => {
   if (targetSelect.value) client.sendGroup(targetSelect.value);
 });
 launchButton.addEventListener("click", () => client.sendLaunch("spar"));
+dungeonButton.addEventListener("click", () => client.sendLaunch("dungeon"));
+
+// Space strikes the nearest enemy: the server decides whether it lands.
+window.addEventListener("keydown", (event) => {
+  if (event.key !== " ") return;
+  const focus = document.activeElement;
+  if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement || focus instanceof HTMLButtonElement) {
+    return;
+  }
+  event.preventDefault();
+  const mine = last?.players.find((p) => p.id === me);
+  if (!mine) return;
+  let target: string | undefined;
+  let nearest = Number.POSITIVE_INFINITY;
+  for (const enemy of last?.enemies ?? []) {
+    const distance = Math.hypot(enemy.x - mine.x, enemy.y - mine.y);
+    if (distance < nearest) {
+      nearest = distance;
+      target = enemy.id;
+    }
+  }
+  if (target !== undefined && nearest <= ATTACK_RANGE) client.sendAttack(target);
+});
 
 let lastSent = 0;
 let lastDx = 0;
@@ -208,7 +236,9 @@ function frame(now: number): void {
     platform.ready(); // first playable frame drawn; the adapter forwards once
     const player = platform.player();
     const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
-    const hudText = `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"} · ${who}${webglFailed ? " · no 3D view (WebGL unavailable)" : ""}${hostPaused ? " · paused" : ""}${hostMuted ? " · muted" : ""}`;
+    const mine = last?.players.find((p) => p.id === me);
+    const hp = mine ? ` · hp ${mine.hp}/${mine.maxHp}` : "";
+    const hudText = `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view (WebGL unavailable)" : ""}${hostPaused ? " · paused" : ""}${hostMuted ? " · muted" : ""}`;
     if (hudText !== lastHudText) {
       hud.textContent = hudText;
       lastHudText = hudText;
