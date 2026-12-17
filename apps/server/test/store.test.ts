@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Character, Session } from "@far-beyond-the-sun/engine";
-import { InMemoryStore, SqliteStore, hashToken, type Store } from "../src/store";
+import { CHARACTER_VERSION, InMemoryStore, SqliteStore, hashToken, type Store } from "../src/store";
 
 const character = (over: Partial<Character> = {}): Character => ({
   id: "c_1",
@@ -215,6 +215,32 @@ describe("SqliteStore", () => {
     const version = (raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
     raw.close();
     expect(version).toBe(2);
+  });
+
+  it("versions saved characters: newer rows are preserved, legacy rows still load", () => {
+    const file = path();
+    const store = new SqliteStore(file);
+    store.saveCharacter(character());
+    store.close();
+
+    const raw = new DatabaseSync(file);
+    const saved = JSON.parse((raw.prepare("SELECT data FROM characters WHERE id = ?").get("c_1") as { data: string }).data);
+    expect(saved.v).toBe(CHARACTER_VERSION);
+    // A newer server's row, and a legacy row from before versioning existed.
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run(JSON.stringify({ ...character(), v: CHARACTER_VERSION + 1 }), "c_1");
+    raw.prepare("INSERT INTO characters (id, data) VALUES (?, ?)").run("c_legacy", JSON.stringify(character({ id: "c_legacy", xp: 42 })));
+    raw.close();
+
+    const reopened = new SqliteStore(file);
+    expect(reopened.loadCharacter("c_1")).toBeUndefined(); // not interpreted by an older server
+    expect(reopened.loadCharacter("c_legacy")?.xp).toBe(42); // legacy shape loads
+    reopened.close();
+
+    const check = new DatabaseSync(file);
+    const kept = check.prepare("SELECT data FROM characters WHERE id = ?").get("c_1") as { data: string } | undefined;
+    check.close();
+    expect(kept).toBeDefined(); // preserved, NOT quarantined
+    expect(JSON.parse(kept!.data).v).toBe(CHARACTER_VERSION + 1);
   });
 
   it("takes over a stale lock left by a dead process", () => {

@@ -72,12 +72,23 @@ function finiteNumber(value: unknown): value is number {
 }
 
 /**
- * Decode a persisted character, or return undefined when the row is not valid
- * JSON or does not match the current shape. A corrupt or drifted row must
- * quarantine (one player fails cleanly) rather than throw inside a socket
- * handler or the sweeper and take the whole process down.
+ * Shape version of a persisted character record. Every save stamps it; a row
+ * from a NEWER version is preserved untouched (see `parseCharacter`) instead of
+ * being quarantined, so a downgrade or a rolling deploy can never destroy real
+ * players' characters. Rows without a version are legacy v1-shape and load.
  */
-function parseCharacter(data: string): Character | undefined {
+export const CHARACTER_VERSION = 1;
+
+/** `future`: written by a newer server - keep the row, do not interpret it. */
+type ParsedCharacter = Character | "future" | undefined;
+
+/**
+ * Decode a persisted character: the record, `"future"` for a newer shape
+ * version, or undefined when the row is not valid JSON or does not match the
+ * current shape. A corrupt row quarantines (one player fails cleanly) rather
+ * than throwing inside a socket handler or the sweeper.
+ */
+function parseCharacter(data: string): ParsedCharacter {
   let value: unknown;
   try {
     value = JSON.parse(data);
@@ -86,6 +97,7 @@ function parseCharacter(data: string): Character | undefined {
   }
   if (!isRecord(value)) return undefined;
   const { id, name, archetype, level, xp, items, stats } = value;
+  if (typeof value.v === "number" && value.v > CHARACTER_VERSION) return "future";
   if (typeof id !== "string" || typeof name !== "string" || typeof archetype !== "string") return undefined;
   if (!finiteNumber(level) || !finiteNumber(xp)) return undefined;
   if (!Array.isArray(items) || !items.every((item) => typeof item === "string")) return undefined;
@@ -326,6 +338,12 @@ export class SqliteStore implements Store {
     const row = this.db.prepare("SELECT data FROM characters WHERE id = ?").get(id) as { data: string } | undefined;
     if (!row) return undefined;
     const character = parseCharacter(row.data);
+    if (character === "future") {
+      // A newer server wrote this shape. Preserve it for that server rather
+      // than deleting data this one cannot read.
+      console.warn(`SqliteStore: character ${id} has a newer record version; keeping the row untouched`);
+      return undefined;
+    }
     if (!character) {
       console.error(`SqliteStore: quarantining corrupt character row ${id}`);
       this.db.prepare("DELETE FROM characters WHERE id = ?").run(id);
@@ -336,7 +354,7 @@ export class SqliteStore implements Store {
   saveCharacter(character: Character): void {
     this.db
       .prepare("INSERT INTO characters (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data")
-      .run(character.id, JSON.stringify(character));
+      .run(character.id, JSON.stringify({ ...character, v: CHARACTER_VERSION }));
   }
 
   deleteCharacter(id: CharacterId): void {
