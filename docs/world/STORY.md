@@ -103,6 +103,11 @@ gone back. Humans hear the unknown outside; androids hear the silence past the
 network; aliens hear home. ASSUMPTION: the game world is the world where the
 landing happened.
 
+The creator's current picture of that far-future Earth (recorded 2026-12-17,
+proposal layer -- not yet canon): a futuristic world with sky cities and sky
+vehicles, sci-fi in illustration and mood. Whether these are world facts or
+only presentation is the creator's call; they do not change the spine.
+
 ### The three peoples
 
 - **Human** -- warm tissue, brief life, one death. Values the record, the
