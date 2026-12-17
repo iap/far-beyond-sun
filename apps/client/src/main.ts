@@ -134,7 +134,14 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
       ui.setHp(mine);
       // ack may be absent on room snapshots ({}): only reconcile when the
       // server actually acknowledged inputs in this snapshot.
-      if (mine && me in snapshot.ack) predictor.onSnapshot(mine.x, mine.y, snapshot.ack[me], snapshot.receivedAt);
+      if (mine && me in snapshot.ack) {
+        predictor.onSnapshot(mine.x, mine.y, snapshot.ack[me], snapshot.receivedAt);
+        const sent = sentAt.get(snapshot.ack[me]);
+        if (sent !== undefined) {
+          lastRtt = Math.round(snapshot.receivedAt - sent);
+          for (const seq of sentAt.keys()) if (seq <= snapshot.ack[me]) sentAt.delete(seq);
+        }
+      }
     }
     syncHud(); // clock
   },
@@ -190,6 +197,9 @@ window.addEventListener("keydown", (event) => {
 let lastSent = 0;
 let lastDx = 0;
 let lastDy = 0;
+/** Send time per input seq, to read the round-trip in ?debug (bounded). */
+const sentAt = new Map<number, number>();
+let lastRtt: number | undefined;
 
 /**
  * Stop at the source. The server keeps the last direction while we are paused
@@ -246,7 +256,11 @@ function frame(now: number): void {
     const dy = typing || paused ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
     if (!paused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
       const seq = client.sendInput(dx, dy);
-      if (seq !== undefined) predictor.onSent(seq, dx, dy, now);
+      if (seq !== undefined) {
+        predictor.onSent(seq, dx, dy, now);
+        sentAt.set(seq, now);
+        if (sentAt.size > 64) sentAt.delete(sentAt.keys().next().value!);
+      }
       lastSent = now;
       lastDx = dx;
       lastDy = dy;
@@ -259,7 +273,7 @@ function frame(now: number): void {
       const player = platform.player();
       const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
       ui.setDebug(
-        `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view" : ""}${hostPaused ? " · host-paused" : ""}`,
+        `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view" : ""}${hostPaused ? " · host-paused" : ""}${lastRtt !== undefined ? ` · rtt ${lastRtt}ms` : ""}`,
       );
     }
   } catch (error) {

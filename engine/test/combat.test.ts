@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   ATTACK_COOLDOWN_TICKS,
   ATTACK_RANGE,
+  ENEMY_RADIUS,
   MAX_HP,
   MELEE_DAMAGE,
+  PLAYER_RADIUS,
   RESPAWN_TICKS,
   addPlayer,
   attack,
@@ -12,6 +14,7 @@ import {
   levelFor,
   setDirection,
   setPlayerPower,
+  spawnEnemy,
   statsForLevel,
   snapshot,
   spawnPoint,
@@ -107,6 +110,37 @@ describe("combat primitives", () => {
     expect(levelFor(-5)).toBe(1);
     expect(statsForLevel(1)).toEqual({ hp: MAX_HP, damage: MELEE_DAMAGE, speed: 220 });
     expect(statsForLevel(2)).toEqual({ hp: MAX_HP + 10, damage: MELEE_DAMAGE + 3, speed: 220 });
+  });
+
+  it("separates exactly stacked bodies deterministically", () => {
+    const run = () => {
+      const room = createRoom();
+      const a = addPlayer(room, "p_a");
+      const b = addPlayer(room, "p_b");
+      b.x = a.x;
+      b.y = a.y; // force a stack
+      stepRoom(room);
+      return { a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y } };
+    };
+    const one = run();
+    expect(one).toEqual(run()); // same input, same split
+    expect(Math.hypot(one.a.x - one.b.x, one.a.y - one.b.y)).toBeGreaterThanOrEqual(PLAYER_RADIUS * 2 - 1e-9);
+  });
+
+  it("keeps players out of enemies, and a down player is no obstacle", () => {
+    const room = createRoom();
+    const p = addPlayer(room, "p_a");
+    const e = spawnEnemy(room, "e_1", "drone", { x: p.x, y: p.y });
+    stepRoom(room);
+    expect(Math.hypot(p.x - e.x, p.y - e.y)).toBeGreaterThanOrEqual(PLAYER_RADIUS + ENEMY_RADIUS - 1e-9);
+
+    const down = addPlayer(room, "p_b");
+    down.respawnAtTick = room.tick + 100;
+    down.x = p.x;
+    down.y = p.y;
+    const before = { x: down.x, y: down.y };
+    stepRoom(room);
+    expect({ x: down.x, y: down.y }).toEqual(before); // not pushed, not a collider
   });
 
   it("snapshots carry hp, so replay hashes cover combat state", () => {
