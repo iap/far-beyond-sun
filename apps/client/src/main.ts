@@ -263,6 +263,7 @@ function frame(now: number): void {
     const padActive = pad.dx !== 0 || pad.dy !== 0;
     const dx = typing || paused ? 0 : stick.active() ? stick.dx() : padActive ? pad.dx : keyboard.dx();
     const dy = typing || paused ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
+    const mineNow = last?.players.find((p) => p.id === me);
     if (!paused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
       const seq = client.sendInput(dx, dy);
       if (seq !== undefined) {
@@ -274,7 +275,10 @@ function frame(now: number): void {
       lastDx = dx;
       lastDy = dy;
     }
-    renderer?.update(now, me, noPredict ? undefined : predictor.advance(now));
+    // In ?nopredict the local hero is drawn from the latest snapshot, not the
+    // 100 ms interpolation target, so an acknowledged input is visible on the
+    // next frame and the latency sample matches what the player saw.
+    renderer?.update(now, me, noPredict ? (mineNow ? { x: mineNow.x, y: mineNow.y } : undefined) : predictor.advance(now));
     if (pendingVisualAt !== undefined) {
       // A sample spanning a backgrounded tab is not a rendered wait.
       if (now - pendingVisualAt < 2000) {

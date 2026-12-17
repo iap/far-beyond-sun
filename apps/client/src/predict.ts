@@ -139,7 +139,16 @@ export class LocalPredictor {
     // rollback (0.88u at a 4 ms gap, well past the threshold).
     if (before) {
       const expected = this.advanceTo(receivedAt) ?? before;
-      const correction = Math.hypot(pos.x - expected.x, pos.y - expected.y);
+      const dx = pos.x - expected.x;
+      const dy = pos.y - expected.y;
+      // Only backward or lateral displacement is a visible rollback. A purely
+      // forward correction is ordinary network delay: the server applied the
+      // acked input later than the client sent it, so its position is ahead,
+      // not a snap the player perceives as a rollback.
+      const dir = normalizeDirection(this.dir.dx, this.dir.dy);
+      const along = dir ? dx * dir.x + dy * dir.y : 0;
+      const lateral = dir ? Math.abs(dx * -dir.y + dy * dir.x) : Math.hypot(dx, dy);
+      const correction = Math.hypot(lateral, Math.max(0, -along));
       this.reconciliations++;
       this.totalCorrection += correction;
       if (correction > this.maxCorrection) this.maxCorrection = correction;
