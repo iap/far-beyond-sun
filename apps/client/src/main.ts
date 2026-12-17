@@ -147,9 +147,11 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
         const sent = sentAt.get(snapshot.ack[me]);
         if (sent !== undefined) {
           lastRtt = Math.round(snapshot.receivedAt - sent);
-          // The next frame renders this acknowledged position, so its age at
-          // that frame is the input-to-visual latency (the no-prediction branch).
-          pendingVisualAt = sent;
+          // The next frame renders this acknowledged position only in
+          // ?nopredict (the local hero is drawn from the snapshot there); with
+          // prediction the hero already moved, so a sample would not be the
+          // criterion's input-to-visual number.
+          if (noPredict) pendingVisualAt = sent;
           for (const seq of sentAt.keys()) if (seq <= snapshot.ack[me]) sentAt.delete(seq);
         }
       }
