@@ -1,6 +1,7 @@
 import {
   PROTOCOL_VERSION,
   type Character,
+  type EnemySnapshot,
   type PlayerId,
   type PlayerSnapshot,
   type RoomInfo,
@@ -75,6 +76,14 @@ function validInvites(value: unknown): RoomInfo["invites"] {
   return invites;
 }
 
+function validEnemies(value: unknown): EnemySnapshot[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (e): e is EnemySnapshot =>
+      isRecord(e) && typeof e.id === "string" && typeof e.kind === "string" && isFiniteNumber(e.x) && isFiniteNumber(e.y) && isFiniteNumber(e.hp),
+  );
+}
+
 function validAck(value: unknown): Record<PlayerId, number> {
   if (!isRecord(value)) return {};
   const ack: Record<PlayerId, number> = {};
@@ -87,6 +96,7 @@ function validAck(value: unknown): Record<PlayerId, number> {
 export interface RoomSnapshot {
   tick: number;
   players: PlayerSnapshot[];
+  enemies: EnemySnapshot[];
   ack: Record<string, number>;
   /** Local arrival time, used only for interpolation. */
   receivedAt: number;
@@ -213,6 +223,12 @@ export class RoomClient {
     this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_decline", from: fromId }));
   }
 
+  /** Ask the authoritative room to strike one target id (enemies today). */
+  sendAttack(target: string): void {
+    if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target }));
+  }
+
   sendLaunch(activity: string): void {
     if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity }));
@@ -286,7 +302,13 @@ export class RoomClient {
         ...(isFiniteNumber(msg.room.endsAtTick) ? { endsAtTick: msg.room.endsAtTick } : {}),
         ...(beacon ? { beacon } : {}),
       };
-      this.handlers.onRoom(room, { tick: msg.tick, players: msg.snapshot.players, ack: {}, receivedAt: performance.now() });
+      this.handlers.onRoom(room, {
+        tick: msg.tick,
+        players: msg.snapshot.players,
+        enemies: validEnemies(msg.snapshot.enemies),
+        ack: {},
+        receivedAt: performance.now(),
+      });
     } else if (msg.t === "pong") {
       // Valid frame with nothing for the UI to do (this client sends no pings).
       return;
@@ -297,7 +319,13 @@ export class RoomClient {
       }
       // A missing/garbled ack means "no acknowledgement in this snapshot"
       // (the room-message case), never a crash in the predictor.
-      this.handlers.onSnapshot({ tick: msg.tick, players: msg.players, ack: validAck(msg.ack), receivedAt: performance.now() });
+      this.handlers.onSnapshot({
+        tick: msg.tick,
+        players: msg.players,
+        enemies: validEnemies(msg.enemies),
+        ack: validAck(msg.ack),
+        receivedAt: performance.now(),
+      });
     } else if (msg.t === "chat") {
       if (typeof msg.from !== "string" || typeof msg.text !== "string" || !isFiniteNumber(msg.tick)) {
         this.badMessage();

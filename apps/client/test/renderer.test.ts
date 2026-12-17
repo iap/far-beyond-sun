@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { pickSnapshot, type RenderSnapshot } from "../src/renderer";
 
-const snap = (receivedAt: number, tick = 0): RenderSnapshot => ({ tick, players: [], receivedAt });
+const snap = (receivedAt: number, tick = 0): RenderSnapshot => ({ tick, players: [], enemies: [], receivedAt });
 
 describe("pickSnapshot interpolation pair", () => {
   it("returns the empty pair for no snapshots", () => {

@@ -1,14 +1,16 @@
 import * as THREE from "three";
-import { ARENA, type PlayerId, type PlayerSnapshot } from "@far-beyond-the-sun/engine";
+import { ARENA, type EnemySnapshot, type PlayerId, type PlayerSnapshot } from "@far-beyond-the-sun/engine";
 import { cameraDistance } from "./camera";
 
 const MAX_PLAYERS = 32;
+const MAX_ENEMIES = 16;
 /** Render this far behind the newest snapshot so remote motion interpolates instead of snapping. */
 const INTERPOLATION_MS = 100;
 
 export interface RenderSnapshot {
   tick: number;
   players: PlayerSnapshot[];
+  enemies: EnemySnapshot[];
   receivedAt: number;
 }
 
@@ -20,7 +22,7 @@ export interface RenderSnapshot {
  * tests; arrival time is the only clock interpolation uses.
  */
 export function pickSnapshot(snapshots: readonly RenderSnapshot[], target: number): { prev: RenderSnapshot; next: RenderSnapshot; alpha: number } {
-  const empty: RenderSnapshot = { tick: 0, players: [], receivedAt: 0 };
+  const empty: RenderSnapshot = { tick: 0, players: [], enemies: [], receivedAt: 0 };
   if (snapshots.length === 0) return { prev: empty, next: empty, alpha: 0 };
   if (snapshots.length === 1) return { prev: snapshots[0], next: snapshots[0], alpha: 1 };
   let prev = snapshots[0];
@@ -47,6 +49,8 @@ export class ArenaRenderer {
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
   private readonly instances: THREE.InstancedMesh;
+  private readonly enemyInstances: THREE.InstancedMesh;
+  private readonly enemyById = new Map<string, EnemySnapshot>();
   private readonly beacon: THREE.Mesh;
   private readonly matrix = new THREE.Matrix4();
   private readonly color = new THREE.Color();
@@ -89,6 +93,13 @@ export class ArenaRenderer {
     this.instances.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < MAX_PLAYERS; i++) this.instances.setColorAt(i, this.color.set(0x38bdf8));
     this.scene.add(this.instances);
+
+    const enemyGeometry = new THREE.SphereGeometry(18, 12, 8);
+    const enemyMaterial = new THREE.MeshStandardMaterial({ roughness: 0.6 });
+    this.enemyInstances = new THREE.InstancedMesh(enemyGeometry, enemyMaterial, MAX_ENEMIES);
+    this.enemyInstances.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < MAX_ENEMIES; i++) this.enemyInstances.setColorAt(i, this.color.set(0xef4444));
+    this.scene.add(this.enemyInstances);
 
     this.camera = new THREE.PerspectiveCamera(55, 1, 10, 20000);
     this.resize(canvas);
@@ -156,6 +167,28 @@ export class ArenaRenderer {
     for (; i < MAX_PLAYERS; i++) this.instances.setMatrixAt(i, this.matrix);
     this.instances.instanceMatrix.needsUpdate = true;
     if (this.instances.instanceColor) this.instances.instanceColor.needsUpdate = true;
+
+    // Enemies interpolate exactly like players, keyed by id.
+    const enemyById = this.enemyById;
+    enemyById.clear();
+    for (const e of next.enemies) enemyById.set(e.id, e);
+    let ei = 0;
+    for (const e of prev.enemies) {
+      const n = enemyById.get(e.id);
+      this.placeEnemy(ei++, n ? e.x + (n.x - e.x) * alpha : e.x, n ? e.y + (n.y - e.y) * alpha : e.y);
+      enemyById.delete(e.id);
+      if (ei >= MAX_ENEMIES) break;
+    }
+    if (ei < MAX_ENEMIES) {
+      for (const n of enemyById.values()) {
+        this.placeEnemy(ei++, n.x, n.y);
+        if (ei >= MAX_ENEMIES) break;
+      }
+    }
+    this.matrix.makeScale(0, 0, 0);
+    for (; ei < MAX_ENEMIES; ei++) this.enemyInstances.setMatrixAt(ei, this.matrix);
+    this.enemyInstances.instanceMatrix.needsUpdate = true;
+
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -185,6 +218,12 @@ export class ArenaRenderer {
 
   private pick(target: number): { prev: RenderSnapshot; next: RenderSnapshot; alpha: number } {
     return pickSnapshot(this.snapshots, target);
+  }
+
+  private placeEnemy(index: number, x: number, y: number): void {
+    if (index >= MAX_ENEMIES) return;
+    this.matrix.makeTranslation(x - ARENA / 2, 18, y - ARENA / 2);
+    this.enemyInstances.setMatrixAt(index, this.matrix);
   }
 
   private place(index: number, id: string, x: number, y: number, me: string | undefined): void {
