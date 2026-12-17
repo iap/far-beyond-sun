@@ -313,4 +313,18 @@ describe("command-log replay", () => {
     const result = replay(log, 2);
     expect(result.activities).toEqual([{ activity: "spar", endsAtTick: 90, winner: "p_1", scores: { p_1: 3, p_2: 1 }, xp: { p_1: 100, p_2: 25 } }]);
   });
+
+  it("pairs each result with the same-kind activity that had ended by its tick", () => {
+    // Two same-kind activities can share a log (an imported or hand-built one);
+    // the first span ends later, the second ends first. Pairing the earliest
+    // created event misattributed endsAtTick in result order.
+    const log = createCommandLog();
+    record(log, { tick: 0, type: "activity_created", activity: "spar", endsAtTick: 100 });
+    record(log, { tick: 0, type: "activity_created", activity: "spar", endsAtTick: 50 });
+    record(log, { tick: 50, type: "activity_result", activity: "spar", winner: null, scores: {}, xp: {} });
+    record(log, { tick: 100, type: "activity_result", activity: "spar", winner: null, scores: {}, xp: {} });
+
+    const result = replay(log, 100);
+    expect(result.activities.map((outcome) => outcome.endsAtTick)).toEqual([50, 100]);
+  });
 });

@@ -174,7 +174,11 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
   return { broadcastHashes, finalHash: hashSnapshot(snapshot(room)), activities: activityOutcomes(log) };
 }
 
-/** Pair each result event with the earliest unmatched created event of the same activity. */
+/**
+ * Pair each result event with the created event it belongs to: the newest
+ * same-kind activity that had already ended by the result's tick, falling
+ * back to the earliest match when none has ended yet.
+ */
 function activityOutcomes(log: CommandLog): ActivityOutcome[] {
   const pending: Array<{ activity: string; endsAtTick: number }> = [];
   const outcomes: ActivityOutcome[] = [];
@@ -182,7 +186,14 @@ function activityOutcomes(log: CommandLog): ActivityOutcome[] {
     if (event.type === "activity_created") {
       pending.push({ activity: event.activity, endsAtTick: event.endsAtTick });
     } else if (event.type === "activity_result") {
-      const index = pending.findIndex((c) => c.activity === event.activity);
+      // Several same-kind activities can be in flight: pair with the newest
+      // created event that has already ended by the result's tick (the one
+      // this result belongs to), falling back to the earliest match when
+      // none has ended yet. Pairing the first match misattributed endsAtTick.
+      const matches = pending.map((c, i) => ({ c, i })).filter(({ c }) => c.activity === event.activity);
+      const ended = matches.filter(({ c }) => c.endsAtTick <= event.tick);
+      const chosen = ended.length > 0 ? ended[ended.length - 1] : matches[0];
+      const index = chosen ? chosen.i : -1;
       const created = index >= 0 ? pending.splice(index, 1)[0] : undefined;
       outcomes.push({
         activity: event.activity,
