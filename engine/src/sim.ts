@@ -20,8 +20,11 @@ export const SPEED = 220;
  * v3: combat primitives (hp, attacks, down/respawn) in the shared step.
  * v4: enemies (spawn, chase/attack AI, telegraphed strikes) in the shared step.
  * v5: character-driven combat power (maxHp, damage) on players.
+ * v6: deterministic body separation (players and enemies no longer stack).
+ * v7: melee damage against enemies comes from the attacker's character stats
+ * (was the MELEE_DAMAGE constant).
  */
-export const SIM_VERSION = 6;
+export const SIM_VERSION = 7;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -200,9 +203,9 @@ export function isDown(player: PlayerState, tick: number): boolean {
 
 /**
  * One melee attack from `attackerId` at `targetId`: same room, both up, in
- * range, and the attacker's cooldown elapsed. Applies fixed melee damage and
- * starts a respawn timer on a killing blow. Returns whether it landed, so the
- * server can log exactly the accepted attacks for replay.
+ * range, and the attacker's cooldown elapsed. Applies the attacker's melee
+ * damage and starts a respawn timer on a killing blow. Returns whether it
+ * landed, so the server can log exactly the accepted attacks for replay.
  */
 export function attack(room: RoomState, attackerId: PlayerId, targetId: PlayerId | EnemyId): boolean {
   if (attackerId === targetId) return false;
@@ -221,7 +224,7 @@ export function attack(room: RoomState, attackerId: PlayerId, targetId: PlayerId
     damagePlayer(room, playerTarget, attacker.damage);
   } else {
     const enemy = enemyTarget!;
-    enemy.hp = Math.max(0, enemy.hp - MELEE_DAMAGE);
+    enemy.hp = Math.max(0, enemy.hp - attacker.damage);
     if (enemy.hp === 0) room.enemies.delete(enemy.id);
   }
   return true;
