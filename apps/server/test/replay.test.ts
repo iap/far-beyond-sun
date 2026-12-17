@@ -287,17 +287,15 @@ describe("command-log replay", () => {
     expect(() => replay(log, Number.POSITIVE_INFINITY)).toThrow(/non-negative integer/);
     expect(() => replay(log, -1)).toThrow(/non-negative integer/);
 
-    const badBase = { ...log, base: { tick: 0, nextSlot: 0, players: [{ id: "p_a", x: Number.NaN, y: 0, dirX: 0, dirY: 0 }] } };
+    const basePlayer = { id: "p_a", x: 1, y: 2, dirX: 0, dirY: 0, hp: 100, slot: 0, lastAttackTick: -30 };
+    const badBase = { ...log, base: { tick: 0, nextSlot: 0, players: [{ ...basePlayer, x: Number.NaN }] } };
     expect(() => replay(badBase, 1)).toThrow(/invalid player/);
     const dupBase = {
       ...log,
       base: {
         tick: 0,
         nextSlot: 0,
-        players: [
-          { id: "p_a", x: 1, y: 2, dirX: 0, dirY: 0 },
-          { id: "p_a", x: 3, y: 4, dirX: 0, dirY: 0 },
-        ],
+        players: [basePlayer, { ...basePlayer, x: 3, y: 4 }],
       },
     };
     expect(() => replay(dupBase, 1)).toThrow(/duplicate player id/);

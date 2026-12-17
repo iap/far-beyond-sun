@@ -8,8 +8,11 @@
  * v3 turns `group` into an invite the target must accept (`group_accept`),
  * carries pending invites in `RoomInfo`, and sends the updated character with a
  * result.
+ *
+ * v4 adds combat: player snapshots carry `hp` (down players stay listed at
+ * hp 0 until they respawn).
  */
-export const PROTOCOL_VERSION = 3 as const;
+export const PROTOCOL_VERSION = 4 as const;
 
 /** Server-issued identifiers. Never key anything by a client-supplied string. */
 export type PlayerId = string;
@@ -20,6 +23,8 @@ export interface PlayerSnapshot {
   id: PlayerId;
   x: number;
   y: number;
+  /** Current hit points; 0 while down (respawn is the engine's). */
+  hp: number;
 }
 
 export interface Snapshot {
