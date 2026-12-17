@@ -121,7 +121,8 @@ export interface RoomClientHandlers {
   onWelcome(session: Session, character: Character): void;
   onRoom(room: RoomInfo, snapshot: RoomSnapshot): void;
   onSnapshot(snapshot: RoomSnapshot): void;
-  onChat(message: ChatMessage): void;
+  /** Optional: with no chat UI there is nobody to deliver lines to. */
+  onChat?(message: ChatMessage): void;
   onResult(result: ActivityResult): void;
   onStatus(status: string): void;
 }
@@ -331,7 +332,7 @@ export class RoomClient {
         this.badMessage();
         return;
       }
-      this.handlers.onChat({ from: msg.from, text: msg.text, tick: msg.tick });
+      this.handlers.onChat?.({ from: msg.from, text: msg.text, tick: msg.tick });
     } else if (msg.t === "result") {
       if (
         typeof msg.activity !== "string" ||

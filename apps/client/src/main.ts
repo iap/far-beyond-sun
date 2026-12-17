@@ -7,9 +7,6 @@ import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 const hud = document.querySelector<HTMLDivElement>("#hud")!;
-const chatlog = document.querySelector<HTMLDivElement>("#chatlog")!;
-const chatForm = document.querySelector<HTMLFormElement>("#chat-form")!;
-const chatInput = document.querySelector<HTMLInputElement>("#chat-input")!;
 const groupButton = document.querySelector<HTMLButtonElement>("#group")!;
 const invitesEl = document.querySelector<HTMLDivElement>("#invites")!;
 const targetSelect = document.querySelector<HTMLSelectElement>("#target")!;
@@ -62,14 +59,6 @@ function wsUrl(): string | undefined {
   return `${scheme}://${location.hostname || "localhost"}:8787`;
 }
 
-function log(line: string): void {
-  const el = document.createElement("div");
-  el.textContent = line;
-  chatlog.append(el);
-  while (chatlog.childElementCount > 50) chatlog.firstElementChild?.remove();
-  chatlog.scrollTop = chatlog.scrollHeight;
-}
-
 /** Reflect the current room: who can be invited, and every invite waiting for an answer. */
 function updateControls(): void {
   const others = room?.players.filter((p) => p !== me) ?? [];
@@ -113,7 +102,6 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     renderer?.setRoom(next);
     renderer?.push(snapshot);
     updateControls();
-    log(`-- ${next.kind} ${next.id} · ${next.players.length} player(s) --`);
   },
   onSnapshot(snapshot) {
     last = snapshot;
@@ -125,12 +113,8 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
       if (mine && me in snapshot.ack) predictor.onSnapshot(mine.x, mine.y, snapshot.ack[me], snapshot.receivedAt);
     }
   },
-  onChat(message) {
-    log(`${message.from}: ${message.text}`);
-  },
   onResult(result) {
     characterName = `${result.character.name} lv${result.character.level}`;
-    log(`result: ${result.won ? "won" : "lost"} ${result.activity} · +${result.xp} xp · score ${result.score}`);
   },
   onStatus(next) {
     status = next;
@@ -138,12 +122,6 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
 });
 if (url) client.connect();
 
-chatForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const text = chatInput.value.trim();
-  if (text) client.sendChat(text);
-  chatInput.value = "";
-});
 groupButton.addEventListener("click", () => {
   if (targetSelect.value) client.sendGroup(targetSelect.value);
 });
