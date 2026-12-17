@@ -9,6 +9,7 @@
     "start": "tsx src/index.ts",
     "test": "vitest run",
     "test:replay": "vitest run test/replay.test.ts",
+    "bench": "tsx bench/load.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
