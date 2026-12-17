@@ -40,6 +40,7 @@ import {
   LOSE_XP,
   MAX_ACTIVITIES,
   WIN_XP,
+  activityCleared,
   activityFinished,
   activityWinner,
   createActivity,
@@ -481,9 +482,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     activity.finished = true;
     const finishTick = room.world.tick;
     const winner = activityWinner(room);
-    // The dungeon is cooperative: everyone wins together exactly when it was
-    // cleared before the timer. Spar keeps the single highest scorer.
-    const cleared = activity.kind === "dungeon" ? room.world.enemies.size === 0 : undefined;
+    // A cooperative kind (dungeon) decides the outcome for everyone together;
+    // a versus kind (spar) keeps the single highest scorer. The definition owns
+    // which is which.
+    const cleared = activityCleared(room);
     // Award every scored participant, including one who disconnected before
     // the end: their credential survives until its TTL (expiry revokes the
     // session, never the character), and the result message is simply not
