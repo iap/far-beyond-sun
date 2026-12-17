@@ -2,18 +2,19 @@
 
 Status: **slice** (first slice in progress: `apps/server` + `apps/client`)
 Owner: iap (creator)
-One-liner: Live as a mind in a star-scale computer civilization: meet other
-players in the Lattice, take on battles and jobs together, and carry one
-character through every game in the world.
+One-liner: Live in a far-future Earth shared by three peoples: meet other
+players in the hub, take on battles and jobs together, and carry one
+character through every game in the world. `[pending canon: what players are]`
 
 This is a **persistent-world concept**, not a match game. It uses the adapted
 gate described in [README.md](README.md#persistent-world-concepts): the world
 has no win condition, so failure states and session shape replace win/lose, and
 the single core loop becomes one loop per layer.
 
-The setting in [../world/OVERVIEW.md](../world/OVERVIEW.md) is a **draft**.
-Where this concept leans on it, the assumption is marked `[pending canon]`; none
-of those assumptions changes the structure of a loop.
+The setting comes from [../world/STORY.md](../world/STORY.md), the canon
+authority (its proposal layer is not canon yet). Where this concept leans on
+it, the assumption is marked `[pending canon]`; none of those assumptions
+changes the structure of a loop.
 
 ## Pillars
 
@@ -210,7 +211,7 @@ type ServerMessage =
 
 ## Open questions for the creator
 
-These come from [../world/OVERVIEW.md](../world/OVERVIEW.md) and
+These come from [../world/STORY.md](../world/STORY.md) and
 [../architecture/MMORPG-RUNTIME.md](../architecture/MMORPG-RUNTIME.md); none
 blocks the slice, but each changes content, not structure:
 
