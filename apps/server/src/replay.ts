@@ -61,7 +61,11 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
       !Number.isFinite(p.x) ||
       !Number.isFinite(p.y) ||
       !Number.isFinite(p.dirX) ||
-      !Number.isFinite(p.dirY)
+      !Number.isFinite(p.dirY) ||
+      !Number.isFinite(p.hp) ||
+      !Number.isInteger(p.slot) ||
+      !Number.isFinite(p.lastAttackTick) ||
+      (p.respawnAtTick !== undefined && !Number.isFinite(p.respawnAtTick))
     ) {
       throw new Error(`command log base has an invalid player ${JSON.stringify(p)}`);
     }
@@ -85,7 +89,18 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
   room.tick = log.base.tick;
   room.nextSlot = log.base.nextSlot;
   for (const p of log.base.players) {
-    room.players.set(p.id, { id: p.id, x: p.x, y: p.y, dirX: p.dirX, dirY: p.dirY });
+    room.players.set(p.id, {
+      id: p.id,
+      x: p.x,
+      y: p.y,
+      dirX: p.dirX,
+      dirY: p.dirY,
+      hp: p.hp,
+      slot: p.slot,
+      lastAttackTick: p.lastAttackTick,
+      ...(p.respawnAtTick !== undefined ? { respawnAtTick: p.respawnAtTick } : {}),
+    });
+    room.nextSlot = Math.max(room.nextSlot, p.slot + 1); // a respawn after the checkpoint keeps its spawn point
   }
   const broadcastHashes = new Map<number, string>();
   let cursor = 0;

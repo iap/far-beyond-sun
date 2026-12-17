@@ -48,6 +48,10 @@ export interface LogBasePlayer {
   y: number;
   dirX: number;
   dirY: number;
+  hp: number;
+  slot: number;
+  lastAttackTick: number;
+  respawnAtTick?: number;
 }
 
 /**
@@ -132,7 +136,17 @@ export function record(log: CommandLog, input: LogInput): void {
 export function rotateCommandLog(log: CommandLog, world: RoomState): boolean {
   if (log.events.length < log.maxEvents && log.bytes < log.maxBytes) return false;
   const players: LogBasePlayer[] = [...world.players.values()]
-    .map((p) => ({ id: p.id, x: p.x, y: p.y, dirX: p.dirX, dirY: p.dirY }))
+    .map((p) => ({
+      id: p.id,
+      x: p.x,
+      y: p.y,
+      dirX: p.dirX,
+      dirY: p.dirY,
+      hp: p.hp,
+      slot: p.slot,
+      lastAttackTick: p.lastAttackTick,
+      ...(p.respawnAtTick !== undefined ? { respawnAtTick: p.respawnAtTick } : {}),
+    }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   log.base = { tick: world.tick, nextSlot: world.nextSlot, players };
   log.events = log.events.filter((e) => e.tick >= world.tick).map((e, index) => ({ ...e, index }));
