@@ -97,6 +97,18 @@ describe("LocalPredictor", () => {
     expect(p.stats()).toEqual({ reconciliations: 1, rollbacks: 0, maxCorrection: 0, meanCorrection: 0 });
   });
 
+  it("does not count forward motion between the last frame and the snapshot as a rollback", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 0);
+    p.advance(16); // the last rendered frame
+    p.onSnapshot(100 + SPEED * 0.02, 100, 1, 20); // the server agrees at arrival time
+    const stats = p.stats();
+    expect(stats.reconciliations).toBe(1);
+    expect(stats.rollbacks).toBe(0);
+    expect(stats.maxCorrection).toBeCloseTo(0);
+  });
+
   it("counts a rollback when the correction exceeds ROLLBACK_EPSILON", () => {
     const p = new LocalPredictor();
     p.onSnapshot(100, 100, 0, 0);

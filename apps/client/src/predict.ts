@@ -113,9 +113,14 @@ export class LocalPredictor {
       pos = integrate(pos, input.dx, input.dy, Math.max(0, end - input.at) / 1000);
     }
     // Measure only once a prediction existed: the first snapshot establishes
-    // the prediction rather than correcting one (kill criterion 2).
+    // the prediction rather than correcting one (kill criterion 2). The
+    // prediction is brought to the snapshot's arrival time first, because the
+    // gap since the last rendered frame is ordinary forward motion: comparing
+    // against the frame-time position would count a perfect server as a
+    // rollback (0.88u at a 4 ms gap, well past the threshold).
     if (before) {
-      const correction = Math.hypot(pos.x - before.x, pos.y - before.y);
+      const expected = this.advance(receivedAt) ?? before;
+      const correction = Math.hypot(pos.x - expected.x, pos.y - expected.y);
       this.reconciliations++;
       this.totalCorrection += correction;
       if (correction > this.maxCorrection) this.maxCorrection = correction;
