@@ -76,11 +76,17 @@ Each session (repeat until 10 sessions are logged):
      invite in the HUD.
   4. Launch one spar together and play it to the result screen.
   5. Stop the stopwatch at the first result. Write the time down.
-  6. Return to the hub. Launch one dungeon together and play it out.
+  6. Click Continue on the spar result dialog, confirm you are back in the
+     hub, then launch one dungeon together and play it out.
   7. Before logging out, note whether a second activity was launched.
-  8. During both activities, read the ?debug HUD: the rollback readout and the
-     RTT. Write down the worst values each tester saw.
-  9. Log out (close the tab) and fill one row of the session table.
+  8. During both activities, read the ?debug HUD: the rollback frame share
+     (`rb <rollbacks>/<frames> frames (<pct>%)`) and the RTT. Write down the
+     worst values each tester saw.
+  9. Open a third tab at http://localhost:5173?debug&nopredict, move for about
+     30 seconds, and write down `lat p95 <ms> (<n>)`: that is input-to-visual
+     latency without prediction. RTT is a separate network diagnostic, not
+     this number.
+ 10. Log out (close the tab) and fill one row of the session table.
 
 What each tester writes down, per session:
   - Tester name, date, browser.
@@ -104,7 +110,7 @@ What each tester writes down, per session:
 | # | Criterion | How checked | Result |
 |---|---|---|---|
 | 1 | Two players in the hub have nothing to do together after 10 minutes (no reason to talk, group or choose an activity) | Observe two testers in the hub for 10 minutes and list the reasons they found to interact | **not measured** |
-| 2 | Input-to-visual p95 over 150 ms without prediction, or visible rollback on more than 2% of frames | Read the rollback rate and RTT from the ?debug HUD during both activities (the HUD shows `rb <rollbacks>/<reconciliations> (<pct>%)` and `max rb <n>u`); record the worst values | **not measured** -- the readout is instrumented, but no tester session has read it yet |
+| 2 | Input-to-visual p95 over 150 ms without prediction, or visible rollback on more than 2% of frames | Rollback: read `rb <rollbacks>/<frames> frames (<pct>%)` in the ?debug HUD during both activities (the share is over rendered frames, not the 20 Hz snapshots). Latency: open `?debug&nopredict`, move for ~30 s, read `lat p95 <ms> (<n>)`. RTT is a separate network diagnostic. | rollback < 2% of frames; latency p95 < 150 ms | **not measured** -- the readouts are instrumented, but no tester session has read them yet |
 | 3 | Any seed diverges between server and client replay | The replay suite in CI (`apps/server/test/replay.test.ts`) | **PASS so far** -- no divergence in the suite; desync is stop-the-line, re-check with the recorded playtest seed |
 | 4 | The slice cannot be built in one timebox | Process check at timebox close: cut scope, never the authority model | **process check**, not a playtest number -- pending the timebox close |
 
