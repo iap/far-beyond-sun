@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ARENA, PLAYER_RADIUS, SPEED } from "@far-beyond-the-sun/engine";
-import { LocalPredictor, integrate } from "../src/predict";
+import { LocalPredictor, ROLLBACK_EPSILON, integrate } from "../src/predict";
 
 describe("integrate", () => {
   it("moves at engine speed and clamps inside the arena", () => {
@@ -86,5 +86,53 @@ describe("LocalPredictor", () => {
     expect(p.advance(100)).toBeUndefined();
     p.onSnapshot(500, 500, 0, 200);
     expect(p.advance(300)).toEqual({ x: 500, y: 500 }); // direction was cleared too
+  });
+
+  it("counts one reconciliation and no rollback when the snapshot matches the prediction", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    const predicted = p.advance(110)!;
+    p.onSnapshot(predicted.x, predicted.y, 1, 110);
+    expect(p.stats()).toEqual({ reconciliations: 1, rollbacks: 0, maxCorrection: 0, meanCorrection: 0 });
+  });
+
+  it("counts a rollback when the correction exceeds ROLLBACK_EPSILON", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    const predicted = p.advance(110)!;
+    const divergence = ROLLBACK_EPSILON + 5;
+    p.onSnapshot(predicted.x + divergence, predicted.y, 1, 110);
+    const stats = p.stats();
+    expect(stats.reconciliations).toBe(1);
+    expect(stats.rollbacks).toBe(1);
+    expect(stats.maxCorrection).toBeCloseTo(divergence);
+    expect(stats.meanCorrection).toBeCloseTo(divergence);
+  });
+
+  it("counts a reconciliation but not a rollback below ROLLBACK_EPSILON", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    const predicted = p.advance(110)!;
+    const divergence = ROLLBACK_EPSILON / 2;
+    p.onSnapshot(predicted.x, predicted.y + divergence, 1, 110);
+    const stats = p.stats();
+    expect(stats.reconciliations).toBe(1);
+    expect(stats.rollbacks).toBe(0);
+    expect(stats.maxCorrection).toBeCloseTo(divergence);
+    expect(stats.meanCorrection).toBeCloseTo(divergence);
+  });
+
+  it("reset clears reconciliation stats", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    const predicted = p.advance(110)!;
+    p.onSnapshot(predicted.x + 10, predicted.y, 1, 110);
+    expect(p.stats().rollbacks).toBe(1);
+    p.reset();
+    expect(p.stats()).toEqual({ reconciliations: 0, rollbacks: 0, maxCorrection: 0, meanCorrection: 0 });
   });
 });
