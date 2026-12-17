@@ -136,7 +136,7 @@ measure.
 ## Data contract sketch
 
 Pseudo-types only; this is a design artifact, not a compiled file. It is an
-illustrative v1 sketch: the shipped protocol is v3, defined in
+illustrative v1 sketch: the shipped protocol is v6, defined in
 [`engine/src/protocol.ts`](../../engine/src/protocol.ts).
 
 ```ts
@@ -196,16 +196,17 @@ type ServerMessage =
 - **Question:** does a hub -> activity -> return loop with one persistent
   character feel like a world, and does server authority hold across several
   rooms in one process?
-- **Build (done):** the hub plus up to two activity rooms in `apps/server`,
-  with launch and return, chat, grouping, and a Three.js client in
-  `apps/client`. The token handshake, reconnect by token, the character store
+- **Build (done):** the hub plus up to two activity rooms in `apps/server`
+  over two activity kinds (`spar`, `dungeon`), with launch and return, chat,
+  grouping, and a Three.js client in `apps/client`. The token handshake, reconnect by token, the character store
   behind the Store seam (in-memory by default, SQLite when `DATA_FILE` is set)
   and the replay test landed first.
 - **Measure:** every metric and every kill criterion the slice can observe --
   time to first loop (metric 1), replay equality and p99 tick (metric 2),
   second-activity rate over at least 10 test sessions (metric 3), and p95
   input-to-visual latency plus the share of rollback frames (kill criterion
-  2). Replay equality runs in CI; the rest is recorded in a short report.
+  2). Replay equality runs in CI; the measured and still-open items are
+  recorded in [the slice report](far-beyond-the-sun-report.md).
 - **Timebox:** one milestone (about four weeks). Then promote, reshape or
   kill against the criteria above.
 

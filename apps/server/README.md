@@ -15,9 +15,9 @@ send intent only.
   the world-layer `Store` (`src/store.ts`): in-memory by default, durable in
   SQLite when `dataFile`/`DATA_FILE` is set (ADR 0003).
 - Runs a hub where players meet, group (an invite the other player accepts),
-  chat, and up to two activity rooms (`spar`: hold the beacon) with launch and
-  return. A player who returns to a full hub waits in the finished room until
-  a slot frees.
+  chat, and up to two activity rooms (`spar`: hold the beacon; `dungeon`: clear
+  the husks and the warden together) with launch and return. A player who
+  returns to a full hub waits in the finished room until a slot frees.
 - Runs the shared deterministic step from `@far-beyond-the-sun/engine` at
   60 Hz and broadcasts snapshots at 20 Hz.
 - Records applied commands per room: world commands (`join`/`leave`/`input`)
@@ -38,20 +38,21 @@ send intent only.
 - Absolute lifetime is capped (`MAX_SESSION_AGE_MS`, default 30 days) but
   enforced on resume and in the sweep: a continuously connected client is not
   cut mid-stream, it expires at its next hello.
-- One activity kind only, and no delta compression or interest management.
+- No delta compression or interest management (snapshots are full).
   (The client does predict its own player locally and reconciles on ack.)
 - No TLS: put it behind a proxy for `wss` in production.
 
 ## Protocol
 
-The first client message is `{ v: 3, t: "hello", token? }`. The server answers
+The first client message is `{ v: 6, t: "hello", token? }`. The server answers
 with `welcome` carrying `session { token, playerId, characterId, roomId }` and
 the character, then a `room` message and the room's recent chat. Later client
-messages are `input { seq, dx, dy }`, `chat { text }`, `group { with }` (an
-invite), `group_accept { from }`, `group_decline { from }`, `launch { activity }`
-and `ping { ts }`; the server sends `room { room, tick, snapshot }` (RoomInfo
-carries players, groups, pending invites and the activity beacon),
-`snapshot { tick, players, ack }`, `chat { from, text, tick }`,
+messages are `input { seq, dx, dy }`, `attack { target }`, `chat { text }`,
+`group { with }` (an invite), `group_accept { from }`, `group_decline { from }`,
+`launch { activity }` and `ping { ts }`; the server sends
+`room { room, tick, snapshot }` (RoomInfo carries players, groups, pending
+invites, the activity end tick and the spar beacon),
+`snapshot { tick, players, enemies, ack }`, `chat { from, text, tick }`,
 `result { activity, won, xp, score, character }`, `pong` and `error { code }`.
 The token is a bearer secret: never log it, never put it in a URL.
 
@@ -132,3 +133,12 @@ npm start --workspace @far-beyond-the-sun/server
 npm test -w @far-beyond-the-sun/server
 npm run test:replay -w @far-beyond-the-sun/server
 ```
+
+## Bench
+
+`npm run bench -w @far-beyond-the-sun/server` drives 16 real WebSocket players
+across three rooms (hub 8, spar 4, dungeon 4) and reports the p99 step time
+against the slice's 8 ms budget, as CPU time (the tick's own work) and wall time
+(which a loaded machine inflates). `LOAD_WARMUP_MS` and `LOAD_MEASURE_MS` tune
+the window. The recorded numbers live in
+[`docs/concepts/far-beyond-the-sun-report.md`](../../docs/concepts/far-beyond-the-sun-report.md).
