@@ -38,8 +38,8 @@ export function canonicalJson(value: unknown): string {
  * fake) a divergence.
  */
 export function hashSnapshot(s: Snapshot): string {
-  const players = [...s.players].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const byId = <T extends { id: string }>(list: T[]): T[] => [...list].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return `sha256:${createHash("sha256")
-    .update(canonicalJson({ tick: s.tick, players }))
+    .update(canonicalJson({ tick: s.tick, players: byId(s.players), enemies: byId(s.enemies) }))
     .digest("hex")}`;
 }

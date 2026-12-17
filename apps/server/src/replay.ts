@@ -72,6 +72,35 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
     if (baseIds.has(p.id)) throw new Error(`command log base has a duplicate player id ${p.id}`);
     baseIds.add(p.id);
   }
+  const baseEnemies = log.base.enemies ?? [];
+  const enemyIds = new Set<string>();
+  for (const e of baseEnemies) {
+    if (
+      !e ||
+      typeof e.id !== "string" ||
+      e.id.length === 0 ||
+      typeof e.kind !== "string" ||
+      ![
+        e.x,
+        e.y,
+        e.hp,
+        e.maxHp,
+        e.speed,
+        e.damage,
+        e.aggroRadius,
+        e.attackRange,
+        e.attackCooldownTicks,
+        e.lastAttackTick,
+        e.strikeAtTick ?? 0,
+        e.strikeX ?? 0,
+        e.strikeY ?? 0,
+      ].every((n) => typeof n === "number" && Number.isFinite(n))
+    ) {
+      throw new Error(`command log base has an invalid enemy ${JSON.stringify(e)}`);
+    }
+    if (enemyIds.has(e.id)) throw new Error(`command log base has a duplicate enemy id ${e.id}`);
+    enemyIds.add(e.id);
+  }
   if (log.events.some((e) => e.tick < log.base.tick)) throw new Error("command log segment starts before its checkpoint");
   let previousTick = log.base.tick;
   for (const event of log.events) {
@@ -101,6 +130,25 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
       ...(p.respawnAtTick !== undefined ? { respawnAtTick: p.respawnAtTick } : {}),
     });
     room.nextSlot = Math.max(room.nextSlot, p.slot + 1); // a respawn after the checkpoint keeps its spawn point
+  }
+  for (const e of baseEnemies) {
+    room.enemies.set(e.id, {
+      id: e.id,
+      kind: e.kind,
+      x: e.x,
+      y: e.y,
+      hp: e.hp,
+      maxHp: e.maxHp,
+      speed: e.speed,
+      damage: e.damage,
+      aggroRadius: e.aggroRadius,
+      attackRange: e.attackRange,
+      attackCooldownTicks: e.attackCooldownTicks,
+      lastAttackTick: e.lastAttackTick,
+      ...(e.strikeAtTick !== undefined ? { strikeAtTick: e.strikeAtTick } : {}),
+      ...(e.strikeX !== undefined ? { strikeX: e.strikeX } : {}),
+      ...(e.strikeY !== undefined ? { strikeY: e.strikeY } : {}),
+    });
   }
   const broadcastHashes = new Map<number, string>();
   let cursor = 0;

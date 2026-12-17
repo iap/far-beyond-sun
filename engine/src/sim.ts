@@ -5,7 +5,7 @@
  * the same pure step runs on both sides, with no DOM, no wall clock and no
  * randomness. `stepRoom` is a pure function of the room state.
  */
-import type { PlayerId, PlayerSnapshot, Snapshot } from "./protocol";
+import type { EnemyId, EnemySnapshot, PlayerId, PlayerSnapshot, Snapshot } from "./protocol";
 
 export const TICK_HZ = 60;
 export const DT = 1 / TICK_HZ;
@@ -18,8 +18,9 @@ export const SPEED = 220;
  * when stale. v2: direction normalisation no longer collapses huge finite
  * inputs to (0, 0) (hypot overflow) and is shared with the client predictor.
  * v3: combat primitives (hp, attacks, down/respawn) in the shared step.
+ * v4: enemies (spawn, chase/attack AI, telegraphed strikes) in the shared step.
  */
-export const SIM_VERSION = 3;
+export const SIM_VERSION = 4;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -29,6 +30,16 @@ export const ATTACK_RANGE = 70;
 export const ATTACK_COOLDOWN_TICKS = 30;
 /** 3 s down before respawning at the spawn point, hp full. */
 export const RESPAWN_TICKS = 180;
+
+/** Enemy defaults: one generic chaser; each spawn may override them. */
+export const ENEMY_SPEED = 120;
+export const ENEMY_DAMAGE = 10;
+export const ENEMY_AGGRO_RADIUS = 300;
+export const ENEMY_ATTACK_RANGE = 40;
+export const ENEMY_COOLDOWN_TICKS = 60;
+/** A telegraphed strike locks its point, then lands this many ticks later. */
+export const TELEGRAPH_WINDUP_TICKS = 45;
+export const TELEGRAPH_RADIUS = 60;
 
 /**
  * Clamp a direction to at most unit length, or undefined when it holds a
@@ -64,9 +75,29 @@ export interface PlayerState {
   respawnAtTick?: number;
 }
 
+export interface EnemyState {
+  id: EnemyId;
+  kind: string;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  damage: number;
+  aggroRadius: number;
+  attackRange: number;
+  attackCooldownTicks: number;
+  lastAttackTick: number;
+  /** While set, a strike is winding up: it lands at this tick, at the locked point. */
+  strikeAtTick?: number;
+  strikeX?: number;
+  strikeY?: number;
+}
+
 export interface RoomState {
   tick: number;
   players: Map<PlayerId, PlayerState>;
+  enemies: Map<EnemyId, EnemyState>;
   /** Monotonic spawn slot; keeps the two spawn sides stable without using an id. */
   nextSlot: number;
 }
@@ -76,7 +107,43 @@ function clamp(v: number, a: number, b: number): number {
 }
 
 export function createRoom(): RoomState {
-  return { tick: 0, players: new Map(), nextSlot: 0 };
+  return { tick: 0, players: new Map(), enemies: new Map(), nextSlot: 0 };
+}
+
+export interface EnemyConfig {
+  hp?: number;
+  speed?: number;
+  damage?: number;
+  aggroRadius?: number;
+  attackRange?: number;
+  attackCooldownTicks?: number;
+}
+
+/**
+ * Place one enemy. Ids come from the caller (content), so the room holds no
+ * hidden counter and a checkpoint restores them exactly. Idempotent like
+ * `addPlayer`: respawning an existing id returns the existing state.
+ */
+export function spawnEnemy(room: RoomState, id: EnemyId, kind: string, at: { x: number; y: number }, config: EnemyConfig = {}): EnemyState {
+  const existing = room.enemies.get(id);
+  if (existing) return existing;
+  const hp = config.hp ?? 100;
+  const enemy: EnemyState = {
+    id,
+    kind,
+    x: at.x,
+    y: at.y,
+    hp,
+    maxHp: hp,
+    speed: config.speed ?? ENEMY_SPEED,
+    damage: config.damage ?? ENEMY_DAMAGE,
+    aggroRadius: config.aggroRadius ?? ENEMY_AGGRO_RADIUS,
+    attackRange: config.attackRange ?? ENEMY_ATTACK_RANGE,
+    attackCooldownTicks: config.attackCooldownTicks ?? ENEMY_COOLDOWN_TICKS,
+    lastAttackTick: -ENEMY_COOLDOWN_TICKS,
+  };
+  room.enemies.set(id, enemy);
+  return enemy;
 }
 
 /** The (deterministic) spawn point for a slot. */
@@ -114,22 +181,37 @@ export function isDown(player: PlayerState, tick: number): boolean {
  * starts a respawn timer on a killing blow. Returns whether it landed, so the
  * server can log exactly the accepted attacks for replay.
  */
-export function attack(room: RoomState, attackerId: PlayerId, targetId: PlayerId): boolean {
+export function attack(room: RoomState, attackerId: PlayerId, targetId: PlayerId | EnemyId): boolean {
   if (attackerId === targetId) return false;
   const attacker = room.players.get(attackerId);
-  const target = room.players.get(targetId);
-  if (!attacker || !target) return false;
-  if (isDown(attacker, room.tick) || isDown(target, room.tick)) return false;
+  if (!attacker) return false;
+  const playerTarget = room.players.get(targetId);
+  const enemyTarget = playerTarget ? undefined : room.enemies.get(targetId);
+  if (!playerTarget && !enemyTarget) return false;
+  if (isDown(attacker, room.tick)) return false;
+  if (playerTarget && isDown(playerTarget, room.tick)) return false;
   if (room.tick - attacker.lastAttackTick < ATTACK_COOLDOWN_TICKS) return false;
+  const target = playerTarget ?? enemyTarget!;
   if (Math.hypot(target.x - attacker.x, target.y - attacker.y) > ATTACK_RANGE) return false;
   attacker.lastAttackTick = room.tick;
-  target.hp = Math.max(0, target.hp - MELEE_DAMAGE);
-  if (target.hp === 0) {
-    target.respawnAtTick = room.tick + RESPAWN_TICKS;
-    target.dirX = 0;
-    target.dirY = 0;
+  if (playerTarget) {
+    damagePlayer(room, playerTarget, MELEE_DAMAGE);
+  } else {
+    const enemy = enemyTarget!;
+    enemy.hp = Math.max(0, enemy.hp - MELEE_DAMAGE);
+    if (enemy.hp === 0) room.enemies.delete(enemy.id);
   }
   return true;
+}
+
+/** Shared damage path: down at 0 hp, respawn timer set, never negative. */
+function damagePlayer(room: RoomState, player: PlayerState, amount: number): void {
+  player.hp = Math.max(0, player.hp - amount);
+  if (player.hp === 0) {
+    player.respawnAtTick = room.tick + RESPAWN_TICKS;
+    player.dirX = 0;
+    player.dirY = 0;
+  }
 }
 
 export function removePlayer(room: RoomState, id: PlayerId): void {
@@ -165,10 +247,66 @@ export function stepRoom(room: RoomState): void {
     p.x = clamp(p.x + p.dirX * SPEED * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
     p.y = clamp(p.y + p.dirY * SPEED * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
   }
+  stepEnemies(room);
+}
+
+/**
+ * Enemy AI, deterministic: sorted ids, nearest up player with an id tie-break.
+ * A chaser walks toward its target; in range it locks a telegraph and strikes
+ * after the wind-up, hitting whoever is still inside the radius at the locked
+ * point (so leaving the circle dodges it).
+ */
+function stepEnemies(room: RoomState): void {
+  const enemies = [...room.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const enemy of enemies) {
+    if (enemy.strikeAtTick !== undefined) {
+      if (room.tick >= enemy.strikeAtTick) {
+        const strikeX = enemy.strikeX ?? enemy.x;
+        const strikeY = enemy.strikeY ?? enemy.y;
+        for (const p of room.players.values()) {
+          if (isDown(p, room.tick)) continue;
+          if (Math.hypot(p.x - strikeX, p.y - strikeY) <= TELEGRAPH_RADIUS) damagePlayer(room, p, enemy.damage);
+        }
+        enemy.strikeAtTick = undefined;
+        enemy.strikeX = undefined;
+        enemy.strikeY = undefined;
+        enemy.lastAttackTick = room.tick;
+      }
+      continue; // winding up: no movement
+    }
+
+    let target: PlayerState | undefined;
+    let nearest = Number.POSITIVE_INFINITY;
+    for (const p of [...room.players.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+      if (isDown(p, room.tick)) continue;
+      const distance = Math.hypot(p.x - enemy.x, p.y - enemy.y);
+      if (distance <= enemy.aggroRadius && distance < nearest) {
+        nearest = distance;
+        target = p;
+      }
+    }
+    if (!target) continue;
+
+    if (nearest <= enemy.attackRange) {
+      if (room.tick - enemy.lastAttackTick >= enemy.attackCooldownTicks) {
+        enemy.strikeAtTick = room.tick + TELEGRAPH_WINDUP_TICKS;
+        enemy.strikeX = target.x;
+        enemy.strikeY = target.y;
+      }
+      continue;
+    }
+    const dir = normalizeDirection(target.x - enemy.x, target.y - enemy.y);
+    if (dir) {
+      enemy.x = clamp(enemy.x + dir.x * enemy.speed * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+      enemy.y = clamp(enemy.y + dir.y * enemy.speed * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+    }
+  }
 }
 
 export function snapshot(room: RoomState): Snapshot {
   const players: PlayerSnapshot[] = [];
   for (const p of room.players.values()) players.push({ id: p.id, x: p.x, y: p.y, hp: p.hp });
-  return { tick: room.tick, players };
+  const enemies: EnemySnapshot[] = [];
+  for (const e of room.enemies.values()) enemies.push({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp });
+  return { tick: room.tick, players, enemies };
 }

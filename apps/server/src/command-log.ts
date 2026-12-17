@@ -54,6 +54,25 @@ export interface LogBasePlayer {
   respawnAtTick?: number;
 }
 
+/** One enemy's full state at the checkpoint tick. */
+export interface LogBaseEnemy {
+  id: string;
+  kind: string;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  damage: number;
+  aggroRadius: number;
+  attackRange: number;
+  attackCooldownTicks: number;
+  lastAttackTick: number;
+  strikeAtTick?: number;
+  strikeX?: number;
+  strikeY?: number;
+}
+
 /**
  * The checkpoint a log segment replays from: the world state at the start of
  * the segment. `nextSlot` is part of it — spawn positions depend on it, so a
@@ -64,6 +83,8 @@ export interface LogBase {
   tick: number;
   nextSlot: number;
   players: LogBasePlayer[];
+  /** Enemies at the checkpoint; optional so hand-built logs stay valid. */
+  enemies?: LogBaseEnemy[];
 }
 
 export interface CommandLog {
@@ -148,7 +169,26 @@ export function rotateCommandLog(log: CommandLog, world: RoomState): boolean {
       ...(p.respawnAtTick !== undefined ? { respawnAtTick: p.respawnAtTick } : {}),
     }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  log.base = { tick: world.tick, nextSlot: world.nextSlot, players };
+  const enemies: LogBaseEnemy[] = [...world.enemies.values()]
+    .map((e) => ({
+      id: e.id,
+      kind: e.kind,
+      x: e.x,
+      y: e.y,
+      hp: e.hp,
+      maxHp: e.maxHp,
+      speed: e.speed,
+      damage: e.damage,
+      aggroRadius: e.aggroRadius,
+      attackRange: e.attackRange,
+      attackCooldownTicks: e.attackCooldownTicks,
+      lastAttackTick: e.lastAttackTick,
+      ...(e.strikeAtTick !== undefined ? { strikeAtTick: e.strikeAtTick } : {}),
+      ...(e.strikeX !== undefined ? { strikeX: e.strikeX } : {}),
+      ...(e.strikeY !== undefined ? { strikeY: e.strikeY } : {}),
+    }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  log.base = { tick: world.tick, nextSlot: world.nextSlot, players, enemies };
   log.events = log.events.filter((e) => e.tick >= world.tick).map((e, index) => ({ ...e, index }));
   // Recompute exactly from what is kept: the running estimate is approximate.
   log.bytes = log.events.reduce((sum, e) => sum + eventWeight(e), 0);

@@ -360,7 +360,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     for (const playerId of room.players) ack[playerId] = acks.get(playerId) ?? 0;
     for (const playerId of room.players) {
       const ws = socketsByPlayer.get(playerId);
-      if (ws) send(ws, { v: PROTOCOL_VERSION, t: "snapshot", tick: snap.tick, players: snap.players, ack });
+      if (ws) send(ws, { v: PROTOCOL_VERSION, t: "snapshot", tick: snap.tick, players: snap.players, enemies: snap.enemies, ack });
     }
   }
 
@@ -419,7 +419,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         base: { ...frozen.log.base, players: frozen.log.base.players.map((p) => ({ ...p })) },
       },
       finalTick: frozen.finalTick,
-      finalSnapshot: { tick: frozen.finalSnapshot.tick, players: frozen.finalSnapshot.players.map((p) => ({ ...p })) },
+      finalSnapshot: {
+        tick: frozen.finalSnapshot.tick,
+        players: frozen.finalSnapshot.players.map((p) => ({ ...p })),
+        enemies: frozen.finalSnapshot.enemies.map((e) => ({ ...e })),
+      },
     };
   }
 
