@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatClock } from "../src/ui";
+import { chatAuthor, formatClock } from "../src/ui";
 
 describe("formatClock", () => {
   it("formats m:ss with a fixed two-digit second", () => {
@@ -12,5 +12,13 @@ describe("formatClock", () => {
 
   it("never shows negative time", () => {
     expect(formatClock(-5)).toBe("0:00");
+  });
+});
+
+describe("chatAuthor", () => {
+  it("marks your own lines and leaves other players' ids alone", () => {
+    expect(chatAuthor("p_2", "p_1")).toBe("p_2");
+    expect(chatAuthor("p_1", "p_1")).toBe("you");
+    expect(chatAuthor("p_1", undefined)).toBe("p_1");
   });
 });

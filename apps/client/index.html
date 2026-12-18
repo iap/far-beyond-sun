@@ -184,6 +184,63 @@
         padding: 6px;
         pointer-events: auto;
       }
+      /* Top-right under the HUD, so it clears the action bar, invites and hp. */
+      #chat {
+        position: fixed;
+        top: calc(12px + env(safe-area-inset-top) + var(--u) * 3);
+        right: calc(12px + env(safe-area-inset-right));
+        width: min(340px, calc(100vw - 24px));
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        pointer-events: none;
+      }
+      #chat-log {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        max-height: min(26vh, 220px);
+        overflow-y: auto;
+        pointer-events: auto;
+        font-size: calc(var(--u) * 0.85);
+      }
+      #chat-log:empty {
+        display: none;
+      }
+      #chat-log li {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 4px 8px;
+        overflow-wrap: anywhere;
+      }
+      #chat-log .from {
+        color: var(--accent);
+        margin-right: 6px;
+      }
+      #chat-form {
+        display: flex;
+        gap: 6px;
+        pointer-events: auto;
+      }
+      #chat-input {
+        flex: 1;
+        min-width: 0;
+        font: inherit;
+        color: var(--fg);
+        background: #0a1626;
+        border: 1px solid var(--line);
+        border-radius: calc(var(--u) * 0.35);
+        padding: calc(var(--u) * 0.35) calc(var(--u) * 0.7);
+        min-height: 44px;
+      }
+      #chat-input:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
       dialog {
         border: 1px solid var(--line);
         border-radius: 12px;
@@ -246,6 +303,14 @@
       <div id="hp-fill"></div>
       <span id="hp-text"></span>
     </div>
+
+    <section id="chat" hidden aria-label="Room chat">
+      <ol id="chat-log" role="log" aria-live="polite" aria-relevant="additions"></ol>
+      <form id="chat-form" autocomplete="off">
+        <input id="chat-input" maxlength="200" placeholder="Message…" aria-label="Chat message" enterkeyhint="send" />
+        <button type="submit">Send</button>
+      </form>
+    </section>
 
     <nav id="bar" hidden>
       <select id="target" aria-label="Player to invite"></select>

@@ -227,6 +227,17 @@ describe("RoomClient malformed server messages", () => {
     expect(handlers.onStatus).not.toHaveBeenCalledWith("bad message from server");
   });
 
+  it("delivers a well-formed chat line and drops a malformed one", () => {
+    const { ws } = connectAndWelcome();
+    vi.clearAllMocks();
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "chat", from: "p_2", text: "hello", tick: 7 });
+    expect(handlers.onChat).toHaveBeenCalledWith({ from: "p_2", text: "hello", tick: 7 });
+
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "chat", from: "p_2", text: "hello" });
+    expect(handlers.onChat).toHaveBeenCalledTimes(1);
+    expect(handlers.onStatus).toHaveBeenCalledWith("bad message from server");
+  });
+
   it("sanitises a room message with garbage invites/groups/kind instead of throwing downstream", () => {
     const { ws } = connectAndWelcome();
     vi.clearAllMocks();

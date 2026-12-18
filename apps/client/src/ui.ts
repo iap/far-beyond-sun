@@ -4,7 +4,7 @@
  * intents below are the only things UI events can ask for.
  */
 import type { PlayerId } from "@far-beyond-the-sun/engine";
-import type { ActivityResult } from "./net";
+import type { ActivityResult, ChatMessage } from "./net";
 
 export interface UiIntents {
   play(): void;
@@ -13,12 +13,21 @@ export interface UiIntents {
   launch(activity: "spar" | "dungeon"): void;
   accept(from: PlayerId): void;
   decline(from: PlayerId): void;
+  chat(text: string): void;
   resume(): void;
   toggleHud(): void;
   dismissResult(): void;
 }
 
 export type Screen = "title" | "hub" | "activity";
+
+/** Bound the scrollback: the server keeps 50 lines, the UI a few more for live traffic. */
+export const CHAT_LOG_LINES = 80;
+
+/** Who to print before a chat line: your own messages read as "you". */
+export function chatAuthor(from: PlayerId, me: PlayerId | undefined): string {
+  return from === me ? "you" : from;
+}
 
 const qs = <T extends Element>(selector: string): T => document.querySelector<T>(selector)!;
 
@@ -70,6 +79,10 @@ export class Ui {
   private readonly result = qs<HTMLDialogElement>("#result");
   private readonly pause = qs<HTMLDialogElement>("#pause");
   private readonly debug = qs<HTMLElement>("#debug");
+  private readonly chat = qs<HTMLElement>("#chat");
+  private readonly chatLog = qs<HTMLOListElement>("#chat-log");
+  private readonly chatForm = qs<HTMLFormElement>("#chat-form");
+  private readonly chatInput = qs<HTMLInputElement>("#chat-input");
 
   private screen: Screen = "title";
   private hudVisible = loadHudSetting();
@@ -90,6 +103,17 @@ export class Ui {
     });
     qs<HTMLButtonElement>("#resume").addEventListener("click", () => this.intents.resume());
     qs<HTMLButtonElement>("#hud-toggle").addEventListener("click", () => this.intents.toggleHud());
+    this.chatForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const text = this.chatInput.value.trim();
+      if (!text) return;
+      this.intents.chat(text);
+      this.chatInput.value = "";
+      this.chatInput.blur(); // hand the keyboard back to movement
+    });
+    this.chatInput.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") this.chatInput.blur();
+    });
     // Escape closes a dialog natively; route the consequences through the intents.
     this.pause.addEventListener("close", () => this.intents.resume());
     this.applyHud();
@@ -123,6 +147,7 @@ export class Ui {
     this.bar.hidden = screen !== "hub" || !this.hudVisible;
     this.invites.hidden = screen !== "hub" || !this.hudVisible || this.invites.childElementCount === 0;
     this.hud.hidden = screen === "title" || !this.hudVisible;
+    this.chat.hidden = screen === "title" || !this.hudVisible;
     if (screen !== "activity") this.hp.hidden = true;
     else if (this.hudVisible) this.setHpText(this.hpText.textContent ?? "");
   }
@@ -177,6 +202,37 @@ export class Ui {
       }),
     );
     this.invites.hidden = this.screen !== "hub" || !this.hudVisible || mine.length === 0;
+  }
+
+  /** Append one chat line, keeping a bounded scrollback and the view pinned if it was at the bottom. */
+  addChat(message: ChatMessage, me: PlayerId | undefined): void {
+    const atBottom = this.chatLog.scrollHeight - this.chatLog.scrollTop - this.chatLog.clientHeight < 24;
+    const row = document.createElement("li");
+    const author = document.createElement("span");
+    author.className = "from";
+    author.textContent = chatAuthor(message.from, me);
+    const text = document.createElement("span");
+    text.textContent = message.text; // never innerHTML: chat is untrusted input
+    row.append(author, text);
+    this.chatLog.append(row);
+    while (this.chatLog.childElementCount > CHAT_LOG_LINES) this.chatLog.firstElementChild?.remove();
+    if (atBottom) this.chatLog.scrollTop = this.chatLog.scrollHeight;
+  }
+
+  clearChat(): void {
+    this.chatLog.replaceChildren();
+  }
+
+  /** True while a modal owns the keyboard, so global shortcuts stay out of it. */
+  isModalOpen(): boolean {
+    return this.pause.open || this.result.open;
+  }
+
+  /** Focus the chat field if it is on screen; false lets the caller leave the key alone. */
+  focusChat(): boolean {
+    if (this.chat.hidden) return false;
+    this.chatInput.focus();
+    return true;
   }
 
   showResult(result: ActivityResult): void {

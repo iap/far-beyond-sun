@@ -74,6 +74,7 @@ const ui = new Ui({
   },
   accept: (from) => client.sendGroupAccept(from),
   decline: (from) => client.sendGroupDecline(from),
+  chat: (text) => client.sendChat(text),
   resume: () => {
     if (ui.isPauseOpen()) ui.closePause();
     lastDx = 0;
@@ -117,6 +118,7 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     if (next.id !== predictorRoomId) {
       predictor.reset();
       predictorRoomId = next.id;
+      ui.clearChat(); // the server sends the new room's history on (re)join
     }
     renderer?.setRoom(next);
     renderer?.push(snapshot);
@@ -144,6 +146,9 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
       }
     }
     syncHud(); // clock
+  },
+  onChat(message) {
+    ui.addChat(message, me);
   },
   onResult(result) {
     characterName = `${result.character.name} lv${result.character.level}`;
@@ -192,6 +197,17 @@ window.addEventListener("keydown", (event) => {
     ui.openPause();
     releaseInput();
   }
+});
+
+/** Enter opens chat from play; a focused control or modal keeps the key. */
+window.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.repeat) return;
+  const focus = document.activeElement;
+  if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement || focus instanceof HTMLButtonElement) {
+    return;
+  }
+  if (ui.isModalOpen()) return;
+  if (ui.focusChat()) event.preventDefault();
 });
 
 let lastSent = 0;
