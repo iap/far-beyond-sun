@@ -921,6 +921,44 @@ describe("mmorpg room prototype", () => {
     expect(activityFinished(timed)).toBe(true);
   });
 
+  it("retires an abandoned activity after its grace instead of holding a slot", async () => {
+    server = await startServer({ port: 0, activityTicks: 10_000, emptyActivityGraceTicks: 60 });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => server!.commandLog("act-1") !== undefined);
+    a.ws.close();
+    await waitFor(() => server!.commandLog("act-1") === undefined, 10_000); // 60 ticks = 1 s of grace
+  });
+
+  it("keeps an empty activity resumable within the grace", async () => {
+    server = await startServer({ port: 0, activityTicks: 10_000, emptyActivityGraceTicks: 600 });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => server!.commandLog("act-1") !== undefined);
+    const token = a.welcome.session.token;
+    a.ws.close();
+    await sleep(100);
+    const b = await connect(server.port, token);
+    expect(b.welcome.session.roomId).toBe("act-1"); // a short drop resumes the round
+  });
+
+  it("does not count an empty activity toward the activity cap", async () => {
+    server = await startServer({ port: 0, activityTicks: 10_000, activityCapacity: 1, emptyActivityGraceTicks: 10_000 });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => server!.commandLog("act-1") !== undefined);
+    const b = await connect(server.port);
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "dungeon" }));
+    await waitFor(() => server!.commandLog("act-2") !== undefined);
+    b.ws.close(); // act-2 is empty now but must not block a third launch
+    await waitFor(() => server!.commandLog("act-2")!.log.events.some((e) => e.type === "leave"));
+
+    const c = await connect(server.port);
+    c.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" })); // act-1 is full
+    await waitFor(() => [...c.messages].reverse().find((m) => m.t === "room")?.room.kind === "activity");
+    expect(c.messages.some((m) => m.t === "error" && m.code === "room_full")).toBe(false);
+  });
+
   it("steps three rooms with sixteen players under the 8 ms p99 budget", (ctx) => {
     const rooms = [createHub(), createActivity("act-1", 600), createActivity("act-2", 600)];
     let n = 0;
