@@ -12,8 +12,8 @@
  * never reach disk. Loads return copies, so a mutation only persists when
  * the caller saves it back.
  */
-import { createHash } from "node:crypto";
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Character, CharacterId, Session } from "@far-beyond-the-sun/engine";
 
@@ -220,28 +220,85 @@ export class InMemoryStore implements Store {
  * writer). A second live process naming the same file fails fast with a
  * clear message instead of split-braining two room states over one store;
  * a lock left by a dead process is taken over. In-memory paths skip locking.
+ *
+ * The lock is created atomically: the pid is written to a unique temp file
+ * and hard-linked onto the lock path, so a competitor can never observe the
+ * lock file existing but empty (pid 0) and mistake a live lock for a stale
+ * one. Takeover of a stale lock is single-winner: the stale file is renamed
+ * to a unique name first, and rename is atomic, so exactly one competitor
+ * claims it.
  */
+function readLock(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function createLockFile(lockPath: string): void {
+  const temp = `${lockPath}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temp, `${process.pid}\n`, { flag: "wx" });
+  try {
+    // link is atomic and fails with EEXIST when the lock is held: the lock
+    // path only ever appears with its pid already written.
+    linkSync(temp, lockPath);
+  } finally {
+    try {
+      unlinkSync(temp);
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
 function acquireStoreLock(path: string): string | undefined {
   if (path === ":memory:") return undefined;
   const lockPath = `${path}.lock`;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      writeFileSync(lockPath, `${process.pid}\n`, { flag: "wx" });
+      createLockFile(lockPath);
       return lockPath;
     } catch (error) {
       if ((error as { code?: string }).code !== "EEXIST") throw error;
-      const pid = Number(readFileSync(lockPath, "utf8").trim());
-      let alive = false;
-      if (Number.isInteger(pid) && pid > 0) {
-        try {
-          process.kill(pid, 0);
-          alive = true;
-        } catch (probe) {
-          alive = (probe as { code?: string }).code === "EPERM";
-        }
+    }
+    const content = readLock(lockPath);
+    if (content === undefined) continue; // released between our attempts: retry
+    const pid = Number(content.trim());
+    let alive = false;
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+        alive = true;
+      } catch (probe) {
+        alive = (probe as { code?: string }).code === "EPERM";
       }
-      if (alive) throw new Error(`store file ${path} is already in use by process ${pid} (one writer only, ADR 0003)`);
-      unlinkSync(lockPath); // stale lock from a dead process
+    }
+    if (alive) throw new Error(`store file ${path} is already in use by process ${pid} (one writer only, ADR 0003)`);
+    // Stale lock from a dead process. Claim it by renaming it away: only one
+    // competitor's rename can succeed, the losers see ENOENT and retry.
+    const claim = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
+    try {
+      renameSync(lockPath, claim);
+    } catch (error) {
+      if ((error as { code?: string }).code === "ENOENT") continue;
+      throw error;
+    }
+    const claimed = readLock(claim);
+    if (claimed !== content) {
+      // The lock changed between our read and the rename: we did not claim
+      // what we judged stale, so put it back best-effort and retry.
+      try {
+        linkSync(claim, lockPath);
+      } catch {
+        // Another lock already took the path; dropping ours cannot leak one.
+      }
+    }
+    try {
+      unlinkSync(claim);
+    } catch {
+      // Already gone.
     }
   }
   throw new Error(`could not acquire store lock ${lockPath}`);
@@ -256,7 +313,7 @@ function releaseStoreLock(lockPath: string | undefined): void {
   }
 }
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 export class SqliteStore implements Store {
   private db: DatabaseSync;
@@ -311,14 +368,29 @@ export class SqliteStore implements Store {
         CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL DEFAULT 0);
       `);
       if (version < SCHEMA_VERSION) {
-        // v2 adds created_at (absolute session lifetime). Checked, not assumed:
-        // a crash between ALTER and the version bump must not wedge the next
-        // start on "duplicate column name".
-        const columns = (this.db.prepare("PRAGMA table_info(sessions)").all() as Array<{ name: string }>).map((c) => c.name);
-        if (!columns.includes("created_at")) this.db.exec("ALTER TABLE sessions ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0");
-        // Legacy rows have no known age: give them a fresh window rather than
-        // expiring every live player on upgrade.
-        this.db.prepare("UPDATE sessions SET created_at = ? WHERE created_at = 0").run(Date.now());
+        if (version < 2) {
+          // v2 adds created_at (absolute session lifetime). Checked, not assumed:
+          // a crash between ALTER and the version bump must not wedge the next
+          // start on "duplicate column name".
+          const columns = (this.db.prepare("PRAGMA table_info(sessions)").all() as Array<{ name: string }>).map((c) => c.name);
+          if (!columns.includes("created_at")) this.db.exec("ALTER TABLE sessions ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0");
+          // Legacy rows have no known age: give them a fresh window rather than
+          // expiring every live player on upgrade.
+          this.db.prepare("UPDATE sessions SET created_at = ? WHERE created_at = 0").run(Date.now());
+        }
+        if (version < 3) {
+          // v3 keeps unreadable rows instead of deleting them: quarantine is a
+          // recovery shelf (raw payload, key, reason, time), not a live table.
+          this.db.exec(`
+            CREATE TABLE IF NOT EXISTS quarantine (
+              kind TEXT NOT NULL,
+              id TEXT NOT NULL,
+              data TEXT NOT NULL,
+              reason TEXT NOT NULL,
+              at INTEGER NOT NULL
+            );
+          `);
+        }
         this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       }
     } catch (error) {
@@ -340,6 +412,21 @@ export class SqliteStore implements Store {
     return Number(row.value);
   }
 
+  /**
+   * Move an unreadable row off the live table without destroying it: the raw
+   * payload, its key, a reason and the time land in `quarantine` in the SAME
+   * transaction as the delete, so a crash can never lose the data between the
+   * two. Inside a caller's transaction they commit or roll back together.
+   */
+  private quarantineRow(kind: "character" | "session", id: string, data: string, reason: string): void {
+    const table = kind === "character" ? "characters" : "sessions";
+    const column = kind === "character" ? "id" : "token_hash";
+    this.transaction(() => {
+      this.db.prepare("INSERT INTO quarantine (kind, id, data, reason, at) VALUES (?, ?, ?, ?, ?)").run(kind, id, data, reason, Date.now());
+      this.db.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).run(id);
+    });
+  }
+
   loadCharacter(id: CharacterId): Character | undefined {
     const row = this.db.prepare("SELECT data FROM characters WHERE id = ?").get(id) as { data: string } | undefined;
     if (!row) return undefined;
@@ -352,7 +439,7 @@ export class SqliteStore implements Store {
     }
     if (!character) {
       console.error(`SqliteStore: quarantining corrupt character row ${id}`);
-      this.db.prepare("DELETE FROM characters WHERE id = ?").run(id);
+      this.quarantineRow("character", id, row.data, "unreadable character record: invalid JSON or not the current shape");
     }
     return character;
   }
@@ -384,7 +471,7 @@ export class SqliteStore implements Store {
     const session = parseSession(row.data);
     if (!session) {
       console.error(`SqliteStore: quarantining corrupt session row ${tokenHash}`);
-      this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+      this.quarantineRow("session", tokenHash, row.data, "unreadable session record: invalid JSON or not the current shape");
       return undefined;
     }
     return { session, expiresAt: Number(row.expires_at), createdAt: Number(row.created_at) };
@@ -396,7 +483,7 @@ export class SqliteStore implements Store {
     const parsed = parseSession(row.data);
     if (!parsed) {
       console.error(`SqliteStore: quarantining corrupt session row ${tokenHash}`);
-      this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+      this.quarantineRow("session", tokenHash, row.data, "unreadable session record: invalid JSON or not the current shape");
       return;
     }
     const session = { ...parsed, roomId };
@@ -419,7 +506,7 @@ export class SqliteStore implements Store {
       const session = parseSession(row.data);
       if (!session) {
         console.error(`SqliteStore: quarantining corrupt session row ${row.token_hash}`);
-        this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(row.token_hash);
+        this.quarantineRow("session", row.token_hash, row.data, "unreadable session record: invalid JSON or not the current shape");
         continue;
       }
       sessions.push({ tokenHash: row.token_hash, session, expiresAt: Number(row.expires_at), createdAt: Number(row.created_at) });

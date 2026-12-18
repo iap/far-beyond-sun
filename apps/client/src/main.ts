@@ -82,6 +82,7 @@ const ui = new Ui({
   },
   accept: (from) => client.sendGroupAccept(from),
   decline: (from) => client.sendGroupDecline(from),
+  chat: (text) => client.sendChat(text),
   resume: () => {
     if (ui.isPauseOpen()) ui.closePause();
     lastDx = 0;
@@ -125,12 +126,21 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     if (next.id !== predictorRoomId) {
       predictor.reset();
       predictorRoomId = next.id;
+      // A status belongs to the room that raised it: a transient 'error:
+      // bad_input' from a dungeon must not follow the player back to the hub.
+      // Fatal ones (protocol mismatch, a replaced session) end the socket, so
+      // no room change can arrive afterwards to clear them.
+      status = "";
+      // The server resends this room's chat history on join; the last room's
+      // lines would otherwise sit above it.
+      ui.clearChat();
     }
     renderer?.setRoom(next);
     renderer?.push(snapshot);
     if (entered) ui.setScreen(next.kind === "activity" ? "activity" : "hub");
     ui.setTargets(next.players.filter((p) => p !== me));
     ui.setInvites(next.invites, me);
+    ui.setGroup(next.groups, me);
     ui.setHp(undefined); // the room message carries no ack; hp waits for a snapshot
     syncHud();
   },
@@ -157,6 +167,9 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
       }
     }
     syncHud(); // clock
+  },
+  onChat(message) {
+    ui.addChat(message, me);
   },
   onResult(result) {
     characterName = `${result.character.name} lv${result.character.level}`;

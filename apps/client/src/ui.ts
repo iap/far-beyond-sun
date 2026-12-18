@@ -4,7 +4,7 @@
  * intents below are the only things UI events can ask for.
  */
 import type { PlayerId } from "@far-beyond-the-sun/engine";
-import type { ActivityResult } from "./net";
+import type { ActivityResult, ChatMessage } from "./net";
 
 export interface UiIntents {
   play(): void;
@@ -13,6 +13,7 @@ export interface UiIntents {
   launch(activity: "spar" | "dungeon"): void;
   accept(from: PlayerId): void;
   decline(from: PlayerId): void;
+  chat(text: string): void;
   resume(): void;
   toggleHud(): void;
   dismissResult(): void;
@@ -52,6 +53,17 @@ export function formatClock(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
+/**
+ * Failures a retry could fix and Play must never bypass: the server dead-ends
+ * the connection on these, so "the world answered" is not permission to enter.
+ */
+export function isFatalStatus(text: string): boolean {
+  return text === "protocol mismatch" || text.startsWith("error:") || text.startsWith("misconfigured");
+}
+
+/** Lines kept in the log; the server's history it resends on join is 50 lines. */
+const CHAT_LINES = 50;
+
 export class Ui {
   private readonly title = qs<HTMLElement>("#title");
   private readonly titleStatus = qs<HTMLElement>("#title-status");
@@ -67,6 +79,11 @@ export class Ui {
   private readonly invites = qs<HTMLOListElement>("#invites");
   private readonly target = qs<HTMLSelectElement>("#target");
   private readonly groupButton = qs<HTMLButtonElement>("#group");
+  private readonly groupInfo = qs<HTMLElement>("#group-info");
+  private readonly chat = qs<HTMLElement>("#chat");
+  private readonly chatLog = qs<HTMLOListElement>("#chat-log");
+  private readonly chatForm = qs<HTMLFormElement>("#chat-form");
+  private readonly chatInput = qs<HTMLInputElement>("#chat-input");
   private readonly result = qs<HTMLDialogElement>("#result");
   private readonly pause = qs<HTMLDialogElement>("#pause");
   private readonly debug = qs<HTMLElement>("#debug");
@@ -75,6 +92,7 @@ export class Ui {
   private hudVisible = loadHudSetting();
   private lastTitle = "";
   private lastWhere = "";
+  private groupText = "";
 
   constructor(private readonly intents: UiIntents) {
     this.playButton.addEventListener("click", () => this.intents.play());
@@ -84,6 +102,17 @@ export class Ui {
     });
     qs<HTMLButtonElement>("#launch").addEventListener("click", () => this.intents.launch("spar"));
     qs<HTMLButtonElement>("#launch-dungeon").addEventListener("click", () => this.intents.launch("dungeon"));
+    // Enter in the chat field sends; the form submit covers browsers that do
+    // implicit submission without a submit button.
+    this.chatForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      this.sendChat();
+    });
+    this.chatInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      this.sendChat();
+    });
     qs<HTMLButtonElement>("#continue").addEventListener("click", () => {
       this.result.close();
       this.intents.dismissResult();
@@ -95,20 +124,28 @@ export class Ui {
     this.applyHud();
   }
 
+  private sendChat(): void {
+    const text = this.chatInput.value.trim();
+    if (!text) return;
+    this.intents.chat(text);
+    this.chatInput.value = "";
+  }
+
   /** Connection status under the title; Play lights up once the world answers. */
   setTitleStatus(text: string, canEnter: boolean): void {
     if (text !== this.lastTitle) {
       this.titleStatus.textContent = text;
       this.lastTitle = text;
       // Failures you can act on: retry appears for dead-end states.
-      const fatal = text === "protocol mismatch" || text.startsWith("error:") || text.startsWith("misconfigured");
-      this.retryButton.hidden = !fatal;
-      if (fatal) this.playButton.disabled = true;
+      this.retryButton.hidden = !isFatalStatus(text);
     }
-    if (this.playButton.disabled === canEnter) {
-      this.playButton.disabled = !canEnter;
-      if (canEnter) this.playButton.focus(); // never leave focus on a dead control
-    }
+    // One gate for Play: a fatal status outranks a world that would let us in.
+    const blocked = isFatalStatus(this.lastTitle) || !canEnter;
+    const wasBlocked = this.playButton.disabled;
+    this.playButton.disabled = blocked;
+    // Focus only on the real blocked -> open transition: re-asserting the same
+    // state must not steal focus back from wherever the player put it.
+    if (wasBlocked && !blocked) this.playButton.focus();
   }
 
   /** Leave the title; the world underneath becomes interactive (caller sets the screen). */
@@ -123,6 +160,9 @@ export class Ui {
     this.bar.hidden = screen !== "hub" || !this.hudVisible;
     this.invites.hidden = screen !== "hub" || !this.hudVisible || this.invites.childElementCount === 0;
     this.hud.hidden = screen === "title" || !this.hudVisible;
+    // Chat is the hub's (and the activity's) voice; the title has none.
+    this.chat.hidden = screen === "title" || !this.hudVisible;
+    this.applyGroup();
     if (screen !== "activity") this.hp.hidden = true;
     else if (this.hudVisible) this.setHpText(this.hpText.textContent ?? "");
   }
@@ -177,6 +217,36 @@ export class Ui {
       }),
     );
     this.invites.hidden = this.screen !== "hub" || !this.hudVisible || mine.length === 0;
+  }
+
+  /**
+   * The group the local player is in, from RoomInfo.groups (member id lists).
+   * Empty or a group of one hides the field: there is nothing to show.
+   */
+  setGroup(groups: PlayerId[][], me: PlayerId | undefined): void {
+    const mine = me === undefined ? undefined : groups.find((group) => group.includes(me));
+    this.groupText = mine && mine.length > 1 ? `Group: ${mine.join(", ")}` : "";
+    this.groupInfo.textContent = this.groupText;
+    this.applyGroup();
+  }
+
+  private applyGroup(): void {
+    this.groupInfo.hidden = this.groupText === "" || this.screen !== "hub" || !this.hudVisible;
+  }
+
+  /** Append one line of server chat. The text is untrusted: textContent, never markup. */
+  addChat(message: ChatMessage, me?: PlayerId): void {
+    const line = document.createElement("li");
+    line.textContent = `${message.from}: ${message.text}`;
+    if (message.from === me) line.dataset.self = "true";
+    this.chatLog.append(line);
+    while (this.chatLog.childElementCount > CHAT_LINES) this.chatLog.firstElementChild?.remove();
+    this.chatLog.scrollTop = this.chatLog.scrollHeight;
+  }
+
+  /** A new room resends its own history; lines from the last one would be a lie. */
+  clearChat(): void {
+    this.chatLog.replaceChildren();
   }
 
   showResult(result: ActivityResult): void {
