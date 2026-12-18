@@ -337,7 +337,7 @@
         width: 100%;
         max-height: 30vh;
         overflow: auto;
-        pointer-events: auto;
+        pointer-events: none; /* a debug readout must never block the stick */
         font-size: max(11px, calc(var(--u) * 0.75));
         line-height: 1.35;
         color: var(--dim);
@@ -445,7 +445,7 @@
       <div class="hud-zone" id="hud-objective" role="group" aria-label="Activity objective" hidden>
         <span id="objective-mode"></span>
         <span id="objective-clock" role="timer"></span>
-        <span id="objective-detail" aria-live="polite" aria-atomic="true"></span>
+        <span id="objective-detail"></span>
       </div>
       <div class="hud-zone" id="hud-room"><span class="sr-only">Location:</span><span id="where"></span><span id="group-info" hidden></span></div>
     </header>

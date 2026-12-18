@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { objectiveFor, type ObjectiveInput } from "../src/objective";
+import { objectiveFor, inBeacon, type ObjectiveInput } from "../src/objective";
 
 /** A spar room with 15 seconds left (300 ticks at 20 Hz). */
 const base: ObjectiveInput = { activity: "spar", endsAtTick: 1200, tick: 900, hz: 20, enemies: [] };
@@ -75,10 +75,26 @@ describe("objectiveFor dungeon", () => {
     expect(objectiveFor({ ...dungeon, enemies })?.detail).toBe("3 enemies left · Warden 40/60");
   });
 
-  it("never shows more health than the pool: maxHp 0 reads 0/0", () => {
-    expect(objectiveFor({ ...dungeon, enemies: [enemy("w1", "warden", 30, 0)] })?.detail).toBe("1 enemy left · Warden 0/0");
+  it("never shows more health than the pool, and never hides hp behind a bad ceiling", () => {
+    expect(objectiveFor({ ...dungeon, enemies: [enemy("w1", "warden", 30, 0)] })?.detail).toBe("1 enemy left · Warden 30/30");
     expect(objectiveFor({ ...dungeon, enemies: [enemy("w1", "warden", 90, 40)] })?.detail).toBe("1 enemy left · Warden 40/40");
     expect(objectiveFor({ ...dungeon, enemies: [enemy("w1", "warden", -5, 40)] })?.detail).toBe("1 enemy left · Warden 0/40");
+  });
+});
+
+describe("inBeacon", () => {
+  const beacon = { x: 100, y: 100, radius: 40 };
+
+  it("is true only inside the radius, and false for a downed player", () => {
+    expect(inBeacon({ x: 120, y: 100, hp: 10 }, beacon)).toBe(true);
+    expect(inBeacon({ x: 141, y: 100, hp: 10 }, beacon)).toBe(false);
+    // Downed players are not scored by the server, so they hold nothing.
+    expect(inBeacon({ x: 100, y: 100, hp: 0 }, beacon)).toBe(false);
+  });
+
+  it("stays unknown when the player or the beacon is missing", () => {
+    expect(inBeacon(undefined, beacon)).toBeUndefined();
+    expect(inBeacon({ x: 100, y: 100, hp: 10 }, undefined)).toBeUndefined();
   });
 });
 

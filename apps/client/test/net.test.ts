@@ -277,6 +277,7 @@ describe("RoomClient malformed server messages", () => {
         { id: "e_2", kind: "husk", x: 5, y: 6, hp: 40, maxHp: "no", strike: { x: "no", y: 4, atTick: 99 } },
         { id: "e_3", kind: "husk", x: 7, y: 8, hp: 30 }, // no maxHp field at all
         { id: "e_4", kind: "husk", x: 9, y: 10, hp: Number.NaN, maxHp: 10 }, // hp is the must-have
+        { id: "e_5", kind: "husk", x: 11, y: 12, hp: 25, maxHp: 0 }, // a zero ceiling must not hide hp
         { id: 7, kind: "husk" },
         null,
       ],
@@ -289,6 +290,7 @@ describe("RoomClient malformed server messages", () => {
       // Malformed strike and maxHp are dropped/fall back; the enemy is kept.
       { id: "e_2", kind: "husk", x: 5, y: 6, hp: 40, maxHp: 40 },
       { id: "e_3", kind: "husk", x: 7, y: 8, hp: 30, maxHp: 30 }, // missing ceiling falls back to hp, never dropped
+      { id: "e_5", kind: "husk", x: 11, y: 12, hp: 25, maxHp: 25 }, // zero ceiling falls back to hp too
     ]);
   });
 

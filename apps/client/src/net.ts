@@ -84,8 +84,9 @@ function validEnemies(value: unknown): EnemySnapshot[] {
       continue;
     }
     // A malformed ceiling falls back to the current hp (a full bar) rather
-    // than dropping a live enemy: hp is the number the fight depends on.
-    const maxHp = isFiniteNumber(e.maxHp) ? e.maxHp : e.hp;
+    // than dropping a live enemy: hp is the number the fight depends on, and
+    // a non-positive ceiling must never hide it.
+    const maxHp = isFiniteNumber(e.maxHp) && e.maxHp > 0 ? e.maxHp : e.hp;
     // A malformed telegraph is dropped, never trusted: the renderer reads it.
     const strike =
       isRecord(e.strike) && isFiniteNumber(e.strike.x) && isFiniteNumber(e.strike.y) && isFiniteNumber(e.strike.atTick)

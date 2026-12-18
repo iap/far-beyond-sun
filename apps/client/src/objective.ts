@@ -26,13 +26,28 @@ const DUNGEON = "dungeon";
 const WARDEN = "warden";
 
 /**
- * Health shown for one enemy: both ends floored at 0 and hp capped at maxHp, so
- * a malformed maxHp of 0 reads `0/0` (downed) instead of `30/0`. The strip never
- * shows more health left than the pool ever had.
+ * Health shown for one enemy: negative values are floored at 0 and hp is capped
+ * at maxHp. A non-positive ceiling falls back to the current hp, so a malformed
+ * maxHp of 0 reads `30/30` instead of hiding 30 live hp behind `0/0`.
  */
 function health(hp: number, maxHp: number): string {
+  const current = Math.max(0, hp);
   const max = Math.max(0, maxHp);
-  return `${Math.min(Math.max(0, hp), max)}/${max}`;
+  return max > 0 ? `${Math.min(current, max)}/${max}` : `${current}/${current}`;
+}
+
+/**
+ * Whether a player stands inside the beacon, for the objective strip. A downed
+ * player (hp 0) holds nothing -- the server does not score them -- and unknown
+ * input stays unknown rather than guessing.
+ */
+export function inBeacon(
+  player: { x: number; y: number; hp: number } | undefined,
+  beacon: { x: number; y: number; radius: number } | undefined,
+): boolean | undefined {
+  if (!player || !beacon) return undefined;
+  if (player.hp <= 0) return false;
+  return Math.hypot(player.x - beacon.x, player.y - beacon.y) <= beacon.radius;
 }
 
 /**

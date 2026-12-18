@@ -5,7 +5,7 @@ import { LocalPredictor, percentile } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
 import { Ui } from "./ui";
-import { objectiveFor } from "./objective";
+import { objectiveFor, inBeacon } from "./objective";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 const params = new URLSearchParams(location.search);
@@ -101,14 +101,14 @@ function syncHud(): void {
   ui.setIdentity(characterName || me || "", status ? `${place} · ${status}` : place);
   const mine = last?.players.find((p) => p.id === me);
   // Client-side only: whether the local hero stands in the beacon (spar).
-  const inBeacon = room?.beacon && mine ? Math.hypot(mine.x - room.beacon.x, mine.y - room.beacon.y) <= room.beacon.radius : undefined;
+  const beaconState = inBeacon(mine, room?.beacon);
   ui.setObjective(
     objectiveFor({
       activity: room?.activity,
       endsAtTick: room?.endsAtTick,
       tick: last?.tick,
       hz: TICK_HZ,
-      inBeacon,
+      inBeacon: beaconState,
       enemies: last?.enemies ?? [],
     }),
   );
