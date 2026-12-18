@@ -101,6 +101,24 @@ describe("combat primitives", () => {
     expect(setPlayerPower(room, "p_a", { maxHp: 0, damage: 1 })).toBe(false); // invalid power refused
   });
 
+  it("a full heal ends a down state instead of leaving the respawn timer armed", () => {
+    const room = createRoom();
+    const a = addPlayer(room, "p_a");
+    a.hp = 0;
+    a.respawnAtTick = room.tick + RESPAWN_TICKS;
+    expect(setPlayerPower(room, "p_a", { maxHp: 140, damage: 30 })).toBe(true);
+    expect(a.hp).toBe(140);
+    expect(a.respawnAtTick).toBeUndefined();
+  });
+
+  it("refuses to spawn a different kind under an existing enemy id", () => {
+    const room = createRoom();
+    spawnEnemy(room, "e_1", "husk", { x: 10, y: 10 }, { hp: 50 });
+    expect(() => spawnEnemy(room, "e_1", "warden", { x: 900, y: 900 }, { hp: 999 })).toThrow(/already a husk/);
+    // The same kind stays idempotent: the existing state is authoritative.
+    expect(spawnEnemy(room, "e_1", "husk", { x: 900, y: 900 }).x).toBe(10);
+  });
+
   it("damages enemies with character power, not the melee constant", () => {
     const room = createRoom();
     const a = addPlayer(room, "p_a");
@@ -125,6 +143,10 @@ describe("combat primitives", () => {
     expect(levelFor(150)).toBe(2);
     expect(levelFor(300)).toBe(3);
     expect(levelFor(-5)).toBe(1);
+    expect(levelFor(Number.NaN)).toBe(1);
+    expect(levelFor(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(levelFor(Number.NEGATIVE_INFINITY)).toBe(1);
+    expect(statsForLevel(levelFor(Number.NaN))).toEqual(statsForLevel(1));
     expect(statsForLevel(1)).toEqual({ hp: MAX_HP, damage: MELEE_DAMAGE, speed: 220 });
     expect(statsForLevel(2)).toEqual({ hp: MAX_HP + 10, damage: MELEE_DAMAGE + 3, speed: 220 });
   });

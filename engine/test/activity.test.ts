@@ -5,6 +5,9 @@ describe("activity registry", () => {
   it("registers every declared kind and nothing for unknown kinds", () => {
     for (const kind of ACTIVITY_KINDS) expect(activityDefinition(kind)?.kind).toBe(kind);
     expect(activityDefinition("nope")).toBeUndefined();
+    // A plain object registry answered these with Object.prototype members.
+    expect(activityDefinition("__proto__")).toBeUndefined();
+    expect(activityDefinition("constructor")).toBeUndefined();
   });
 });
 
@@ -55,5 +58,14 @@ describe("dungeon definition", () => {
     room.enemies.clear();
     expect(dungeon.cleared?.(room, activity)).toBe(true);
     expect(dungeon.finished(room, activity)).toBe(true);
+  });
+
+  it("re-creating the encounter starts from fresh enemies", () => {
+    const room = createRoom();
+    dungeon.create(room, 100);
+    room.enemies.get("e_warden")!.hp = 1;
+    const again = dungeon.create(room, 100);
+    expect(snapshot(room).enemies.find((e) => e.id === "e_warden")?.hp).toBe(800);
+    expect(dungeon.cleared?.(room, again)).toBe(false);
   });
 });
