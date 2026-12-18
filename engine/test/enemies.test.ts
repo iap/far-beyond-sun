@@ -46,6 +46,16 @@ describe("enemy AI", () => {
     expect(room.enemies.size).toBe(0);
   });
 
+  it("snapshots the enemy hp ceiling alongside hp", () => {
+    const room = createRoom();
+    addPlayer(room, "p_a");
+    spawnEnemy(room, "e_1", "drone", { x: 500, y: 500 }, { hp: 300 });
+    room.enemies.get("e_1")!.hp = 120; // damaged: the ceiling must not follow hp down
+    const e = snapshot(room).enemies[0];
+    expect(e.hp).toBe(120);
+    expect(e.maxHp).toBe(300);
+  });
+
   it("is deterministic: the same setup steps to the same snapshot", () => {
     const run = () => {
       const room = createRoom();

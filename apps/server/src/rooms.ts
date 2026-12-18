@@ -130,6 +130,8 @@ export function roomInfo(room: Room): RoomInfo {
     players: [...room.players].sort(),
     groups: [...room.groups.values()].map((members) => [...members].sort()).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
     invites,
+    // Activities only: which kind is running, so the HUD can title it.
+    activity: room.activity?.kind,
     // Per-kind objective info: the spar has a beacon, the dungeon does not.
     endsAtTick: objective?.endsAtTick,
     beacon: objective?.beacon,

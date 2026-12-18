@@ -382,6 +382,7 @@ export function snapshot(room: RoomState): Snapshot {
       x: e.x,
       y: e.y,
       hp: e.hp,
+      maxHp: e.maxHp,
       ...(e.strikeAtTick !== undefined ? { strike: { x: e.strikeX ?? e.x, y: e.strikeY ?? e.y, atTick: e.strikeAtTick } } : {}),
     });
   }
