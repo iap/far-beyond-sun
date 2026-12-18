@@ -136,7 +136,7 @@ measure.
 ## Data contract sketch
 
 Pseudo-types only; this is a design artifact, not a compiled file. It is an
-illustrative v1 sketch: the shipped protocol is v3, defined in
+illustrative v1 sketch: the shipped protocol is `PROTOCOL_VERSION`, defined in
 [`engine/src/protocol.ts`](../../engine/src/protocol.ts).
 
 ```ts
