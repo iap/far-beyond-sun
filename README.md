@@ -24,6 +24,7 @@ repository.
 
 | Path | What |
 |---|---|
+| `docs/STATUS.md` | Where the project stands: stage, gate outcomes and open decisions |
 | `docs/world/` | Setting, story, timeline and glossary (drafts) |
 | `docs/concepts/` | Concept-first lifecycle, gates, registry and backlog |
 | `docs/decisions/` | Architecture decision records |

@@ -103,7 +103,7 @@ What each tester writes down, per session:
 |---|---|---|---|---|
 | 1 | Time to first loop | Two testers on the dev machine; stopwatch from first join to first result, with `DATA_FILE` set so progress persists | 10 minutes or less | **not measured** -- run the tester script and record the stopwatch time |
 | 2 | Authority holds: replay equality | `apps/server/test/replay.test.ts` via `npm test -w @far-beyond-the-sun/server` (runs in CI) | zero divergence | **PASS** -- the suite reproduces every broadcast snapshot and the final state, across a disconnect and resume |
-| 2 | Authority holds: p99 tick | `apps/server/test/room.test.ts:879` steps three rooms with 16 players for 600 ticks and asserts p99 < 8 ms | p99 < 8 ms | **PASS** -- the assertion holds against the 8 ms budget; no p99 value is recorded here because the test does not print it |
+| 2 | Authority holds: p99 tick | The "8 ms p99 budget" test in `apps/server/test/room.test.ts` steps three rooms with 16 players for 600 ticks and asserts CPU-time p99 < 8 ms (wall time only when the host is not contended) | p99 < 8 ms | **PASS** -- the assertion holds against the 8 ms budget; no p99 value is recorded here because a single run's value is not evidence |
 | 3 | The loop repeats | Count sessions that launch a second activity; at least 10 sessions | at least half (>= 50%) | **not measured** -- count the "second activity" column of the session table |
 
 ## Kill criteria
@@ -156,7 +156,7 @@ Gaps the run exposed (fixed in the kit or reported):
 
 ## Findings
 
-- Pending the playtest. Automated: the server suite (70 tests) passes, including
+- Pending the playtest. Automated: the server suite passes, including
   replay equality and the 8 ms p99 assertion.
 
 ## Decision
