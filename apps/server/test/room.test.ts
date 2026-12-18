@@ -651,6 +651,19 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => b.messages.some((m) => m.t === "chat" && m.text === "earlier words"));
   });
 
+  it("replays the hub chat after returning from an activity", async () => {
+    server = await startServer({ port: 0, activityTicks: 5 });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "hub words" }));
+    await waitFor(() => a.messages.some((m) => m.t === "chat" && m.text === "hub words"));
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "activity");
+    await waitFor(() => a.messages.some((m) => m.t === "result"), 5000);
+    await waitFor(() => lastRoom(a)?.room.kind === "hub", 5000);
+    // The client cleared chat on the move; the hub's history must come back.
+    expect(a.messages.filter((m) => m.t === "chat" && m.text === "hub words").length).toBeGreaterThanOrEqual(2);
+  });
+
   it("runs a cooperative dungeon: enemies spawn, attacks land, clearing wins for everyone", async () => {
     // Shrunk encounter numbers keep the protocol loop fast; the production
     // values are pinned by the unit test below.
@@ -957,6 +970,30 @@ describe("mmorpg room prototype", () => {
     c.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" })); // act-1 is full
     await waitFor(() => [...c.messages].reverse().find((m) => m.t === "room")?.room.kind === "activity");
     expect(c.messages.some((m) => m.t === "error" && m.code === "room_full")).toBe(false);
+  });
+
+  it("does not resume an empty activity past the activity cap", async () => {
+    server = await startServer({ port: 0, activityTicks: 10_000, activityCapacity: 1, emptyActivityGraceTicks: 10_000 });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => server!.commandLog("act-1") !== undefined);
+    const b = await connect(server.port);
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "dungeon" }));
+    await waitFor(() => server!.commandLog("act-2") !== undefined);
+    const token = b.welcome.session.token;
+    b.ws.close(); // act-2 is retained for the grace, and its slot can be reused
+    await waitFor(() => server!.commandLog("act-2")!.log.events.some((e) => e.type === "leave"));
+    const c = await connect(server.port);
+    c.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" })); // act-1 is full: act-3
+    await waitFor(() => server!.commandLog("act-3") !== undefined);
+    // Two activities now run, so resuming act-2 would make three.
+    const d = await connect(server.port, token);
+    expect(d.welcome.session.roomId).toBe("hub-1");
+    // A launch must not reuse the empty act-2 either: same cap, same answer.
+    const e = await connect(server.port);
+    e.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "dungeon" }));
+    await waitFor(() => e.messages.some((m) => m.t === "error" && m.code === "room_full"));
+    expect(lastRoom(e)!.room.id).toBe("hub-1"); // not moved into the retained act-2
   });
 
   it("steps three rooms with sixteen players under the 8 ms p99 budget", (ctx) => {

@@ -128,6 +128,9 @@ export class Ui {
       "keydown",
       (event) => {
         if (event.key !== "Enter") return;
+        // Enter also confirms an IME composition (CJK input). Sending there
+        // would transmit half-typed text and clear the field.
+        if (event.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         this.sendChat();
       },

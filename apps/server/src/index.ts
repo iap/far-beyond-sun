@@ -10,6 +10,7 @@ import {
   attack,
   isClientMessage,
   levelFor,
+  reconcileProgress,
   setPlayerPower,
   statsForLevel,
   messageVersion,
@@ -407,6 +408,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     send(ws, { v: PROTOCOL_VERSION, t: "room", room: roomInfo(room), tick: room.world.tick, snapshot: snapshot(room.world) });
   }
 
+  /** The room's recent chat, replayed to a client that just entered it (join or room change). */
+  function sendChatHistory(ws: WebSocket, room: Room): void {
+    for (const line of room.chat) send(ws, { v: PROTOCOL_VERSION, t: "chat", from: line.from, text: line.text, tick: line.tick });
+  }
+
   function broadcastRoomInfo(room: Room, except?: PlayerId): void {
     for (const playerId of room.players) {
       if (playerId === except) continue;
@@ -434,7 +440,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     touchSessionDuringTick(hashToken(rec.session.token), rec.expiresAt, target.id);
     joinRoom(target, rec.session.playerId);
     applyPower(target, rec);
-    if (rec.ws) sendRoom(rec.ws, target);
+    if (rec.ws) {
+      sendRoom(rec.ws, target);
+      // The client clears chat on a room change: replay the destination's
+      // history or the hub's earlier lines silently disappear on return.
+      sendChatHistory(rec.ws, target);
+    }
     if (current) broadcastRoomInfo(current);
     broadcastRoomInfo(target);
   }
@@ -541,6 +552,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
             const rec = sessionByPlayer.get(playerId);
             const character = rec ? store.loadCharacter(rec.session.characterId) : undefined;
             if (!character) continue;
+            // A level earned under an older curve is not lost when xp is awarded.
+            const progress = reconcileProgress(character.xp, character.level);
+            character.xp = progress.xp;
+            character.level = progress.level;
+            character.stats = progress.stats;
             character.xp += xp;
             character.level = levelFor(character.xp);
             character.stats = statsForLevel(character.level); // level changes real power
@@ -754,13 +770,19 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const kind = activity as ActivityKind;
     const group = groupOf(room, playerId);
     const members = group ? [...group].sort() : [playerId];
+    // An empty retained room is not live yet: reusing it must obey the same cap
+    // as creating one, or a launch could leave MAX_ACTIVITIES + 1 running.
+    const live = [...activities.values()].filter((r) => !r.activity?.finished && r.players.size > 0).length;
     let target = [...activities.values()].find(
-      (r) => !r.activity?.finished && r.activity?.kind === kind && r.players.size + members.length <= activityCapacity,
+      (r) =>
+        !r.activity?.finished &&
+        r.activity?.kind === kind &&
+        r.players.size + members.length <= activityCapacity &&
+        (r.players.size > 0 || live < MAX_ACTIVITIES),
     );
     if (!target) {
       // Finished rooms only hold players waiting for a hub slot: they must not
       // block the launch that frees one.
-      const live = [...activities.values()].filter((r) => !r.activity?.finished && r.players.size > 0).length;
       if (live >= MAX_ACTIVITIES) {
         sendError(ws, "room_full", "every activity is full");
         return;
@@ -854,7 +876,17 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
     const playerId = rec.session.playerId;
     if (!rooms.has(rec.session.roomId)) rec.session.roomId = HUB_ID;
-    const room = rooms.get(rec.session.roomId)!;
+    let room = rooms.get(rec.session.roomId)!;
+    // Reconnecting to an empty retained activity is a resume, not a launch, so
+    // it must not push the number of running activities past the cap: when the
+    // slot was reused in the meantime, the player returns to the hub instead.
+    if (room.kind === "activity" && room.players.size === 0 && !room.activity?.finished) {
+      const live = [...activities.values()].filter((r) => r !== room && !r.activity?.finished && r.players.size > 0).length;
+      if (live >= MAX_ACTIVITIES) {
+        rec.session.roomId = HUB_ID;
+        room = hub;
+      }
+    }
     // An existing member is never refused: a room can be at capacity after
     // players return from an activity, and their own reconnect must still work.
     if (!room.players.has(playerId) && room.players.size >= capacity(room)) {
@@ -1037,12 +1069,21 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           fail(ws, "invalid_token", "session has no character");
           return;
         }
+        const progress = reconcileProgress(character.xp, character.level);
+        if (progress.xp !== character.xp || progress.level !== character.level) {
+          // Migrate once, at load, so a returning character keeps its level
+          // under the current curve instead of losing it on the next award.
+          character.xp = progress.xp;
+          character.level = progress.level;
+          character.stats = progress.stats;
+          store.saveCharacter(character);
+        }
         rec.stats = character.stats; // cache for tick-time power application
         const room = rooms.get(rec.session.roomId)!;
         send(ws, { v: PROTOCOL_VERSION, t: "welcome", session: rec.session, character, tick: room.world.tick, snapshot: snapshot(room.world) });
         sendRoom(ws, room);
         // The history was kept for joiners and reconnects, not only for live chat.
-        for (const line of room.chat) send(ws, { v: PROTOCOL_VERSION, t: "chat", from: line.from, text: line.text, tick: line.tick });
+        sendChatHistory(ws, room);
         broadcastRoomInfo(room, playerId);
         // A finished activity may still hold this player while the hub was full.
         if (room.kind === "activity" && room.activity?.finished) tryEnterHub(rec);
