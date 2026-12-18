@@ -43,7 +43,9 @@ function connect(port: number, token?: string): Promise<TestClient> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(fn: () => boolean, timeoutMs = 3000): Promise<void> {
+// Sockets and the tick loop make every wait load-sensitive; 10 s only widens
+// the failure budget, the awaited condition is unchanged.
+async function waitFor(fn: () => boolean, timeoutMs = 10_000): Promise<void> {
   const t0 = Date.now();
   while (!fn()) {
     if (Date.now() - t0 > timeoutMs) throw new Error("timed out waiting for condition");

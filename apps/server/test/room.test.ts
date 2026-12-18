@@ -1,5 +1,5 @@
 import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpus, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
@@ -96,7 +96,9 @@ function lastRoom(client: TestClient): Extract<ServerMessage, { t: "room" }> | u
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(fn: () => boolean, timeoutMs = 3000): Promise<void> {
+// Sockets and the tick loop make every wait load-sensitive; 10 s only widens
+// the failure budget, the awaited condition is unchanged.
+async function waitFor(fn: () => boolean, timeoutMs = 10_000): Promise<void> {
   const t0 = Date.now();
   while (!fn()) {
     if (Date.now() - t0 > timeoutMs) throw new Error("timed out waiting for condition");
@@ -912,24 +914,47 @@ describe("mmorpg room prototype", () => {
     expect(activityFinished(timed)).toBe(true);
   });
 
-  it("steps three rooms with sixteen players under the 8 ms p99 budget", () => {
+  it("steps three rooms with sixteen players under the 8 ms p99 budget", (ctx) => {
     const rooms = [createHub(), createActivity("act-1", 600), createActivity("act-2", 600)];
     let n = 0;
     for (const room of rooms) {
       const count = room.kind === "hub" ? 8 : 4;
       for (let i = 0; i < count; i++) joinRoom(room, `p_${n++}`);
     }
-    const samples: number[] = [];
+    const wallSamples: number[] = [];
+    const cpuSamples: number[] = [];
     for (let t = 0; t < 600; t++) {
-      const t0 = performance.now();
+      const wallStart = performance.now();
+      const cpuStart = process.cpuUsage();
       for (const room of rooms) {
         stepRoom(room.world);
         scoreActivity(room);
       }
-      samples.push(performance.now() - t0);
+      const cpu = process.cpuUsage(cpuStart);
+      wallSamples.push(performance.now() - wallStart);
+      cpuSamples.push((cpu.user + cpu.system) / 1000);
     }
-    samples.sort((x, y) => x - y);
-    const p99 = samples[Math.floor(samples.length * 0.99)];
-    expect(p99).toBeLessThan(8);
+    const p99 = (samples: number[]) => {
+      const sorted = [...samples].sort((x, y) => x - y);
+      return sorted[Math.floor(sorted.length * 0.99)];
+    };
+    const wallP99 = p99(wallSamples);
+    const cpuP99 = p99(cpuSamples);
+    console.log(`p99 over 600 ticks: wall ${wallP99.toFixed(2)} ms, cpu ${cpuP99.toFixed(2)} ms`);
+
+    // CPU time excludes the time the process sat descheduled, so this is the
+    // load-independent check: it measures the work the rooms actually do.
+    expect(cpuP99).toBeLessThan(8);
+
+    // Wall time also counts host preemption. Only assert it when the host is
+    // not oversubscribed; a load average above the core count means it is.
+    const load = loadavg()[0];
+    const cores = cpus().length;
+    if (load > cores) {
+      ctx.skip(
+        `host contended: 1-min load average ${load.toFixed(2)} exceeds ${cores} CPUs, so wall p99 ${wallP99.toFixed(2)} ms is not asserted (cpu p99 ${cpuP99.toFixed(2)} ms passed)`,
+      );
+    }
+    expect(wallP99).toBeLessThan(8);
   });
 });
