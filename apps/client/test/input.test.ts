@@ -20,16 +20,16 @@ describe("input send policy", () => {
 type Listener = (event: never) => void;
 
 class FakeEventTarget {
-  private listeners = new Map<string, Listener[]>();
+  private listeners = new Map<string, Array<{ fn: Listener; signal?: AbortSignal }>>();
 
-  addEventListener(type: string, fn: Listener): void {
+  addEventListener(type: string, fn: Listener, options?: { signal?: AbortSignal }): void {
     const list = this.listeners.get(type) ?? [];
-    list.push(fn);
+    list.push({ fn, signal: options?.signal });
     this.listeners.set(type, list);
   }
 
   dispatch(type: string, event: unknown = {}): void {
-    for (const fn of this.listeners.get(type) ?? []) fn(event as never);
+    for (const { fn, signal } of this.listeners.get(type) ?? []) if (!signal?.aborted) fn(event as never);
   }
 }
 
@@ -81,6 +81,16 @@ describe("Keyboard held-key lifecycle", () => {
     const { win, keyboard } = fakeKeyboard();
     win.dispatch("keydown", { key: "ArrowLeft" });
     keyboard.clear();
+    expect(keyboard.dx()).toBe(0);
+  });
+
+  it("dispose stops listening, so a hot reload cannot double-apply input", () => {
+    const { win, keyboard } = fakeKeyboard();
+    win.dispatch("keydown", { key: "ArrowRight" });
+    expect(keyboard.dx()).toBe(1);
+    keyboard.dispose();
+    expect(keyboard.dx()).toBe(0);
+    win.dispatch("keydown", { key: "ArrowRight" }); // the aborted listener does not run
     expect(keyboard.dx()).toBe(0);
   });
 });
@@ -152,6 +162,17 @@ describe("PointerStick", () => {
     const rightClick = fakeStick();
     rightClick.target.dispatch("pointerdown", pointer({ button: 2 }));
     expect(rightClick.stick.active()).toBe(false);
+  });
+
+  it("dispose releases the pointer and stops listening", () => {
+    const { target, stick } = fakeStick();
+    target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+    target.dispatch("pointermove", pointer({ clientX: 40, clientY: 10 }));
+    expect(stick.dx()).toBeGreaterThan(0);
+    stick.dispose();
+    expect(stick.active()).toBe(false);
+    target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+    expect(stick.active()).toBe(false);
   });
 });
 

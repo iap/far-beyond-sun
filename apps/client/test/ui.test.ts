@@ -35,7 +35,7 @@ class FakeElement {
   readonly attributes: Record<string, string> = {};
   readonly style: Record<string, string> = {};
   readonly children: FakeElement[] = [];
-  readonly listeners = new Map<string, Listener[]>();
+  readonly listeners = new Map<string, Array<{ fn: Listener; signal?: AbortSignal }>>();
   parent: FakeElement | null = null;
   focusCount = 0;
 
@@ -46,9 +46,9 @@ class FakeElement {
     throw new Error("innerHTML assigned: untrusted text must go through textContent");
   }
 
-  addEventListener(type: string, fn: Listener): void {
+  addEventListener(type: string, fn: Listener, options?: { signal?: AbortSignal }): void {
     const list = this.listeners.get(type) ?? [];
-    list.push(fn);
+    list.push({ fn, signal: options?.signal });
     this.listeners.set(type, list);
   }
 
@@ -57,7 +57,7 @@ class FakeElement {
   }
 
   dispatch(type: string, event: unknown = {}): void {
-    for (const fn of this.listeners.get(type) ?? []) fn(event);
+    for (const { fn, signal } of this.listeners.get(type) ?? []) if (!signal?.aborted) fn(event);
   }
 
   append(...nodes: FakeElement[]): void {
@@ -256,6 +256,16 @@ describe("invite buttons", () => {
     const [accept, decline] = el("invites").children[0].children.slice(1);
     expect(accept.attributes["aria-label"]).toBe("Accept invite from p_2");
     expect(decline.attributes["aria-label"]).toBe("Decline invite from p_2");
+  });
+});
+
+describe("teardown", () => {
+  it("dispose removes its listeners (hot reload)", () => {
+    el("play").dispatch("click");
+    expect(intents.play).toHaveBeenCalledTimes(1);
+    ui.dispose();
+    el("play").dispatch("click");
+    expect(intents.play).toHaveBeenCalledTimes(1);
   });
 });
 
