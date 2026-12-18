@@ -29,6 +29,19 @@ flowchart LR
 Solid edges exist today. Dashed edges are proposed and gated on the playtest;
 the NPC actor does not exist yet, which is why it is drawn dashed.
 
+## Vocabulary
+
+- **Scope** is the container an interaction is confined to -- a room today.
+  Chat, invites and launches are scope-bound, not distance-bound.
+- **Range** is a maximum distance between two actors for one verb (melee 70
+  units, an enemy's attack range).
+- **Area** is a region that grants or denies an effect whoever is inside: the
+  beacon circle for scoring, the telegraph circle for a strike, body radii for
+  blocking, an aggro radius for noticing.
+
+A range is one way to define an area; not every area is a range, and scope is
+neither.
+
 ## Actors
 
 | Actor | Exists | Owned by | Notes |
