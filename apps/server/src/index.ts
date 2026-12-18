@@ -792,6 +792,16 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         fail(ws, "invalid_token", "session has no character");
         return undefined;
       }
+      // Grace resume is a recovery path for an owner that is offline. While a
+      // live connection owns the session, the holder of a rotated-away token
+      // must not take it over: binding it would evict the owner and `welcome`
+      // would hand the current token to the old one's holder. Refuse before any
+      // store write or socket bind; only the presenting socket is closed.
+      if (live?.ws !== undefined && live.session.token !== token) {
+        sendError(ws, "session_replaced", "another connection owns this session");
+        ws.close(4001, "session_replaced");
+        return undefined;
+      }
       // Rehydrate the runtime record (the presented token is the plaintext).
       rec = live ?? { session: { ...stored.session, token }, expiresAt: stored.expiresAt, createdAt: stored.createdAt };
       if (!live) sessionByPlayer.set(stored.session.playerId, rec);

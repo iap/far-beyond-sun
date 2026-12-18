@@ -261,6 +261,43 @@ describe("mmorpg room prototype", () => {
     expect(recovered.welcome.session.token).toBe(b.welcome.session.token);
   });
 
+  it("refuses a grace token while the owner's connection is live and never sends it the current token", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, tokenGraceMs: 5000, sessionTtlMs: 60_000 });
+    const a = await connect(server.port);
+    const oldToken = a.welcome.session.token;
+    a.ws.close();
+    await sleep(50);
+    const owner = await connect(server.port, oldToken); // rotates; oldToken enters grace
+    const currentToken = owner.welcome.session.token;
+    expect(currentToken).not.toBe(oldToken);
+
+    // A second socket presents the rotated-away token while the owner is live.
+    const messages: ServerMessage[] = [];
+    const intruder = new WebSocket(`ws://127.0.0.1:${server.port}`);
+    sockets.push(intruder);
+    const closed = new Promise<number>((resolve) => intruder.on("close", (code) => resolve(code)));
+    intruder.on("message", (data) => messages.push(JSON.parse(data.toString()) as ServerMessage));
+    await new Promise<void>((resolve) => intruder.on("open", resolve));
+    intruder.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello", token: oldToken }));
+
+    expect(await closed).toBe(4001);
+    expect(messages.some((m) => m.t === "error" && m.code === "session_replaced")).toBe(true);
+    // The current token is never handed to the holder of the old one.
+    expect(messages.some((m) => m.t === "welcome")).toBe(false);
+    expect(messages.some((m) => m.t === "welcome" && m.session.token === currentToken)).toBe(false);
+
+    // The owner's socket is untouched: still open, still authoritative, and it
+    // never saw a session_replaced error.
+    expect(owner.ws.readyState).toBe(WebSocket.OPEN);
+    expect(owner.messages.some((m) => m.t === "error" && m.code === "session_replaced")).toBe(false);
+    const me = owner.welcome.session.playerId;
+    owner.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 1, dx: 1, dy: 0 }));
+    await waitFor(() => latest(owner)?.ack[me] === 1);
+    // The grace row survived the refusal: it was neither consumed nor extended.
+    expect(store.listSessions().some((s) => s.tokenHash === hashToken(oldToken))).toBe(true);
+  });
+
   it("does not extend the grace window by reuse and expires it while the owner is live", async () => {
     const store = new InMemoryStore();
     server = await startServer({ port: 0, store, tokenGraceMs: 400, sweepIntervalMs: 25, sessionTtlMs: 60_000 });
@@ -270,10 +307,9 @@ describe("mmorpg room prototype", () => {
     a.ws.close();
     await sleep(50);
     const b = await connect(server.port, oldToken); // rotates; the old row enters grace
-    const currentToken = b.welcome.session.token;
 
-    const reused = await connect(server.port, oldToken); // within grace: reuse must not extend it
-    expect(reused.welcome.session.token).toBe(currentToken);
+    const reused = await connectExpectError(server.port, oldToken); // within grace, owner live: refused
+    expect(reused.code).toBe("session_replaced");
 
     // The grace row dies at its original deadline even though a connection is
     // live, and the character stays (the live session references it).
