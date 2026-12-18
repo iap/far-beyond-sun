@@ -32,6 +32,7 @@ class FakeElement {
   scrollTop = 0;
   scrollHeight = 0;
   readonly dataset: Record<string, string> = {};
+  readonly attributes: Record<string, string> = {};
   readonly style: Record<string, string> = {};
   readonly children: FakeElement[] = [];
   readonly listeners = new Map<string, Listener[]>();
@@ -49,6 +50,10 @@ class FakeElement {
     const list = this.listeners.get(type) ?? [];
     list.push(fn);
     this.listeners.set(type, list);
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes[name] = value;
   }
 
   dispatch(type: string, event: unknown = {}): void {
@@ -217,6 +222,40 @@ describe("group roster", () => {
     expect(el("group-info").hidden).toBe(false);
     ui.setScreen("activity");
     expect(el("group-info").hidden).toBe(true);
+  });
+});
+
+describe("objective strip", () => {
+  it("renders the formatted line and hides it when there is none", () => {
+    ui.setObjective({ mode: "Spar", clock: "1:24", detail: "Hold the beacon · holding" });
+    expect(el("hud-objective").hidden).toBe(false);
+    expect(el("objective-mode").textContent).toBe("Spar");
+    expect(el("objective-clock").textContent).toBe("1:24");
+    expect(el("objective-detail").textContent).toBe("Hold the beacon · holding");
+    ui.setObjective(undefined);
+    expect(el("hud-objective").hidden).toBe(true);
+  });
+});
+
+describe("health meter", () => {
+  it("exposes the value as a progressbar, not a live region", () => {
+    ui.setScreen("activity");
+    ui.setHp({ hp: 60, maxHp: 120 });
+    expect(el("hp").hidden).toBe(false);
+    expect(el("hp").attributes["aria-valuemax"]).toBe("120");
+    expect(el("hp").attributes["aria-valuenow"]).toBe("60");
+    expect(el("hp").attributes["aria-valuetext"]).toBe("60 of 120 health");
+    expect(el("hp-text").textContent).toBe("60 / 120");
+  });
+});
+
+describe("invite buttons", () => {
+  it("names the inviter in each button's accessible label", () => {
+    ui.setScreen("hub");
+    ui.setInvites([{ from: "p_2", to: "p_1" }], "p_1");
+    const [accept, decline] = el("invites").children[0].children.slice(1);
+    expect(accept.attributes["aria-label"]).toBe("Accept invite from p_2");
+    expect(decline.attributes["aria-label"]).toBe("Decline invite from p_2");
   });
 });
 

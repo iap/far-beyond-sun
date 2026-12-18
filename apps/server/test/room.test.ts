@@ -16,6 +16,7 @@ import {
   createHub,
   joinRoom,
   leaveRoom,
+  roomInfo,
   scoreActivity,
 } from "../src/rooms";
 
@@ -891,6 +892,12 @@ describe("mmorpg room prototype", () => {
     p.y = ARENA_CENTER;
     scoreActivity(room);
     expect(room.activity!.scores.get("p_1")).toBe(1);
+  });
+
+  it("carries the activity kind in RoomInfo for every activity, and none in the hub", () => {
+    expect(roomInfo(createHub()).activity).toBeUndefined();
+    expect(roomInfo(createActivity("act-s", 600, "spar")).activity).toBe("spar");
+    expect(roomInfo(createActivity("act-d", 600, "dungeon")).activity).toBe("dungeon");
   });
 
   it("the production dungeon uses the tuned encounter numbers", () => {

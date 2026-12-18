@@ -83,12 +83,16 @@ function validEnemies(value: unknown): EnemySnapshot[] {
     if (!isRecord(e) || typeof e.id !== "string" || typeof e.kind !== "string" || !isFiniteNumber(e.x) || !isFiniteNumber(e.y) || !isFiniteNumber(e.hp)) {
       continue;
     }
+    // A malformed ceiling falls back to the current hp (a full bar) rather
+    // than dropping a live enemy: hp is the number the fight depends on, and
+    // a non-positive ceiling must never hide it.
+    const maxHp = isFiniteNumber(e.maxHp) && e.maxHp > 0 ? e.maxHp : e.hp;
     // A malformed telegraph is dropped, never trusted: the renderer reads it.
     const strike =
       isRecord(e.strike) && isFiniteNumber(e.strike.x) && isFiniteNumber(e.strike.y) && isFiniteNumber(e.strike.atTick)
         ? { x: e.strike.x, y: e.strike.y, atTick: e.strike.atTick }
         : undefined;
-    enemies.push({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp, ...(strike ? { strike } : {}) });
+    enemies.push({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp, maxHp, ...(strike ? { strike } : {}) });
   }
   return enemies;
 }
@@ -309,6 +313,7 @@ export class RoomClient {
         players: validIdList(msg.room.players),
         groups: validGroups(msg.room.groups),
         invites: validInvites(msg.room.invites),
+        ...(typeof msg.room.activity === "string" ? { activity: msg.room.activity } : {}),
         ...(isFiniteNumber(msg.room.endsAtTick) ? { endsAtTick: msg.room.endsAtTick } : {}),
         ...(beacon ? { beacon } : {}),
       };

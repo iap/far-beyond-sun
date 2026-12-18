@@ -4,7 +4,8 @@ import { RoomClient, type RoomSnapshot } from "./net";
 import { LocalPredictor, percentile } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
-import { Ui, formatClock } from "./ui";
+import { Ui } from "./ui";
+import { objectiveFor, inBeacon } from "./objective";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 const params = new URLSearchParams(location.search);
@@ -30,7 +31,6 @@ let me: string | undefined;
 let characterName = "";
 let status = "";
 let room: RoomInfo | undefined;
-let launchKind = "Arena";
 let entered = false;
 /** The newest authoritative snapshot: attack targeting and the hp readout. */
 let last: RoomSnapshot | undefined;
@@ -76,10 +76,7 @@ const ui = new Ui({
   },
   retry: () => location.reload(),
   invite: (target) => client.sendGroup(target),
-  launch: (activity) => {
-    launchKind = activity === "dungeon" ? "Dungeon" : "Spar";
-    client.sendLaunch(activity);
-  },
+  launch: (activity) => client.sendLaunch(activity),
   accept: (from) => client.sendGroupAccept(from),
   decline: (from) => client.sendGroupDecline(from),
   chat: (text) => client.sendChat(text),
@@ -95,17 +92,26 @@ const ui = new Ui({
   },
 });
 
-function clockText(): string {
-  const ends = room?.endsAtTick;
-  const tick = last?.tick;
-  if (ends === undefined || tick === undefined) return "--:--";
-  return formatClock((ends - tick) / TICK_HZ);
-}
-
-/** Recompute the two HUD fields from state; cheap no-ops when nothing changed. */
+/**
+ * Recompute the HUD from state; cheap no-ops when nothing changed. The clock
+ * lives in the objective strip (top centre), not in the room label.
+ */
 function syncHud(): void {
-  const place = room?.kind === "activity" ? `${launchKind} · ${clockText()}` : room ? "The Hub" : "connecting…";
+  const place = room?.kind === "activity" ? (room.activity ?? "Activity") : room ? "The Hub" : "connecting…";
   ui.setIdentity(characterName || me || "", status ? `${place} · ${status}` : place);
+  const mine = last?.players.find((p) => p.id === me);
+  // Client-side only: whether the local hero stands in the beacon (spar).
+  const beaconState = inBeacon(mine, room?.beacon);
+  ui.setObjective(
+    objectiveFor({
+      activity: room?.activity,
+      endsAtTick: room?.endsAtTick,
+      tick: last?.tick,
+      hz: TICK_HZ,
+      inBeacon: beaconState,
+      enemies: last?.enemies ?? [],
+    }),
+  );
 }
 
 const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {

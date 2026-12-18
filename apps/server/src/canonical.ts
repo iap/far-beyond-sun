@@ -33,9 +33,12 @@ export function canonicalJson(value: unknown): string {
 }
 
 /**
- * A snapshot hash that does not depend on Map iteration order: players are
- * sorted by id before serialization, so a reordered broadcast cannot hide (or
- * fake) a divergence.
+ * A snapshot hash that does not depend on Map iteration order: players and
+ * enemies are sorted by id before serialization, so a reordered broadcast
+ * cannot hide (or fake) a divergence. Every field of the broadcast objects is
+ * hashed -- an enemy's `maxHp` and telegraphed `strike` included -- so the hash
+ * covers exactly what clients receive instead of a hand-picked projection that
+ * could drift from the wire shape.
  */
 export function hashSnapshot(s: Snapshot): string {
   const byId = <T extends { id: string }>(list: T[]): T[] => [...list].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

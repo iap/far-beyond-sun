@@ -235,7 +235,7 @@ describe("RoomClient malformed server messages", () => {
         v: PROTOCOL_VERSION,
         t: "room",
         tick: 3,
-        room: { id: "hub-1", kind: "weird", players: ["p_1", 42], groups: null, invites: "garbage", beacon: { x: "no" } },
+        room: { id: "hub-1", kind: "weird", activity: 42, players: ["p_1", 42], groups: null, invites: "garbage", beacon: { x: "no" } },
         snapshot: { tick: 3, players: [{ id: "p_1", x: 1, y: 2 }] },
       }),
     ).not.toThrow();
@@ -246,6 +246,22 @@ describe("RoomClient malformed server messages", () => {
     expect(roomArg.groups).toEqual([]);
     expect(roomArg.invites).toEqual([]);
     expect(roomArg.beacon).toBeUndefined();
+    expect(roomArg.activity).toBeUndefined(); // a non-string kind is dropped, not coerced
+  });
+
+  it("keeps the activity kind on a room message so the HUD can title it", () => {
+    const { ws } = connectAndWelcome();
+    vi.clearAllMocks();
+    ws.simulateMessage({
+      v: PROTOCOL_VERSION,
+      t: "room",
+      tick: 3,
+      room: { id: "act-1", kind: "activity", activity: "spar", players: [], groups: [], invites: [] },
+      snapshot: { tick: 3, players: [] },
+    });
+    expect(handlers.onRoom).toHaveBeenCalledTimes(1);
+    const roomArg = (handlers.onRoom.mock.calls[0] as [RoomInfo])[0];
+    expect(roomArg.activity).toBe("spar");
   });
 
   it("sanitises enemies in snapshots instead of trusting them", () => {
@@ -257,8 +273,11 @@ describe("RoomClient malformed server messages", () => {
       tick: 5,
       players: [{ id: "p_1", x: 10, y: 20, hp: 100, maxHp: 100 }],
       enemies: [
-        { id: "e_1", kind: "husk", x: 1, y: 2, hp: 50, strike: { x: 3, y: 4, atTick: 99 } },
-        { id: "e_2", kind: "husk", x: 5, y: 6, hp: 40, strike: { x: "no", y: 4, atTick: 99 } },
+        { id: "e_1", kind: "husk", x: 1, y: 2, hp: 50, maxHp: 100, strike: { x: 3, y: 4, atTick: 99 } },
+        { id: "e_2", kind: "husk", x: 5, y: 6, hp: 40, maxHp: "no", strike: { x: "no", y: 4, atTick: 99 } },
+        { id: "e_3", kind: "husk", x: 7, y: 8, hp: 30 }, // no maxHp field at all
+        { id: "e_4", kind: "husk", x: 9, y: 10, hp: Number.NaN, maxHp: 10 }, // hp is the must-have
+        { id: "e_5", kind: "husk", x: 11, y: 12, hp: 25, maxHp: 0 }, // a zero ceiling must not hide hp
         { id: 7, kind: "husk" },
         null,
       ],
@@ -267,8 +286,11 @@ describe("RoomClient malformed server messages", () => {
     expect(handlers.onSnapshot).toHaveBeenCalledTimes(1);
     const snapshot = (handlers.onSnapshot.mock.calls[0] as [{ enemies: unknown[] }])[0];
     expect(snapshot.enemies).toEqual([
-      { id: "e_1", kind: "husk", x: 1, y: 2, hp: 50, strike: { x: 3, y: 4, atTick: 99 } },
-      { id: "e_2", kind: "husk", x: 5, y: 6, hp: 40 }, // malformed strike dropped, enemy kept
+      { id: "e_1", kind: "husk", x: 1, y: 2, hp: 50, maxHp: 100, strike: { x: 3, y: 4, atTick: 99 } },
+      // Malformed strike and maxHp are dropped/fall back; the enemy is kept.
+      { id: "e_2", kind: "husk", x: 5, y: 6, hp: 40, maxHp: 40 },
+      { id: "e_3", kind: "husk", x: 7, y: 8, hp: 30, maxHp: 30 }, // missing ceiling falls back to hp, never dropped
+      { id: "e_5", kind: "husk", x: 11, y: 12, hp: 25, maxHp: 25 }, // zero ceiling falls back to hp too
     ]);
   });
 

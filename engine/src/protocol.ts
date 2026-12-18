@@ -17,8 +17,12 @@
  *
  * v6 exposes an enemy's telegraphed strike (locked point and landing tick) so
  * a client can draw the warning it must dodge.
+ *
+ * v7 adds the activity HUD fields: `RoomInfo.activity` names the running
+ * activity kind, and enemy snapshots carry `maxHp` so an enemy bar can show a
+ * fraction instead of a raw number.
  */
-export const PROTOCOL_VERSION = 6 as const;
+export const PROTOCOL_VERSION = 7 as const;
 
 /** Server-issued identifiers. Never key anything by a client-supplied string. */
 export type PlayerId = string;
@@ -43,6 +47,8 @@ export interface EnemySnapshot {
   x: number;
   y: number;
   hp: number;
+  /** Hit-point ceiling, so the bar's fraction is (hp / maxHp). */
+  maxHp: number;
   /** Present while a strike winds up: the locked danger point and when it lands. */
   strike?: { x: number; y: number; atTick: number };
 }
@@ -75,6 +81,8 @@ export interface RoomInfo {
   groups: PlayerId[][];
   /** Pending group invites; a player joins a group only by accepting one. */
   invites: { from: PlayerId; to: PlayerId }[];
+  /** Activities only: the activity kind (e.g. "spar", "dungeon"). */
+  activity?: string;
   /** Activities only: the tick at which the activity ends. */
   endsAtTick?: number;
   /** Activities only: the objective area, so the client does not duplicate its radius. */
