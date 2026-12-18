@@ -15,15 +15,15 @@ send intent only.
   the world-layer `Store` (`src/store.ts`): in-memory by default, durable in
   SQLite when `dataFile`/`DATA_FILE` is set (ADR 0003).
 - Runs a hub where players meet, group (an invite the other player accepts),
-  chat, and up to two activity rooms (`spar`: hold the beacon) with launch and
-  return. A player who returns to a full hub waits in the finished room until
-  a slot frees.
+  chat, and up to two activity rooms (`spar`: hold the beacon; `dungeon`:
+  clear the encounter) with launch and return. A player who returns to a
+  full hub waits in the finished room until a slot frees.
 - Runs the shared deterministic step from `@far-beyond-the-sun/engine` at
   60 Hz and broadcasts snapshots at 20 Hz.
-- Records applied commands per room: world commands (`join`/`leave`/`input`)
-  replay exactly, activity outcomes are reproduced from `activity_created`/
-  `activity_result` events, and social commands (`chat`, group, `launch`) are
-  recorded for audit only (see Replay).
+- Records applied commands per room: world commands
+  (`join`/`leave`/`input`/`power`/`attack`) replay exactly, activity outcomes
+  are reproduced from `activity_created`/`activity_result` events, and social
+  commands (`chat`, group, `launch`) are recorded for audit only (see Replay).
 
 ## What it does not do
 
@@ -38,32 +38,35 @@ send intent only.
 - Absolute lifetime is capped (`MAX_SESSION_AGE_MS`, default 30 days) but
   enforced on resume and in the sweep: a continuously connected client is not
   cut mid-stream, it expires at its next hello.
-- One activity kind only, and no delta compression or interest management.
+- Two activity kinds (`spar`, `dungeon`), and no delta compression or
+  interest management.
   (The client does predict its own player locally and reconciles on ack.)
 - No TLS: put it behind a proxy for `wss` in production.
 
 ## Protocol
 
-The first client message is `{ v: 3, t: "hello", token? }`. The server answers
+The first client message is `{ v: 6, t: "hello", token? }`. The server answers
 with `welcome` carrying `session { token, playerId, characterId, roomId }` and
 the character, then a `room` message and the room's recent chat. Later client
 messages are `input { seq, dx, dy }`, `chat { text }`, `group { with }` (an
-invite), `group_accept { from }`, `group_decline { from }`, `launch { activity }`
-and `ping { ts }`; the server sends `room { room, tick, snapshot }` (RoomInfo
-carries players, groups, pending invites and the activity beacon),
-`snapshot { tick, players, ack }`, `chat { from, text, tick }`,
-`result { activity, won, xp, score, character }`, `pong` and `error { code }`.
+invite), `group_accept { from }`, `group_decline { from }`, `launch { activity }`,
+`attack { target }` and `ping { ts }`; the server sends
+`room { room, tick, snapshot }` (RoomInfo carries players, groups, pending
+invites, and the activity's end tick and beacon -- the beacon is only the
+spar's), `snapshot { tick, players, enemies, ack }`,
+`chat { from, text, tick }`, `result { activity, won, xp, score, character }`,
+`pong` and `error { code, message }`.
 The token is a bearer secret: never log it, never put it in a URL.
 
 ## Replay
 
 The server records applied commands with the room tick in each room's log
-(`src/command-log.ts`): world commands (`join`, `leave`, `input`) are
-re-executed by `src/replay.ts`, activity `created`/`result` events reproduce
-scores, winner and xp awards, and `chat`/group/`launch` events are audit-only
-(replay does not rebuild social state from them). Logs rotate at a tick
-checkpoint past their event or byte bound (`base`: tick, spawn slot, player
-states),
+(`src/command-log.ts`): world commands (`join`, `leave`, `input`, `power`,
+`attack`) are re-executed by `src/replay.ts`, activity `created`/`result`
+events reproduce scores, winner and xp awards, and `chat`/group/`launch` events
+are audit-only (replay does not rebuild social state from them). Logs rotate at
+a tick checkpoint past their event or byte bound (`base`: tick, spawn slot,
+player and enemy states),
 so memory stays bounded and a rotated segment still replays exactly from its
 checkpoint; malformed segments (out-of-order or future events) are refused.
 `src/canonical.ts` hashes snapshots with sorted keys and sorted player ids,

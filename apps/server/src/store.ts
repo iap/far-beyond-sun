@@ -33,7 +33,10 @@ export interface Store {
   loadCharacter(id: CharacterId): Character | undefined;
   saveCharacter(character: Character): void;
   deleteCharacter(id: CharacterId): void;
-  /** `createdAt` defaults to now; rotation must pass the original value. */
+  /**
+   * `createdAt` defaults to now; on conflict with a stored hash the stored
+   * value wins, so rotation can never restart the absolute lifetime.
+   */
   createSession(tokenHash: string, session: Session, expiresAt: number, createdAt?: number): void;
   findSession(tokenHash: string): StoredSession | undefined;
   /** Refresh expiry and room hint at a boundary (hello, move, disconnect). */
@@ -177,7 +180,10 @@ export class InMemoryStore implements Store {
   }
 
   createSession(tokenHash: string, session: Session, expiresAt: number, createdAt: number = Date.now()): void {
-    this.sessions.set(tokenHash, { session: blankToken(session), expiresAt, createdAt });
+    // createdAt anchors the absolute age cap: re-creating a session for a
+    // stored hash keeps the original lifetime instead of restarting it.
+    const existing = this.sessions.get(tokenHash);
+    this.sessions.set(tokenHash, { session: blankToken(session), expiresAt, createdAt: existing?.createdAt ?? createdAt });
   }
 
   findSession(tokenHash: string): StoredSession | undefined {
@@ -364,7 +370,9 @@ export class SqliteStore implements Store {
   createSession(tokenHash: string, session: Session, expiresAt: number, createdAt: number = Date.now()): void {
     this.db
       .prepare(
-        "INSERT INTO sessions (token_hash, data, expires_at, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(token_hash) DO UPDATE SET data = excluded.data, expires_at = excluded.expires_at, created_at = excluded.created_at",
+        // On conflict keep the stored created_at: it anchors the absolute age
+        // cap, so a rotation that forgets the original value cannot restart it.
+        "INSERT INTO sessions (token_hash, data, expires_at, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(token_hash) DO UPDATE SET data = excluded.data, expires_at = excluded.expires_at, created_at = sessions.created_at",
       )
       .run(tokenHash, JSON.stringify(blankToken(session)), expiresAt, createdAt);
   }

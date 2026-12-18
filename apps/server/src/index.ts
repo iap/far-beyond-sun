@@ -365,7 +365,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   function applyPower(room: Room, rec: SessionRecord): void {
     const stats = rec.stats;
     if (!stats) return;
-    setPlayerPower(room.world, rec.session.playerId, { maxHp: stats.hp, damage: stats.damage });
+    if (!setPlayerPower(room.world, rec.session.playerId, { maxHp: stats.hp, damage: stats.damage })) return;
+    // The log must carry power too: a join after the checkpoint would replay
+    // with default stats, and since melee damage against enemies comes from
+    // the character, the replayed fight would diverge from the live one.
+    record(room.log, { tick: room.world.tick, type: "power", player: rec.session.playerId, maxHp: stats.hp, damage: stats.damage });
   }
 
   function sendRoom(ws: WebSocket, room: Room): void {
@@ -786,6 +790,16 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         store.revokeSession(hashToken(token));
         if (live && live.ws === undefined) sessionByPlayer.delete(stored.session.playerId);
         fail(ws, "invalid_token", "session has no character");
+        return undefined;
+      }
+      // Grace resume is a recovery path for an owner that is offline. While a
+      // live connection owns the session, the holder of a rotated-away token
+      // must not take it over: binding it would evict the owner and `welcome`
+      // would hand the current token to the old one's holder. Refuse before any
+      // store write or socket bind; only the presenting socket is closed.
+      if (live?.ws !== undefined && live.session.token !== token) {
+        sendError(ws, "session_replaced", "another connection owns this session");
+        ws.close(4001, "session_replaced");
         return undefined;
       }
       // Rehydrate the runtime record (the presented token is the plaintext).

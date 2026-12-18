@@ -1,11 +1,24 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
-import { PROTOCOL_VERSION, TICK_HZ, addPlayer, createRoom, setDirection, snapshot, spawnEnemy, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
+import {
+  PROTOCOL_VERSION,
+  TICK_HZ,
+  DUNGEON_CONTENT,
+  addPlayer,
+  attack,
+  createRoom,
+  setDirection,
+  setPlayerPower,
+  snapshot,
+  spawnEnemy,
+  stepRoom,
+  type ServerMessage,
+} from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "../src/canonical";
 import { createCommandLog, record, rotateCommandLog, SIM_TAG } from "../src/command-log";
 import { replay } from "../src/replay";
-import { createHub, joinRoom, maybeRotateRoomLog } from "../src/rooms";
+import { createActivity, createHub, joinRoom, maybeRotateRoomLog } from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
@@ -168,6 +181,50 @@ describe("command-log replay", () => {
     for (const [tick, hash] of broadcasts) expect(result.broadcastHashes.get(tick)).toBe(hash);
   });
 
+  it("records character power when a player enters an activity", async () => {
+    server = await startServer({ port: 0, activityTicks: 600 });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => server!.commandLog("act-1") !== undefined);
+    const frozen = server!.commandLog("act-1")!;
+    // Without this event a join after the checkpoint replays with default
+    // stats, and PvE damage (which comes from the character) diverges.
+    expect(frozen.log.events.find((e) => e.type === "power")).toMatchObject({ player: a.welcome.session.playerId, maxHp: 100, damage: 25 });
+    expect(replay(frozen.log, frozen.finalTick).finalHash).toBe(hashSnapshot(frozen.finalSnapshot));
+  });
+
+  it("replays character power as a world command", () => {
+    const enemy = {
+      id: "e_1",
+      kind: "husk",
+      x: 480,
+      y: 500,
+      hp: 500,
+      maxHp: 500,
+      speed: 0,
+      damage: 0,
+      aggroRadius: 0,
+      attackRange: 0,
+      attackCooldownTicks: 60,
+      lastAttackTick: -60,
+    };
+    const log = createCommandLog();
+    log.base = { tick: 0, nextSlot: 0, players: [], enemies: [enemy] };
+    record(log, { tick: 0, type: "join", player: "p_a" });
+    record(log, { tick: 0, type: "power", player: "p_a", maxHp: 120, damage: 60 });
+    record(log, { tick: 0, type: "attack", player: "p_a", target: "e_1" });
+
+    // The same commands applied directly: 60 damage leaves the husk at 440,
+    // the default 25 would leave 475, so the hash binds the power event.
+    const live = createRoom();
+    live.enemies.set(enemy.id, { ...enemy });
+    addPlayer(live, "p_a");
+    setPlayerPower(live, "p_a", { maxHp: 120, damage: 60 });
+    expect(attack(live, "p_a", "e_1")).toBe(true);
+    expect(live.enemies.get("e_1")!.hp).toBe(440);
+    expect(replay(log, 0).finalHash).toBe(hashSnapshot(snapshot(live)));
+  });
+
   it("refuses stale, mismatched or pre-checkpoint logs", () => {
     const log = createCommandLog();
     record(log, { tick: 0, type: "join", player: "p_1" });
@@ -227,6 +284,36 @@ describe("command-log replay", () => {
       expect(result.broadcastHashes.get(tick)).toBe(hash);
     }
     expect(result.broadcastHashes.has(1)).toBe(false); // segment starts at the checkpoint
+  });
+
+  it("replays a dungeon activity exactly from its seeded genesis checkpoint", () => {
+    // Low husk hp keeps the kill case cheap: the first landed hit removes one.
+    const room = createActivity("act-1", 300, "dungeon", { ...DUNGEON_CONTENT, huskHp: 25 });
+    joinRoom(room, "p_1");
+
+    const broadcasts = new Map<number, string>();
+    const step = (): void => {
+      stepRoom(room.world);
+      broadcasts.set(room.world.tick, hashSnapshot(snapshot(room.world)));
+    };
+
+    // Enemies aggro and close in; record the attack only when it landed, as the server does.
+    let attacked = false;
+    for (let i = 0; i < 120 && !attacked; i++) {
+      step();
+      if (attack(room.world, "p_1", "e_husk_1")) {
+        record(room.log, { tick: room.world.tick, type: "attack", player: "p_1", target: "e_husk_1" });
+        attacked = true;
+      }
+    }
+    expect(attacked).toBe(true);
+    expect(room.world.enemies.has("e_husk_1")).toBe(false);
+    for (let i = 0; i < 10; i++) step();
+
+    const result = replay(room.log, room.world.tick);
+    expect(result.finalHash).toBe(hashSnapshot(snapshot(room.world)));
+    expect(broadcasts.size).toBeGreaterThan(0);
+    for (const [tick, hash] of broadcasts) expect(result.broadcastHashes.get(tick)).toBe(hash);
   });
 
   it("rotates a live room log through the rooms helper", () => {

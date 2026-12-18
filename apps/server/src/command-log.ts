@@ -14,7 +14,7 @@ export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 /**
  * One applied command in a room. Rejected input is not recorded.
  *
- * `join`/`leave`/`input` are the world commands replay re-executes.
+ * `join`/`leave`/`input`/`power` are the world commands replay re-executes.
  * `activity_created`/`activity_result` make activity outcomes (scores,
  * winner, xp awards) reproducible from the log. `chat`/`group`/`launch`
  * and friends are recorded for audit only — replay does not rebuild social
@@ -24,6 +24,7 @@ export type LogInput =
   | { tick: number; type: "join"; player: PlayerId }
   | { tick: number; type: "leave"; player: PlayerId }
   | { tick: number; type: "input"; player: PlayerId; seq: number; dx: number; dy: number }
+  | { tick: number; type: "power"; player: PlayerId; maxHp: number; damage: number }
   | { tick: number; type: "attack"; player: PlayerId; target: string }
   | { tick: number; type: "activity_created"; activity: string; endsAtTick: number }
   | {
@@ -148,17 +149,12 @@ export function record(log: CommandLog, input: LogInput): void {
 }
 
 /**
- * Fold everything up to the world's current tick into the checkpoint and drop
- * those events, keeping only events at or after the checkpoint tick (events
- * recorded at tick T apply after tick T's broadcast, so they belong to the
- * new segment). Callers must invoke this at a tick boundary — after the
- * broadcast for `world.tick`, before anything else records at that tick —
- * which is where the server's tick loop calls it.
- *
- * Returns false (and changes nothing) while the log is below its bound.
+ * The checkpoint describing `world` right now: every player and enemy with the
+ * fields replay rebuilds them from, plus the tick and next spawn slot. Genesis
+ * logs and rotated logs both seed their base through this one function so the
+ * two shapes cannot drift.
  */
-export function rotateCommandLog(log: CommandLog, world: RoomState): boolean {
-  if (log.events.length < log.maxEvents && log.bytes < log.maxBytes) return false;
+export function checkpointOf(world: RoomState): LogBase {
   const players: LogBasePlayer[] = [...world.players.values()]
     .map((p) => ({
       id: p.id,
@@ -193,7 +189,22 @@ export function rotateCommandLog(log: CommandLog, world: RoomState): boolean {
       ...(e.strikeY !== undefined ? { strikeY: e.strikeY } : {}),
     }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  log.base = { tick: world.tick, nextSlot: world.nextSlot, players, enemies };
+  return { tick: world.tick, nextSlot: world.nextSlot, players, enemies };
+}
+
+/**
+ * Fold everything up to the world's current tick into the checkpoint and drop
+ * those events, keeping only events at or after the checkpoint tick (events
+ * recorded at tick T apply after tick T's broadcast, so they belong to the
+ * new segment). Callers must invoke this at a tick boundary — after the
+ * broadcast for `world.tick`, before anything else records at that tick —
+ * which is where the server's tick loop calls it.
+ *
+ * Returns false (and changes nothing) while the log is below its bound.
+ */
+export function rotateCommandLog(log: CommandLog, world: RoomState): boolean {
+  if (log.events.length < log.maxEvents && log.bytes < log.maxBytes) return false;
+  log.base = checkpointOf(world);
   log.events = log.events.filter((e) => e.tick >= world.tick).map((e, index) => ({ ...e, index }));
   // Recompute exactly from what is kept: the running estimate is approximate.
   log.bytes = log.events.reduce((sum, e) => sum + eventWeight(e), 0);

@@ -1,4 +1,15 @@
-import { TICK_HZ, addPlayer, attack, createRoom, removePlayer, setDirection, snapshot, stepRoom, type PlayerId } from "@far-beyond-the-sun/engine";
+import {
+  TICK_HZ,
+  addPlayer,
+  attack,
+  createRoom,
+  removePlayer,
+  setDirection,
+  setPlayerPower,
+  snapshot,
+  stepRoom,
+  type PlayerId,
+} from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "./canonical";
 import { LOG_VERSION, SIM_TAG, type CommandLog, type LogEvent } from "./command-log";
 
@@ -27,7 +38,7 @@ export interface ReplayResult {
  *
  * Events recorded at tick T were applied after the broadcast for T and before
  * the step to T+1, so replay applies them in that same order. World commands
- * (`join`/`leave`/`input`) are re-executed; `activity_result` outcomes are
+ * (`join`/`leave`/`input`/`power`) are re-executed; `activity_result` outcomes are
  * reproduced from the recorded created/result pair; `chat`/group/`launch`
  * events are audit-only and do not affect world state. The log is
  * tick-indexed: wall-clock pacing and catch-up steps are deliberately not
@@ -200,6 +211,7 @@ function apply(room: ReturnType<typeof createRoom>, event: LogEvent): void {
   if (event.type === "join") addPlayer(room, event.player);
   else if (event.type === "leave") removePlayer(room, event.player);
   else if (event.type === "input") setDirection(room, event.player, event.dx, event.dy);
+  else if (event.type === "power") setPlayerPower(room, event.player, { maxHp: event.maxHp, damage: event.damage });
   else if (event.type === "attack") attack(room, event.player, event.target);
   // activity_*, chat, group*, launch: audit-only, no world effect to replay.
 }

@@ -1,12 +1,16 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
 import { ATTACK_RANGE, TICK_HZ, type RoomInfo } from "@far-beyond-the-sun/engine";
 import { RoomClient, type RoomSnapshot } from "./net";
-import { LocalPredictor } from "./predict";
+import { LocalPredictor, percentile } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
 import { Ui, formatClock } from "./ui";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
+const params = new URLSearchParams(location.search);
+const debugEnabled = params.has("debug");
+/** Without prediction the local hero renders from the snapshot: measure the real latency. */
+const noPredict = params.has("nopredict");
 
 const platform = createPlatform();
 // Start the handshake now (identity arrives during load) but never block the
@@ -30,6 +34,10 @@ let launchKind = "Arena";
 let entered = false;
 /** The newest authoritative snapshot: attack targeting and the hp readout. */
 let last: RoomSnapshot | undefined;
+/** Input-to-visual samples (ms): send time of an acked input to the frame that renders it. */
+const latencySamples: number[] = [];
+/** Sent time of the newest acknowledged input, consumed by the next frame. */
+let pendingVisualAt: number | undefined;
 
 // WebGL has no fallback in three (r187 is WebGL2-only): a construction
 // failure must degrade to a readable note with the network alive, never
@@ -135,10 +143,15 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
       // ack may be absent on room snapshots ({}): only reconcile when the
       // server actually acknowledged inputs in this snapshot.
       if (mine && me in snapshot.ack) {
-        predictor.onSnapshot(mine.x, mine.y, snapshot.ack[me], snapshot.receivedAt);
+        if (!noPredict) predictor.onSnapshot(mine.x, mine.y, snapshot.ack[me], snapshot.receivedAt);
         const sent = sentAt.get(snapshot.ack[me]);
         if (sent !== undefined) {
           lastRtt = Math.round(snapshot.receivedAt - sent);
+          // The next frame renders this acknowledged position only in
+          // ?nopredict (the local hero is drawn from the snapshot there); with
+          // prediction the hero already moved, so a sample would not be the
+          // criterion's input-to-visual number.
+          if (noPredict) pendingVisualAt = sent;
           for (const seq of sentAt.keys()) if (seq <= snapshot.ack[me]) sentAt.delete(seq);
         }
       }
@@ -211,8 +224,8 @@ let lastRtt: number | undefined;
 function releaseInput(): void {
   const now = performance.now();
   const seq = client.sendInput(0, 0);
-  if (seq !== undefined) predictor.onSent(seq, 0, 0, now);
-  predictor.stop(now);
+  if (seq !== undefined && !noPredict) predictor.onSent(seq, 0, 0, now);
+  if (!noPredict) predictor.stop(now);
   keyboard.clear();
   stick.release();
   // On resume a still-held key resends once, cleanly.
@@ -237,8 +250,6 @@ platform.onMute((muted) => {
   if (muted) syncHud();
 });
 
-const debugEnabled = new URLSearchParams(location.search).has("debug");
-
 function frame(now: number): void {
   // Schedule the next frame first: one exception anywhere below must never
   // freeze the loop permanently.
@@ -254,10 +265,11 @@ function frame(now: number): void {
     const padActive = pad.dx !== 0 || pad.dy !== 0;
     const dx = typing || paused ? 0 : stick.active() ? stick.dx() : padActive ? pad.dx : keyboard.dx();
     const dy = typing || paused ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
+    const mineNow = last?.players.find((p) => p.id === me);
     if (!paused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
       const seq = client.sendInput(dx, dy);
       if (seq !== undefined) {
-        predictor.onSent(seq, dx, dy, now);
+        if (!noPredict) predictor.onSent(seq, dx, dy, now);
         sentAt.set(seq, now);
         if (sentAt.size > 64) sentAt.delete(sentAt.keys().next().value!);
       }
@@ -265,18 +277,31 @@ function frame(now: number): void {
       lastDx = dx;
       lastDy = dy;
     }
-    renderer?.update(now, me, predictor.advance(now));
+    // In ?nopredict the local hero is drawn from the latest snapshot, not the
+    // 100 ms interpolation target, so an acknowledged input is visible on the
+    // next frame and the latency sample matches what the player saw.
+    renderer?.update(now, me, noPredict ? (mineNow ? { x: mineNow.x, y: mineNow.y } : undefined) : predictor.advance(now));
+    if (pendingVisualAt !== undefined) {
+      // A sample spanning a backgrounded tab is not a rendered wait.
+      if (now - pendingVisualAt < 2000) {
+        latencySamples.push(now - pendingVisualAt);
+        if (latencySamples.length > 300) latencySamples.shift();
+      }
+      pendingVisualAt = undefined;
+    }
     platform.ready(); // first playable frame drawn; the adapter forwards once
     if (debugEnabled) {
       const mine = last?.players.find((p) => p.id === me);
       const hp = mine ? ` · hp ${mine.hp}/${mine.maxHp}` : "";
       const player = platform.player();
       const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
-      // Kill criterion 2: share of reconciliations the player could see.
+      // Kill criterion 2: the rollback share is over FRAMES (20 Hz snapshots
+      // against rAF), and the latency p95 is the no-prediction branch.
       const rb = predictor.stats();
-      const rbPct = rb.reconciliations === 0 ? "0.0" : ((rb.rollbacks / rb.reconciliations) * 100).toFixed(1);
+      const rbPct = rb.frames === 0 ? "0.0" : ((rb.rollbacks / rb.frames) * 100).toFixed(1);
+      const latP95 = percentile(latencySamples, 0.95);
       ui.setDebug(
-        `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view" : ""}${hostPaused ? " · host-paused" : ""}${lastRtt !== undefined ? ` · rtt ${lastRtt}ms` : ""} · rb ${rb.rollbacks}/${rb.reconciliations} (${rbPct}%) · max rb ${rb.maxCorrection.toFixed(1)}u`,
+        `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view" : ""}${hostPaused ? " · host-paused" : ""}${lastRtt !== undefined ? ` · rtt ${lastRtt}ms` : ""}${noPredict ? " · nopredict" : ""} · rb ${rb.rollbacks}/${rb.frames} frames (${rbPct}%) · max rb ${rb.maxCorrection.toFixed(1)}u · lat p95 ${latP95 === undefined ? "--" : `${latP95.toFixed(0)}ms (${latencySamples.length})`}`,
       );
     }
   } catch (error) {

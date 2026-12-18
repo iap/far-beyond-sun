@@ -76,11 +76,18 @@ Each session (repeat until 10 sessions are logged):
      invite in the HUD.
   4. Launch one spar together and play it to the result screen.
   5. Stop the stopwatch at the first result. Write the time down.
-  6. Return to the hub. Launch one dungeon together and play it out.
+  6. Click Continue on the spar result dialog, confirm you are back in the
+     hub, then invite each other again (launching consumed the group) and
+     launch one dungeon together; play it out.
   7. Before logging out, note whether a second activity was launched.
-  8. During both activities, read the ?debug HUD: the rollback readout and the
-     RTT. Write down the worst values each tester saw.
-  9. Log out (close the tab) and fill one row of the session table.
+  8. During both activities, read the ?debug HUD: the rollback frame share
+     (`rb <rollbacks>/<frames> frames (<pct>%)`) and the RTT. Write down the
+     worst values each tester saw.
+  9. Open a third tab at http://localhost:5173?debug&nopredict, move for about
+     30 seconds, and write down `lat p95 <ms> (<n>)`: that is input-to-visual
+     latency without prediction. RTT is a separate network diagnostic, not
+     this number.
+ 10. Log out (close the tab) and fill one row of the session table.
 
 What each tester writes down, per session:
   - Tester name, date, browser.
@@ -104,7 +111,7 @@ What each tester writes down, per session:
 | # | Criterion | How checked | Result |
 |---|---|---|---|
 | 1 | Two players in the hub have nothing to do together after 10 minutes (no reason to talk, group or choose an activity) | Observe two testers in the hub for 10 minutes and list the reasons they found to interact | **not measured** |
-| 2 | Input-to-visual p95 over 150 ms without prediction, or visible rollback on more than 2% of frames | Read the rollback rate and RTT from the ?debug HUD during both activities (the HUD shows `rb <rollbacks>/<reconciliations> (<pct>%)` and `max rb <n>u`); record the worst values | **not measured** -- the readout is instrumented, but no tester session has read it yet |
+| 2 | Input-to-visual p95 over 150 ms without prediction, or visible rollback on more than 2% of frames | Rollback: read `rb <rollbacks>/<frames> frames (<pct>%)` in the ?debug HUD during both activities (the share is over rendered frames, not the 20 Hz snapshots; a purely forward correction from network delay is not counted as a rollback). Latency: open `?debug&nopredict`, move for ~30 s, read `lat p95 <ms> (<n>)`. RTT is a separate network diagnostic. | rollback < 2% of frames; latency p95 < 150 ms | **not measured** -- the readouts are instrumented, but no tester session has read them yet |
 | 3 | Any seed diverges between server and client replay | The replay suite in CI (`apps/server/test/replay.test.ts`) | **PASS so far** -- no divergence in the suite; desync is stop-the-line, re-check with the recorded playtest seed |
 | 4 | The slice cannot be built in one timebox | Process check at timebox close: cut scope, never the authority model | **process check**, not a playtest number -- pending the timebox close |
 
@@ -115,6 +122,37 @@ One row per session; 10 rows minimum before the decision.
 | Session | Tester | Browser | Join -> first result | Second activity? | Worst rollback | Worst RTT | Notes |
 |---|---|---|---|---|---|---|---|
 |  |  |  |  |  |  |  |  |
+
+## Automated run (agent-driven, not a playtest)
+
+An agent drove two isolated headless browser sessions through the loop on
+2026-12-17, branch `fix/rollback-metric-replay-power` (working tree), macOS
+12.7.6, headless Chromium shell 1228 over CDP with software WebGL, server
+`PORT=8877`, client Vite `5174`. This is mechanical evidence that the loop runs
+and the readouts produce numbers. It is **not** the human fun signal and it does
+not decide metrics 1-3 or kill criteria 1-2.
+
+What ran: two fresh identities joined the hub, one invited the other, the
+invite was accepted, a spar was launched and played 30 s to a result (Victory,
++100 xp / Defeat, +25 xp), Continue returned both to the hub, and a dungeon was
+launched and fought for 187 s until its five-minute timer ended it (Defeat,
++25 xp). Two activity rooms ran one after the other.
+
+Measured during the spar: rollback share 0.4% of frames (2/513, max correction
+44.0u) and 0.6% (3/528, max 45.1u) -- below the 2% line. RTT 167-182 ms. The
+latency readout peaked at 383 ms over 18 samples, but it was collected in a
+headless shell with CDP-injected input and software rendering, so it says
+nothing about a real browser and is recorded only as a number this run
+produced.
+
+Gaps the run exposed (fixed in the kit or reported):
+- Launching consumes the group: the script now says to invite again before
+  the second activity.
+- The player who did not launch the activity sees a generic "Arena" label,
+  because `RoomInfo` carries no activity kind.
+- Rare rollback spikes of ~45u: body separation runs on the server but is not
+  predicted by the client, so overlapping bodies reconcile with a visible
+  correction.
 
 ## Findings
 

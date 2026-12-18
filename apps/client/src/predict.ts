@@ -56,10 +56,27 @@ export interface PredictorStats {
   reconciliations: number;
   /** Reconciliations whose correction exceeded {@link ROLLBACK_EPSILON}. */
   rollbacks: number;
+  /**
+   * Rendered frames the prediction advanced. The kill criterion is a share of
+   * frames, so a rollback (one visible snap) is compared against this, not
+   * against the 20 Hz snapshot count.
+   */
+  frames: number;
   /** Largest correction distance seen, in world units. */
   maxCorrection: number;
   /** Mean correction distance over every reconciliation, in world units. */
   meanCorrection: number;
+}
+
+/**
+ * Nearest-rank percentile of `samples` (0-1), or undefined when empty. It
+ * copies and sorts, so the caller's sample buffer is untouched.
+ */
+export function percentile(samples: readonly number[], p: number): number | undefined {
+  if (samples.length === 0) return undefined;
+  const sorted = [...samples].sort((a, b) => a - b);
+  const rank = Math.ceil(Math.min(Math.max(p, 0), 1) * sorted.length) - 1;
+  return sorted[Math.min(Math.max(rank, 0), sorted.length - 1)];
 }
 
 /** Upper bound on one advance, so a backgrounded tab cannot teleport on return. */
@@ -72,6 +89,7 @@ export class LocalPredictor {
   private lastAdvance: number | undefined;
   private reconciliations = 0;
   private rollbacks = 0;
+  private frames = 0;
   private maxCorrection = 0;
   private totalCorrection = 0;
 
@@ -82,6 +100,7 @@ export class LocalPredictor {
     this.lastAdvance = undefined;
     this.reconciliations = 0;
     this.rollbacks = 0;
+    this.frames = 0;
     this.maxCorrection = 0;
     this.totalCorrection = 0;
   }
@@ -113,9 +132,23 @@ export class LocalPredictor {
       pos = integrate(pos, input.dx, input.dy, Math.max(0, end - input.at) / 1000);
     }
     // Measure only once a prediction existed: the first snapshot establishes
-    // the prediction rather than correcting one (kill criterion 2).
+    // the prediction rather than correcting one (kill criterion 2). The
+    // prediction is brought to the snapshot's arrival time first, because the
+    // gap since the last rendered frame is ordinary forward motion: comparing
+    // against the frame-time position would count a perfect server as a
+    // rollback (0.88u at a 4 ms gap, well past the threshold).
     if (before) {
-      const correction = Math.hypot(pos.x - before.x, pos.y - before.y);
+      const expected = this.advanceTo(receivedAt) ?? before;
+      const dx = pos.x - expected.x;
+      const dy = pos.y - expected.y;
+      // Only backward or lateral displacement is a visible rollback. A purely
+      // forward correction is ordinary network delay: the server applied the
+      // acked input later than the client sent it, so its position is ahead,
+      // not a snap the player perceives as a rollback.
+      const dir = normalizeDirection(this.dir.dx, this.dir.dy);
+      const along = dir ? dx * dir.x + dy * dir.y : 0;
+      const lateral = dir ? Math.abs(dx * -dir.y + dy * dir.x) : Math.hypot(dx, dy);
+      const correction = Math.hypot(lateral, Math.max(0, -along));
       this.reconciliations++;
       this.totalCorrection += correction;
       if (correction > this.maxCorrection) this.maxCorrection = correction;
@@ -130,6 +163,7 @@ export class LocalPredictor {
     return {
       reconciliations: this.reconciliations,
       rollbacks: this.rollbacks,
+      frames: this.frames,
       maxCorrection: this.maxCorrection,
       meanCorrection: this.reconciliations === 0 ? 0 : this.totalCorrection / this.reconciliations,
     };
@@ -152,6 +186,16 @@ export class LocalPredictor {
 
   /** Advance the prediction to `now`, integrating the latest sent direction. */
   advance(now: number): Position | undefined {
+    this.frames++;
+    return this.advanceTo(now);
+  }
+
+  /**
+   * Integration shared by the render loop and reconciliation. Reconciliation
+   * catches the prediction up to the snapshot's arrival time but does not
+   * render, so it must not count as a frame (the frame share is the criterion).
+   */
+  private advanceTo(now: number): Position | undefined {
     if (!this.predicted) return undefined;
     if (this.lastAdvance === undefined) this.lastAdvance = now;
     const dtMs = Math.min(Math.max(0, now - this.lastAdvance), MAX_ADVANCE_MS);
