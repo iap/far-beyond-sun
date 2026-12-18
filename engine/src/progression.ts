@@ -30,3 +30,17 @@ export function statsForLevel(level: number): CombatStats {
   const l = Number.isFinite(level) ? Math.max(1, Math.floor(level)) : 1;
   return { hp: MAX_HP + (l - 1) * 10, damage: MELEE_DAMAGE + (l - 1) * 3, speed: SPEED };
 }
+
+/**
+ * Reconcile a persisted character with the current curve. A level earned under
+ * an older (cheaper) curve is never lost: the xp is raised to the current
+ * curve's floor for that level before the level and stats are derived.
+ * Pure, so the server, a test and a future migration script agree.
+ */
+export function reconcileProgress(xp: number, level: number): { xp: number; level: number; stats: CombatStats } {
+  const safeXp = Number.isFinite(xp) ? Math.max(0, Math.floor(xp)) : 0;
+  const storedLevel = Number.isFinite(level) ? Math.max(1, Math.floor(level)) : 1;
+  const migratedXp = Math.max(safeXp, (storedLevel - 1) * XP_PER_LEVEL);
+  const nextLevel = levelFor(migratedXp);
+  return { xp: migratedXp, level: nextLevel, stats: statsForLevel(nextLevel) };
+}
