@@ -26,4 +26,5 @@
 ## Design sketch
 
 <!-- Content/design changes only: rough before -> after. Fenced mermaid or ASCII.
-     Delete this section for code-only changes. -->
+     For a visual change (art, layout, a rendered sheet) you may also paste a
+     screenshot in the GitHub UI. Delete this section for code-only changes. -->
