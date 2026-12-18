@@ -54,7 +54,10 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 function isValidPlayers(value: unknown): value is PlayerSnapshot[] {
-  return Array.isArray(value) && value.every((p) => isRecord(p) && typeof p.id === "string" && isFiniteNumber(p.x) && isFiniteNumber(p.y));
+  return (
+    Array.isArray(value) &&
+    value.every((p) => isRecord(p) && typeof p.id === "string" && isFiniteNumber(p.x) && isFiniteNumber(p.y) && isFiniteNumber(p.hp) && isFiniteNumber(p.maxHp))
+  );
 }
 
 function validIdList(value: unknown): PlayerId[] {
@@ -278,6 +281,8 @@ export class RoomClient {
         !isRecord(session) ||
         typeof session.token !== "string" ||
         session.token.length === 0 ||
+        typeof session.playerId !== "string" ||
+        session.playerId.length === 0 ||
         !isRecord(character) ||
         typeof character.name !== "string" ||
         !isFiniteNumber((character as { level?: unknown }).level)

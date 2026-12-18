@@ -12,6 +12,8 @@ const params = new URLSearchParams(location.search);
 const debugEnabled = params.has("debug");
 /** Without prediction the local hero renders from the snapshot: measure the real latency. */
 const noPredict = params.has("nopredict");
+/** Every window listener this module adds; hot reload aborts them all. */
+const teardown = new AbortController();
 
 const platform = createPlatform();
 // Start the handshake now (identity arrives during load) but never block the
@@ -192,39 +194,47 @@ if (url) client.connect();
 ui.setTitleStatus(status || "connecting…", false);
 
 /** Space strikes the nearest enemy: the server decides whether it lands. */
-window.addEventListener("keydown", (event) => {
-  if (event.key !== " ") return;
-  const focus = document.activeElement;
-  if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement || focus instanceof HTMLButtonElement) {
-    return;
-  }
-  event.preventDefault();
-  const mine = last?.players.find((p) => p.id === me);
-  if (!mine) return;
-  let target: string | undefined;
-  let nearest = Number.POSITIVE_INFINITY;
-  for (const enemy of last?.enemies ?? []) {
-    const distance = Math.hypot(enemy.x - mine.x, enemy.y - mine.y);
-    if (distance < nearest) {
-      nearest = distance;
-      target = enemy.id;
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key !== " ") return;
+    const focus = document.activeElement;
+    if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement || focus instanceof HTMLButtonElement) {
+      return;
     }
-  }
-  if (target !== undefined && nearest <= ATTACK_RANGE) client.sendAttack(target);
-});
+    event.preventDefault();
+    const mine = last?.players.find((p) => p.id === me);
+    if (!mine) return;
+    let target: string | undefined;
+    let nearest = Number.POSITIVE_INFINITY;
+    for (const enemy of last?.enemies ?? []) {
+      const distance = Math.hypot(enemy.x - mine.x, enemy.y - mine.y);
+      if (distance < nearest) {
+        nearest = distance;
+        target = enemy.id;
+      }
+    }
+    if (target !== undefined && nearest <= ATTACK_RANGE) client.sendAttack(target);
+  },
+  { signal: teardown.signal },
+);
 
 /** P toggles the pause dialog (Escape closes it natively through the dialog). */
-window.addEventListener("keydown", (event) => {
-  if (event.key.toLowerCase() !== "p" || event.repeat) return;
-  const focus = document.activeElement;
-  if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement) return;
-  event.preventDefault();
-  if (ui.isPauseOpen()) ui.closePause();
-  else {
-    ui.openPause();
-    releaseInput();
-  }
-});
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key.toLowerCase() !== "p" || event.repeat) return;
+    const focus = document.activeElement;
+    if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement) return;
+    event.preventDefault();
+    if (ui.isPauseOpen()) ui.closePause();
+    else {
+      ui.openPause();
+      releaseInput();
+    }
+  },
+  { signal: teardown.signal },
+);
 
 let lastSent = 0;
 let lastDx = 0;
@@ -256,7 +266,7 @@ function releaseInput(): void {
 // Host pause/mute (OpenGame poster, tab switch): the shared world keeps
 // running; pause stops only our own input and shows the pause dialog.
 let hostPaused = false;
-platform.onPause((paused) => {
+const offPause = platform.onPause((paused) => {
   hostPaused = paused;
   if (paused) {
     releaseInput();
@@ -265,14 +275,18 @@ platform.onPause((paused) => {
     ui.closePause();
   }
 });
-platform.onMute((muted) => {
+const offMute = platform.onMute((muted) => {
   if (muted) syncHud();
 });
 
+let frameHandle = 0;
+let disposed = false;
+
 function frame(now: number): void {
+  if (disposed) return;
   // Schedule the next frame first: one exception anywhere below must never
   // freeze the loop permanently.
-  requestAnimationFrame(frame);
+  frameHandle = requestAnimationFrame(frame);
   try {
     const paused = hostPaused || ui.isPauseOpen();
     // Any focused form control owns the keyboard: arrows in the target select
@@ -327,15 +341,22 @@ function frame(now: number): void {
     console.error(`frame failed: ${String(error)}`);
   }
 }
-requestAnimationFrame(frame);
+frameHandle = requestAnimationFrame(frame);
 
 const onResize = (): void => renderer?.resize(canvas);
-window.addEventListener("resize", onResize);
+window.addEventListener("resize", onResize, { signal: teardown.signal });
 
-// Hot reload replaces this module: release the socket and GPU resources
-// instead of leaking one set per reload.
+// Hot reload replaces this module: stop the loop and release every listener,
+// socket and GPU resource instead of leaking one set per reload.
 import.meta.hot?.dispose(() => {
-  window.removeEventListener("resize", onResize);
+  disposed = true;
+  cancelAnimationFrame(frameHandle);
+  teardown.abort();
+  offPause();
+  offMute();
+  ui.dispose();
+  keyboard.dispose();
+  stick.dispose();
   client.stop();
   renderer?.dispose();
 });

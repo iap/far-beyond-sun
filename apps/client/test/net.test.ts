@@ -199,7 +199,7 @@ describe("RoomClient malformed server messages", () => {
   it("tolerates a snapshot with a missing ack by delivering an empty one", () => {
     const { ws } = connectAndWelcome();
     vi.clearAllMocks();
-    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "snapshot", tick: 5, players: [{ id: "p_1", x: 10, y: 20 }] });
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "snapshot", tick: 5, players: [{ id: "p_1", x: 10, y: 20, hp: 100, maxHp: 100 }] });
     expect(handlers.onSnapshot).toHaveBeenCalledTimes(1);
     const snapshot = (handlers.onSnapshot.mock.calls[0] as [{ ack: Record<string, number> }])[0];
     expect(snapshot.ack).toEqual({});
@@ -236,7 +236,7 @@ describe("RoomClient malformed server messages", () => {
         t: "room",
         tick: 3,
         room: { id: "hub-1", kind: "weird", activity: 42, players: ["p_1", 42], groups: null, invites: "garbage", beacon: { x: "no" } },
-        snapshot: { tick: 3, players: [{ id: "p_1", x: 1, y: 2 }] },
+        snapshot: { tick: 3, players: [{ id: "p_1", x: 1, y: 2, hp: 100, maxHp: 100 }] },
       }),
     ).not.toThrow();
     expect(handlers.onRoom).toHaveBeenCalledTimes(1);
@@ -295,13 +295,23 @@ describe("RoomClient malformed server messages", () => {
   });
 
   it("drops a welcome without a usable session and stays unauthenticated", () => {
-    const client = new RoomClient("ws://server.test:8787", handlers);
-    client.connect();
-    const ws = latestSocket();
-    ws.simulateOpen();
-    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "welcome", character: CHARACTER, tick: 0, snapshot: { tick: 0, players: [] } });
-    expect(handlers.onWelcome).not.toHaveBeenCalled();
-    expect(client.sendInput(1, 0)).toBeUndefined();
+    for (const session of [undefined, { token: "t" }, { token: "t", playerId: "" }]) {
+      const client = new RoomClient("ws://server.test:8787", handlers);
+      client.connect();
+      const ws = latestSocket();
+      ws.simulateOpen();
+      ws.simulateMessage({ v: PROTOCOL_VERSION, t: "welcome", session, character: CHARACTER, tick: 0, snapshot: { tick: 0, players: [] } });
+      expect(handlers.onWelcome).not.toHaveBeenCalled();
+      expect(client.sendInput(1, 0)).toBeUndefined();
+    }
+  });
+
+  it("drops a player snapshot without a usable hp", () => {
+    const { ws } = connectAndWelcome();
+    vi.clearAllMocks();
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "snapshot", tick: 5, players: [{ id: "p_1", x: 10, y: 20 }], ack: {} });
+    expect(handlers.onSnapshot).not.toHaveBeenCalled();
+    expect(handlers.onStatus).toHaveBeenCalledWith("bad message from server");
   });
 });
 

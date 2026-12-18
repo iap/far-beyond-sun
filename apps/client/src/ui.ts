@@ -98,36 +98,60 @@ export class Ui {
   private lastTitle = "";
   private lastWhere = "";
   private groupText = "";
+  /** Every DOM listener this Ui owns; dispose aborts them all at once. */
+  private readonly listeners = new AbortController();
 
   constructor(private readonly intents: UiIntents) {
-    this.playButton.addEventListener("click", () => this.intents.play());
-    this.retryButton.addEventListener("click", () => this.intents.retry());
-    this.groupButton.addEventListener("click", () => {
-      if (this.target.value) this.intents.invite(this.target.value);
-    });
-    qs<HTMLButtonElement>("#launch").addEventListener("click", () => this.intents.launch("spar"));
-    qs<HTMLButtonElement>("#launch-dungeon").addEventListener("click", () => this.intents.launch("dungeon"));
+    const { signal } = this.listeners;
+    this.playButton.addEventListener("click", () => this.intents.play(), { signal });
+    this.retryButton.addEventListener("click", () => this.intents.retry(), { signal });
+    this.groupButton.addEventListener(
+      "click",
+      () => {
+        if (this.target.value) this.intents.invite(this.target.value);
+      },
+      { signal },
+    );
+    qs<HTMLButtonElement>("#launch").addEventListener("click", () => this.intents.launch("spar"), { signal });
+    qs<HTMLButtonElement>("#launch-dungeon").addEventListener("click", () => this.intents.launch("dungeon"), { signal });
     // Enter in the chat field sends; the form submit covers browsers that do
     // implicit submission without a submit button.
-    this.chatForm.addEventListener("submit", (event) => {
-      event.preventDefault();
-      this.sendChat();
-    });
-    this.chatInput.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter") return;
-      event.preventDefault();
-      this.sendChat();
-    });
-    qs<HTMLButtonElement>("#continue").addEventListener("click", () => {
-      this.result.close();
-      this.intents.dismissResult();
-    });
-    qs<HTMLButtonElement>("#resume").addEventListener("click", () => this.intents.resume());
-    qs<HTMLButtonElement>("#hud-toggle").addEventListener("click", () => this.intents.toggleHud());
+    this.chatForm.addEventListener(
+      "submit",
+      (event) => {
+        event.preventDefault();
+        this.sendChat();
+      },
+      { signal },
+    );
+    this.chatInput.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        this.sendChat();
+      },
+      { signal },
+    );
+    qs<HTMLButtonElement>("#continue").addEventListener(
+      "click",
+      () => {
+        this.result.close();
+        this.intents.dismissResult();
+      },
+      { signal },
+    );
+    qs<HTMLButtonElement>("#resume").addEventListener("click", () => this.intents.resume(), { signal });
+    qs<HTMLButtonElement>("#hud-toggle").addEventListener("click", () => this.intents.toggleHud(), { signal });
     // Escape closes a dialog natively; route the consequences through the intents.
-    this.pause.addEventListener("close", () => this.intents.resume());
-    this.result.addEventListener("close", () => this.intents.dismissResult());
+    this.pause.addEventListener("close", () => this.intents.resume(), { signal });
+    this.result.addEventListener("close", () => this.intents.dismissResult(), { signal });
     this.applyHud();
+  }
+
+  /** Hot reload / teardown: removing every listener this instance added. */
+  dispose(): void {
+    this.listeners.abort();
   }
 
   private sendChat(): void {
@@ -219,11 +243,11 @@ export class Ui {
         const accept = document.createElement("button");
         accept.textContent = "Accept";
         accept.setAttribute("aria-label", `Accept invite from ${invite.from}`);
-        accept.addEventListener("click", () => this.intents.accept(invite.from));
+        accept.addEventListener("click", () => this.intents.accept(invite.from), { signal: this.listeners.signal });
         const decline = document.createElement("button");
         decline.textContent = "Decline";
         decline.setAttribute("aria-label", `Decline invite from ${invite.from}`);
-        decline.addEventListener("click", () => this.intents.decline(invite.from));
+        decline.addEventListener("click", () => this.intents.decline(invite.from), { signal: this.listeners.signal });
         row.append(label, accept, decline);
         return row;
       }),
