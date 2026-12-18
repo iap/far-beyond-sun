@@ -269,7 +269,10 @@ export function renderMarkdown(data) {
   }
 
   const node = (id) => `n_${id.replace(/[^a-zA-Z0-9_]/g, "_")}`;
-  const label = (s) => String(s).replace(/"/g, "'");
+  const label = (s) =>
+    String(s)
+      .replace(/"/g, "'")
+      .replace(/\r\n|\r|\n/g, " ");
   out.push("## Graph", "", "```mermaid", "flowchart TD");
   for (const e of events) out.push(`  ${node(e.id)}["${label(e.title)}"]`);
   for (const e of events) for (const d of e.depends_on ?? []) out.push(`  ${node(d)} --> ${node(e.id)}`);
