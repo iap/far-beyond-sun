@@ -71,29 +71,38 @@ Setup (once):
 Each session (repeat until 10 sessions are logged):
   1. Both testers join in their own browser.
   2. Start a stopwatch at the first join.
-  3. Meet in the hub. Tester A enters tester B's player id (shown in the hub)
+  3. Hub check, 10 minutes, score each yes/no:
+     - Could you find the other player's id?
+     - Could you talk to them in chat?
+     - Could you form a group together?
+     - Could you tell which activity to pick and what it is?
+     - After 10 minutes, did you still have something to do together?
+  4. Meet in the hub. Tester A enters tester B's player id (shown in the hub)
      in the target field and clicks Group; tester B clicks Accept on the
      invite in the HUD.
-  4. Launch one spar together and play it to the result screen.
-  5. Stop the stopwatch at the first result. Write the time down.
-  6. Click Continue on the spar result dialog, confirm you are back in the
-     hub, then invite each other again (launching consumed the group) and
-     launch one dungeon together; play it out.
-  7. Before logging out, note whether a second activity was launched.
-  8. During both activities, read the ?debug HUD: the rollback frame share
-     (`rb <rollbacks>/<frames> frames (<pct>%)`) and the RTT. Write down the
-     worst values each tester saw.
-  9. Open a third tab at http://localhost:5173?debug&nopredict, move for about
+  5. Launch one spar together and play it to the result screen.
+  6. Stop the stopwatch at the first result. Write the time down.
+  7. Click Continue on the spar result dialog. From here do whatever you
+     feel like doing next: the point is your choice, not the script's.
+     Write down whether you launched a second activity on your own.
+  8. Only after that is written down, you may invite each other again
+     (launching consumed the group) and try the dungeon once, as a separate leg.
+  9. During the spar (and the dungeon leg if you play it), read the ?debug HUD:
+     the rollback frame share (`rb <rollbacks>/<frames> frames (<pct>%)`) and
+     the RTT. Write down the worst values each tester saw.
+ 10. Open a third tab at http://localhost:5173?debug&nopredict, move for about
      30 seconds, and write down `lat p95 <ms> (<n>)`: that is input-to-visual
      latency without prediction. RTT is a separate network diagnostic, not
      this number.
- 10. Log out (close the tab) and fill one row of the session table.
+ 11. Log out (close the tab) and fill one row of the session table.
 
 What each tester writes down, per session:
   - Tester name, date, browser.
+  - Hub check: the five yes/no answers.
   - Join -> first result, in minutes and seconds (stopwatch).
-  - Second activity launched before logout? yes / no.
+  - Second activity launched on your own before logout? yes / no.
   - Worst rollback rate and worst RTT from the ?debug HUD.
+  - Latency p95 from the ?nopredict tab.
   - One line on anything that felt broken, slow or confusing.
 ```
 
@@ -104,13 +113,13 @@ What each tester writes down, per session:
 | 1 | Time to first loop | Two testers on the dev machine; stopwatch from first join to first result, with `DATA_FILE` set so progress persists | 10 minutes or less | **not measured** -- run the tester script and record the stopwatch time |
 | 2 | Authority holds: replay equality | `apps/server/test/replay.test.ts` via `npm test -w @far-beyond-the-sun/server` (runs in CI) | zero divergence | **PASS** -- the suite reproduces every broadcast snapshot and the final state, across a disconnect and resume |
 | 2 | Authority holds: p99 tick | The "8 ms p99 budget" test in `apps/server/test/room.test.ts` steps three rooms with 16 players for 600 ticks and asserts CPU-time p99 < 8 ms (wall time only when the host is not contended) | p99 < 8 ms | **PASS** -- the assertion holds against the 8 ms budget; no p99 value is recorded here because a single run's value is not evidence |
-| 3 | The loop repeats | Count sessions that launch a second activity; at least 10 sessions | at least half (>= 50%) | **not measured** -- count the "second activity" column of the session table |
+| 3 | The loop repeats | Count sessions where a tester launched a second activity **on their own** (the script must not instruct it); at least 10 sessions | at least half (>= 50%) | **not measured** -- count the "second activity (unprompted)" column of the session table |
 
 ## Kill criteria
 
 | # | Criterion | How checked | Result |
 |---|---|---|---|
-| 1 | Two players in the hub have nothing to do together after 10 minutes (no reason to talk, group or choose an activity) | Observe two testers in the hub for 10 minutes and list the reasons they found to interact | **not measured** |
+| 1 | Two players in the hub have nothing to do together after 10 minutes (no reason to talk, group or choose an activity) | The 10-minute hub check: five yes/no answers (find the other player, chat, group, pick an activity, still something to do). Trip if three or more are no, or if the last one is no. | **not measured** |
 | 2 | Input-to-visual p95 over 150 ms without prediction, or visible rollback on more than 2% of frames | Rollback: read `rb <rollbacks>/<frames> frames (<pct>%)` in the ?debug HUD during both activities (the share is over rendered frames, not the 20 Hz snapshots; a purely forward correction from network delay is not counted as a rollback). Latency: open `?debug&nopredict`, move for ~30 s, read `lat p95 <ms> (<n>)`. RTT is a separate network diagnostic. | rollback < 2% of frames; latency p95 < 150 ms | **not measured** -- the readouts are instrumented, but no tester session has read them yet |
 | 3 | Any seed diverges between server and client replay | The replay suite in CI (`apps/server/test/replay.test.ts`) | **PASS so far** -- no divergence in the suite; desync is stop-the-line, re-check with the recorded playtest seed |
 | 4 | The slice cannot be built in one timebox | Process check at timebox close: cut scope, never the authority model | **process check**, not a playtest number -- pending the timebox close |
@@ -119,9 +128,9 @@ What each tester writes down, per session:
 
 One row per session; 10 rows minimum before the decision.
 
-| Session | Tester | Browser | Join -> first result | Second activity? | Worst rollback | Worst RTT | Notes |
-|---|---|---|---|---|---|---|---|
-|  |  |  |  |  |  |  |  |
+| Session | Tester | Browser | Hub check (y/n x5) | Join -> first result | Second activity (unprompted)? | Worst rollback | Worst RTT | Lat p95 | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+|  |  |  |  |  |  |  |  |  |  |
 
 ## Automated run (agent-driven, not a playtest)
 
