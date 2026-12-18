@@ -2,6 +2,7 @@
 
 | Path | What |
 |---|---|
+| `STATUS.md` | Where the project stands: stage, gate outcomes and open decisions |
 | `world/STORY.md` | The story bible: spine, proposal and alternate (proposal) |
 | `world/OVERVIEW.md` | Early world draft, kept as an alternate -- not canon |
 | `world/GLOSSARY.md` | Shared vocabulary (draft) |
