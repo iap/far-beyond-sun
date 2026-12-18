@@ -89,6 +89,9 @@ details live in `CONTRIBUTING.md`.
 - Open an issue only for work that has no document yet (a verified defect, a
   one-line chore): one concern, one paragraph plus a link, closed by
   `Closes #N` in the resolving PR.
+- When opening a PR, start from `.github/PULL_REQUEST_TEMPLATE.md` (via the web
+  UI or `gh pr create -T`): a content or design change includes a short
+  sketch, a code-only change deletes that section.
 - Never restate a concept, a metric or a gate position in an issue, milestone
   or board card. Do not create a Projects board; `docs/STATUS.md` is the board.
 - Stack PRs only for genuinely dependent layers, at most three, each reviewable
