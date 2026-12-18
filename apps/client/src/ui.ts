@@ -5,6 +5,7 @@
  */
 import type { PlayerId } from "@far-beyond-the-sun/engine";
 import type { ActivityResult, ChatMessage } from "./net";
+import type { ObjectiveLine } from "./objective";
 
 export interface UiIntents {
   play(): void;
@@ -80,6 +81,10 @@ export class Ui {
   private readonly target = qs<HTMLSelectElement>("#target");
   private readonly groupButton = qs<HTMLButtonElement>("#group");
   private readonly groupInfo = qs<HTMLElement>("#group-info");
+  private readonly objective = qs<HTMLElement>("#hud-objective");
+  private readonly objectiveMode = qs<HTMLElement>("#objective-mode");
+  private readonly objectiveClock = qs<HTMLElement>("#objective-clock");
+  private readonly objectiveDetail = qs<HTMLElement>("#objective-detail");
   private readonly chat = qs<HTMLElement>("#chat");
   private readonly chatLog = qs<HTMLOListElement>("#chat-log");
   private readonly chatForm = qs<HTMLFormElement>("#chat-form");
@@ -121,6 +126,7 @@ export class Ui {
     qs<HTMLButtonElement>("#hud-toggle").addEventListener("click", () => this.intents.toggleHud());
     // Escape closes a dialog natively; route the consequences through the intents.
     this.pause.addEventListener("close", () => this.intents.resume());
+    this.result.addEventListener("close", () => this.intents.dismissResult());
     this.applyHud();
   }
 
@@ -164,7 +170,6 @@ export class Ui {
     this.chat.hidden = screen === "title" || !this.hudVisible;
     this.applyGroup();
     if (screen !== "activity") this.hp.hidden = true;
-    else if (this.hudVisible) this.setHpText(this.hpText.textContent ?? "");
   }
 
   setIdentity(who: string, place: string): void {
@@ -185,6 +190,11 @@ export class Ui {
     const fraction = hp.maxHp > 0 ? Math.min(Math.max(hp.hp / hp.maxHp, 0), 1) : 0;
     this.hpFill.style.width = `${fraction * 100}%`;
     this.hpFill.style.background = fraction > 0.5 ? "var(--good)" : fraction > 0.25 ? "var(--warn)" : "var(--danger)";
+    // Expose the value to assistive tech without a live region (20 Hz updates
+    // would be noise): a progressbar is read on demand.
+    this.hp.setAttribute("aria-valuemax", String(hp.maxHp));
+    this.hp.setAttribute("aria-valuenow", String(hp.hp));
+    this.hp.setAttribute("aria-valuetext", `${hp.hp} of ${hp.maxHp} health`);
     this.setHpText(`${hp.hp} / ${hp.maxHp}`);
   }
 
@@ -208,9 +218,11 @@ export class Ui {
         label.textContent = `${invite.from} invited you`;
         const accept = document.createElement("button");
         accept.textContent = "Accept";
+        accept.setAttribute("aria-label", `Accept invite from ${invite.from}`);
         accept.addEventListener("click", () => this.intents.accept(invite.from));
         const decline = document.createElement("button");
         decline.textContent = "Decline";
+        decline.setAttribute("aria-label", `Decline invite from ${invite.from}`);
         decline.addEventListener("click", () => this.intents.decline(invite.from));
         row.append(label, accept, decline);
         return row;
@@ -232,6 +244,19 @@ export class Ui {
 
   private applyGroup(): void {
     this.groupInfo.hidden = this.groupText === "" || this.screen !== "hub" || !this.hudVisible;
+  }
+
+  /**
+   * The activity objective strip (top centre): mode, clock and detail from the
+   * pure formatter. Writes are guarded so the polite detail region stays quiet
+   * except on real changes; the clock is a timer, not a live region.
+   */
+  setObjective(line: ObjectiveLine | undefined): void {
+    this.objective.hidden = line === undefined;
+    if (!line) return;
+    if (this.objectiveMode.textContent !== line.mode) this.objectiveMode.textContent = line.mode;
+    if (this.objectiveClock.textContent !== line.clock) this.objectiveClock.textContent = line.clock;
+    if (this.objectiveDetail.textContent !== line.detail) this.objectiveDetail.textContent = line.detail;
   }
 
   /** Append one line of server chat. The text is untrusted: textContent, never markup. */
