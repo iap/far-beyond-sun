@@ -79,6 +79,8 @@ const MAX_FINISHED_LOGS = 8;
 const HEARTBEAT_MS = 30_000;
 const MAX_STEPS_PER_CALLBACK = 5;
 const MAX_CATCH_UP_MS = 250;
+/** How long an activity nobody is in stays resumable before it is retired. */
+const DEFAULT_EMPTY_ACTIVITY_GRACE_TICKS = 30 * TICK_HZ;
 
 export interface StartOptions {
   port?: number;
@@ -118,6 +120,8 @@ export interface StartOptions {
   dungeonContent?: Partial<DungeonContent>;
   /** Sweeper interval. Tests shorten it to exercise capacity eviction. */
   sweepIntervalMs?: number;
+  /** How long an abandoned (empty, unfinished) activity stays resumable. Tests shorten it. */
+  emptyActivityGraceTicks?: number;
 }
 
 /** An immutable view of a room's command log, safe to replay after the server moves on. */
@@ -169,6 +173,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const tokenGraceMs = opts.tokenGraceMs ?? DEFAULT_TOKEN_GRACE_MS;
   const dungeonContent: DungeonContent = { ...DUNGEON_CONTENT, ...opts.dungeonContent };
   const sweepIntervalMs = opts.sweepIntervalMs ?? SWEEP_EVERY_MS;
+  const emptyActivityGraceTicks = opts.emptyActivityGraceTicks ?? DEFAULT_EMPTY_ACTIVITY_GRACE_TICKS;
 
   const hub = createHub();
   const activities = new Map<RoomId, Room>();
@@ -609,6 +614,20 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     broadcastRoomInfo(hub);
   }
 
+  /**
+   * Retire an activity nobody has been in for the grace period. Without this an
+   * abandoned room holds a launch slot until its timer (up to five minutes)
+   * and other launches are refused as room_full while nothing is running.
+   */
+  function retireEmptyActivities(): void {
+    for (const room of [...activities.values()]) {
+      if (room.activity?.finished || room.players.size > 0 || room.emptySinceTick === undefined) continue;
+      if (room.world.tick - room.emptySinceTick < emptyActivityGraceTicks) continue;
+      activities.delete(room.id);
+      rooms.delete(room.id);
+    }
+  }
+
   function stepActivities(): void {
     for (const room of [...activities.values()]) {
       if (room.activity?.finished) continue;
@@ -741,7 +760,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (!target) {
       // Finished rooms only hold players waiting for a hub slot: they must not
       // block the launch that frees one.
-      const live = [...activities.values()].filter((r) => !r.activity?.finished).length;
+      const live = [...activities.values()].filter((r) => !r.activity?.finished && r.players.size > 0).length;
       if (live >= MAX_ACTIVITIES) {
         sendError(ws, "room_full", "every activity is full");
         return;
@@ -1165,6 +1184,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           // activity step or any message can record at this tick (see command-log).
           for (const room of rooms.values()) maybeRotateRoomLog(room);
           stepActivities();
+          retireEmptyActivities();
         } finally {
           inTick = false;
         }

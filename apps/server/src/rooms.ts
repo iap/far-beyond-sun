@@ -51,6 +51,8 @@ export interface Room {
   chat: ChatLine[];
   log: CommandLog;
   activity?: ActivityState;
+  /** Tick the room became empty, so an abandoned activity can be retired after a grace. */
+  emptySinceTick?: number;
 }
 
 export function createHub(): Room {
@@ -101,6 +103,7 @@ export function joinRoom(room: Room, playerId: PlayerId): void {
   if (room.players.has(playerId)) return;
   addPlayer(room.world, playerId);
   room.players.add(playerId);
+  room.emptySinceTick = undefined; // occupied again: the retirement grace stops
   // Keep a score earned before a disconnect: it is still the same round.
   if (room.activity && !room.activity.scores.has(playerId)) room.activity.scores.set(playerId, 0);
   record(room.log, { tick: room.world.tick, type: "join", player: playerId });
@@ -109,6 +112,10 @@ export function joinRoom(room: Room, playerId: PlayerId): void {
 export function leaveRoom(room: Room, playerId: PlayerId): void {
   if (!room.players.delete(playerId)) return;
   removePlayer(room.world, playerId);
+  // An activity nobody is in is abandoned: mark when it emptied so the tick
+  // loop can retire it after a grace instead of holding a launch slot until
+  // its timer. A finished room keeps its waiting players and its retained log.
+  if (room.kind === "activity" && room.players.size === 0 && !room.activity?.finished) room.emptySinceTick = room.world.tick;
   // The score stays until the activity ends: a short drop must not change the winner.
   room.invites.delete(playerId);
   for (const inviters of room.invites.values()) inviters.delete(playerId);
