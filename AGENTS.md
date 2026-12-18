@@ -52,7 +52,9 @@ shared engine but never a game.
 
 ## Commands
 
-Requires Node 24 (`.nvmrc`). CI runs exactly these checks:
+Requires Node 24 (`.nvmrc`).
+
+Local commands:
 
 ```bash
 npm install        # install all workspaces
@@ -65,6 +67,12 @@ npm run character-sheet:check
 npm run dev        # Three.js client (Vite)
 npm run dev:server # authoritative world server
 ```
+
+CI (GitHub Actions) runs: `ci.yml` -- `npm ci`, build, typecheck, tests, the
+timeline check and render check, the character-sheet check, and actionlint;
+`format.yml` -- `npm run format:check`; `codeql.yml` -- CodeQL for
+JavaScript/TypeScript; `labeler.yml` -- PR path labels. The dev servers are
+local only.
 
 `npm test` also covers the replay suite; a single workspace runs with
 `npm test -w <workspace>` (e.g. `npm test -w @far-beyond-the-sun/server`).
