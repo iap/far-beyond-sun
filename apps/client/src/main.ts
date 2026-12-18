@@ -6,6 +6,7 @@ import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
 import { Ui } from "./ui";
 import { objectiveFor, inBeacon } from "./objective";
+import { intentFor, isTextEntry, nextZoom, ownsSpace, shouldAttack } from "./controls";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 const params = new URLSearchParams(location.search);
@@ -193,48 +194,91 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
 if (url) client.connect();
 ui.setTitleStatus(status || "connecting…", false);
 
-/** Space strikes the nearest enemy: the server decides whether it lands. */
+/** Attack, zoom and pause share one intent map (controls.ts). */
+let attackHeld = false;
+let lastAttackAt = Number.NEGATIVE_INFINITY;
+
+/** One melee swing at the nearest enemy in range; the server decides if it lands. */
+function tryAttack(now: number): void {
+  if (!shouldAttack(attackHeld, now, lastAttackAt)) return;
+  const mine = last?.players.find((p) => p.id === me);
+  if (!mine) return;
+  let target: string | undefined;
+  let nearest = Number.POSITIVE_INFINITY;
+  for (const enemy of last?.enemies ?? []) {
+    const distance = Math.hypot(enemy.x - mine.x, enemy.y - mine.y);
+    if (distance < nearest) {
+      nearest = distance;
+      target = enemy.id;
+    }
+  }
+  if (target === undefined || nearest > ATTACK_RANGE) return;
+  client.sendAttack(target);
+  lastAttackAt = now;
+}
+
+function zoomBy(wheelDeltaY: number): void {
+  renderer?.setZoom(nextZoom(renderer.zoomLevel(), wheelDeltaY));
+}
+
 window.addEventListener(
   "keydown",
   (event) => {
-    if (event.key !== " ") return;
-    const focus = document.activeElement;
-    if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement || focus instanceof HTMLButtonElement) {
+    const intent = intentFor(event.key);
+    if (!intent) return;
+    if (intent === "attack") {
+      if (ownsSpace(document.activeElement?.tagName)) return;
+      attackHeld = true; // held, not repeated: the frame loop polls it on the cooldown
+      event.preventDefault();
       return;
     }
-    event.preventDefault();
-    const mine = last?.players.find((p) => p.id === me);
-    if (!mine) return;
-    let target: string | undefined;
-    let nearest = Number.POSITIVE_INFINITY;
-    for (const enemy of last?.enemies ?? []) {
-      const distance = Math.hypot(enemy.x - mine.x, enemy.y - mine.y);
-      if (distance < nearest) {
-        nearest = distance;
-        target = enemy.id;
+    if (event.repeat) return; // discrete intents fire once per press
+    if (intent === "zoomIn" || intent === "zoomOut") {
+      if (isTextEntry(document.activeElement?.tagName)) return;
+      zoomBy(intent === "zoomIn" ? -1 : 1);
+      event.preventDefault();
+    } else if (intent === "pause") {
+      if (isTextEntry(document.activeElement?.tagName)) return;
+      event.preventDefault();
+      if (ui.isPauseOpen()) ui.closePause();
+      else {
+        ui.openPause();
+        releaseInput();
       }
     }
-    if (target !== undefined && nearest <= ATTACK_RANGE) client.sendAttack(target);
+    // skill1-4 are reserved: the engine has one ability today.
   },
   { signal: teardown.signal },
 );
-
-/** P toggles the pause dialog (Escape closes it natively through the dialog). */
 window.addEventListener(
-  "keydown",
+  "keyup",
   (event) => {
-    if (event.key.toLowerCase() !== "p" || event.repeat) return;
-    const focus = document.activeElement;
-    if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement) return;
-    event.preventDefault();
-    if (ui.isPauseOpen()) ui.closePause();
-    else {
-      ui.openPause();
-      releaseInput();
-    }
+    if (intentFor(event.key) === "attack") attackHeld = false;
   },
   { signal: teardown.signal },
 );
+// Mouse: hold left to attack, wheel to zoom. The stick is touch/pen only.
+canvas.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    attackHeld = true;
+  },
+  { signal: teardown.signal },
+);
+for (const type of ["pointerup", "pointercancel", "pointerleave"] as const) {
+  canvas.addEventListener(type, () => (attackHeld = false), { signal: teardown.signal });
+}
+canvas.addEventListener(
+  "wheel",
+  (event) => {
+    if (isTextEntry(document.activeElement?.tagName)) return;
+    event.preventDefault();
+    zoomBy(event.deltaY);
+  },
+  { passive: false, signal: teardown.signal },
+);
+window.addEventListener("blur", () => (attackHeld = false), { signal: teardown.signal });
 
 let lastSent = 0;
 let lastDx = 0;
@@ -257,6 +301,7 @@ function releaseInput(): void {
   if (!noPredict) predictor.stop(now);
   keyboard.clear();
   stick.release();
+  attackHeld = false;
   // On resume a still-held key resends once, cleanly.
   lastDx = 0;
   lastDy = 0;
@@ -292,7 +337,7 @@ function frame(now: number): void {
     // Any focused form control owns the keyboard: arrows in the target select
     // must not also move the character.
     const focus = document.activeElement;
-    const typing = focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement;
+    const typing = isTextEntry(focus?.tagName);
     // Priority: a held pointer stick, then a deflected gamepad, then keys.
     const pad = gamepad.poll();
     const padActive = pad.dx !== 0 || pad.dy !== 0;
@@ -310,6 +355,7 @@ function frame(now: number): void {
       lastDx = dx;
       lastDy = dy;
     }
+    if (!paused) tryAttack(now);
     // In ?nopredict the local hero is drawn from the latest snapshot, not the
     // 100 ms interpolation target, so an acknowledged input is visible on the
     // next frame and the latency sample matches what the player saw.

@@ -174,6 +174,14 @@ describe("PointerStick", () => {
     target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
     expect(stick.active()).toBe(false);
   });
+
+  it("leaves the mouse to the desktop controls", () => {
+    const { target, stick } = fakeStick();
+    target.dispatch("pointerdown", pointer({ pointerType: "mouse", clientX: 10, clientY: 10 }));
+    expect(stick.active()).toBe(false);
+    target.dispatch("pointerdown", pointer({ pointerType: "touch", clientX: 10, clientY: 10 }));
+    expect(stick.active()).toBe(true); // touch still owns the stick
+  });
 });
 
 function pad(over: { axes?: number[]; pressed?: number[] } = {}): PadState {
