@@ -12,6 +12,7 @@
 | `concepts/far-beyond-the-sun.md` | The core MMORPG concept (slice in progress) |
 | `concepts/backlog.md` | Candidate concepts, proposals only |
 | `architecture/MMORPG-RUNTIME.md` | Server-authoritative runtime for the MMORPG (implemented in part) |
+| `architecture/INTERACTIONS.md` | Interaction blueprint: the actor x actor matrix and its open cells |
 | `reports/README.md` | Evidence for one concept gate: measured numbers and their method |
 | `world/timeline.json` | Story timeline data (`TIMELINE.md` is generated from it) |
 | `decisions/` | Architecture decision records (one page per decision) |
