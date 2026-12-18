@@ -7,6 +7,30 @@ touch stick). Desktop bindings live in
 The rule: an action is an **intent**, and a key or mouse button is bound to it in
 one map. The frame loop asks for intents, never for raw keys.
 
+```mermaid
+flowchart LR
+  subgraph Keyboard
+    WASD["W A S D / arrows"]
+    SPACE[Space]
+    NUM["1 2 3 4"]
+    PM["+ / -"]
+    P[P]
+  end
+  subgraph Mouse
+    LMB[Left button]
+    WHEEL[Wheel]
+  end
+  WASD --> MOVE[Move]
+  SPACE --> ATTACK["Attack (held, server cooldown)"]
+  LMB --> ATTACK
+  NUM -.-> SKILLS["Skills 1-4 (reserved)"]
+  WHEEL --> ZOOM["Zoom 0.6-1.8"]
+  PM --> ZOOM
+  P --> PAUSE[Pause]
+```
+
+Solid edges are implemented; the dotted edge is reserved.
+
 ## Intents today
 
 | Intent | Keyboard | Mouse / other | Runs |
