@@ -7,9 +7,10 @@ repository.
 
 This is the central repository of the Far Beyond the Sun universe - an MMORPG
 world - with the setting docs, the concept registry and the MMORPG code built in
-it. A game lives under `games/<slug>/` as an independent deployable package with
-its own `AGENTS.md`, `README.md` and test suite; a prototype lives under
-`prototypes/<slug>/` and may import the engine but never a game.
+it. When one exists, a game lives under `games/<slug>/` as an independent
+deployable package with its own `AGENTS.md`, `README.md` and test suite; a
+prototype lives under `prototypes/<slug>/` and may import the engine but never a
+game. Neither directory exists yet.
 
 The current workspaces are `engine/` (pure simulation and wire contracts),
 `platform/opengame/` (the OpenGame adapter), `apps/server/` (the authoritative
@@ -76,8 +77,22 @@ local only.
 
 `npm test` also covers the replay suite; a single workspace runs with
 `npm test -w <workspace>` (e.g. `npm test -w @far-beyond-the-sun/server`).
-Per game, run from `games/<slug>/`: `npm run dev`, `npm test`,
+Per game, run from `games/<slug>/` once one exists: `npm run dev`, `npm test`,
 `npm run build` (a game may also define `simulate` for headless runs).
+
+## Tracking
+
+`docs/concepts/`, `docs/reports/` and `docs/STATUS.md` are the source of truth;
+GitHub issues, milestones and boards are pointers, never copies. The process
+details live in `CONTRIBUTING.md`.
+
+- Open an issue only for work that has no document yet (a verified defect, a
+  one-line chore): one concern, one paragraph plus a link, closed by
+  `Closes #N` in the resolving PR.
+- Never restate a concept, a metric or a gate position in an issue, milestone
+  or board card. Do not create a Projects board; `docs/STATUS.md` is the board.
+- Stack PRs only for genuinely dependent layers, at most three, each reviewable
+  on its own and merged bottom-up. Never stack a docs gate with code.
 
 ## Review before merge
 

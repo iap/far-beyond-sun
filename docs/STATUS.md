@@ -18,10 +18,11 @@ flowchart LR
   decision -- reshape --> concept
   decision -- kill --> stop[Stop]
   classDef here stroke:#e11d48,stroke-width:3px
-  class playtest here
+  class slice,playtest here
 ```
 
-The marked stage is the current one.
+The marked stages are the current ones: the slice is built, and its exit
+evidence is still open.
 
 ## Gate position
 
