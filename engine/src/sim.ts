@@ -23,8 +23,10 @@ export const SPEED = 220;
  * v6: deterministic body separation (players and enemies no longer stack).
  * v7: melee damage against enemies comes from the attacker's character stats
  * (was the MELEE_DAMAGE constant).
+ * v8: setPlayerPower ends a down state (a full heal used to leave the respawn
+ * timer set, discarding it).
  */
-export const SIM_VERSION = 7;
+export const SIM_VERSION = 8;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -132,12 +134,17 @@ export interface EnemyConfig {
 
 /**
  * Place one enemy. Ids come from the caller (content), so the room holds no
- * hidden counter and a checkpoint restores them exactly. Idempotent like
- * `addPlayer`: respawning an existing id returns the existing state.
+ * hidden counter and a checkpoint restores them exactly. Idempotent for the
+ * SAME kind: a repeated spawn returns the existing state untouched (its hp,
+ * position and config are authoritative). A different kind under an existing
+ * id is a content bug, so it throws instead of silently keeping the old one.
  */
 export function spawnEnemy(room: RoomState, id: EnemyId, kind: string, at: { x: number; y: number }, config: EnemyConfig = {}): EnemyState {
   const existing = room.enemies.get(id);
-  if (existing) return existing;
+  if (existing) {
+    if (existing.kind !== kind) throw new Error(`spawnEnemy: ${id} is already a ${existing.kind}, not a ${kind}`);
+    return existing;
+  }
   const hp = config.hp ?? 100;
   const enemy: EnemyState = {
     id,
@@ -185,7 +192,10 @@ export function addPlayer(room: RoomState, id: PlayerId): PlayerState {
 
 /**
  * Apply character-derived power to a player already in the room: the hp
- * ceiling (and a full heal, as on entering a room), and attack damage.
+ * ceiling, attack damage, and a full heal. Because this is what entering a
+ * room (or resuming a session) does, it also ends a down state: leaving the
+ * respawn timer set would discard the heal at respawn and keep the player
+ * frozen despite full hp.
  */
 export function setPlayerPower(room: RoomState, id: PlayerId, power: { maxHp: number; damage: number }): boolean {
   const p = room.players.get(id);
@@ -193,6 +203,7 @@ export function setPlayerPower(room: RoomState, id: PlayerId, power: { maxHp: nu
   p.maxHp = power.maxHp;
   p.hp = power.maxHp;
   p.damage = power.damage;
+  p.respawnAtTick = undefined;
   return true;
 }
 

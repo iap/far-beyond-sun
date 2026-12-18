@@ -17,7 +17,6 @@ export const BEACON_RADIUS = 40;
 
 export const SPAR_KIND = "spar";
 export const DUNGEON_KIND = "dungeon";
-export const ACTIVITY_KINDS: readonly string[] = [SPAR_KIND, DUNGEON_KIND];
 
 /** Per-round activity state; `endsAtTick` is in the room's own tick. */
 export interface ActivityState {
@@ -105,11 +104,17 @@ export const DUNGEON_CONTENT: DungeonContent = {
   wardenSpeed: 175,
 };
 
+/** The encounter's enemy ids: one list, so a re-create can clear exactly its own. */
+const ENCOUNTER_IDS = ["e_husk_1", "e_husk_2", "e_warden"] as const;
+
 /** Clear both husks and the warden before the timer: cooperative. */
 export const dungeon: ActivityDefinition<Partial<DungeonContent> | undefined> = {
   kind: DUNGEON_KIND,
   create(room, ticks, override) {
     const content = { ...DUNGEON_CONTENT, ...override };
+    // A re-created encounter starts clean: spawnEnemy is idempotent by id, so
+    // without this a second create would keep the previous round's hurt enemies.
+    for (const id of ENCOUNTER_IDS) room.enemies.delete(id);
     const husk = { hp: content.huskHp, damage: content.huskDamage, speed: content.huskSpeed, aggroRadius: 400 };
     spawnEnemy(room, "e_husk_1", "husk", { x: ARENA_CENTER - 160, y: ARENA_CENTER - 140 }, husk);
     spawnEnemy(room, "e_husk_2", "husk", { x: ARENA_CENTER + 160, y: ARENA_CENTER - 140 }, husk);
@@ -138,11 +143,14 @@ export const dungeon: ActivityDefinition<Partial<DungeonContent> | undefined> = 
   info: (_room, activity) => ({ endsAtTick: activity.endsAtTick }),
 };
 
-const REGISTRY: Record<string, ActivityDefinition> = {
-  [SPAR_KIND]: spar,
-  [DUNGEON_KIND]: dungeon as ActivityDefinition,
-};
+const REGISTRY = new Map<string, ActivityDefinition>([
+  [SPAR_KIND, spar],
+  [DUNGEON_KIND, dungeon as ActivityDefinition],
+]);
+
+/** Every registered kind, derived from the registry so the two cannot drift. */
+export const ACTIVITY_KINDS: readonly string[] = [...REGISTRY.keys()];
 
 export function activityDefinition(kind: string): ActivityDefinition | undefined {
-  return REGISTRY[kind];
+  return REGISTRY.get(kind);
 }
