@@ -204,7 +204,7 @@ test("derived checks pass and the sheet shows both kinds", () => {
   );
   assert.deepEqual(
     checks.map((c) => c.key),
-    ["STACK", "SCALE", "TYPE", "CONTRAST", "GEOM"],
+    ["STACK", "SCALE", "TYPE", "CONTRAST", "GEOM", "GRID"],
   );
 });
 
