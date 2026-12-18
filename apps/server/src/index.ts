@@ -27,7 +27,7 @@ import {
   type Snapshot,
 } from "@far-beyond-the-sun/engine";
 import { record, type CommandLog } from "./command-log";
-import { InMemoryStore, SqliteStore, hashToken, type Store } from "./store";
+import { InMemoryStore, SqliteStore, hashToken, type Store, type StoredSession } from "./store";
 import {
   ACTIVITY_CAPACITY,
   ACTIVITY_KINDS,
@@ -323,6 +323,21 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   }
 
   /**
+   * One listing, indexed: characterId -> the stored token hashes that
+   * reference it. A sweep passes one index through every drop instead of
+   * re-listing (and JSON-parsing every row) per dropped session.
+   */
+  function sessionTokensByCharacter(sessions: Array<StoredSession & { tokenHash: string }>): Map<CharacterId, Set<string>> {
+    const byCharacter = new Map<CharacterId, Set<string>>();
+    for (const stored of sessions) {
+      const tokens = byCharacter.get(stored.session.characterId);
+      if (tokens) tokens.add(stored.tokenHash);
+      else byCharacter.set(stored.session.characterId, new Set([stored.tokenHash]));
+    }
+    return byCharacter;
+  }
+
+  /**
    * Sweeper/hello path: the session may exist only in the store (after a restart).
    * Expiry and capacity eviction revoke the credential; a character **with
    * progression** survives untouched (ADR 0003: a restart must not lower a
@@ -330,12 +345,23 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
    * path exists, but never destroyed by a timer. A never-played identity is
    * deleted whole instead, so anonymous hello spam cannot accumulate durable
    * rows forever or evict real players' credentials ahead of its own.
+   *
+   * `references` is the caller's listing index (see `sessionTokensByCharacter`);
+   * it is kept in step by removing the dropped token, so a sweep's later drops
+   * see exactly what a fresh listing would. Omitted, one listing is taken.
    */
-  function dropStoredSession(tokenHash: string, playerId: PlayerId, characterId: CharacterId): void {
+  function dropStoredSession(
+    tokenHash: string,
+    playerId: PlayerId,
+    characterId: CharacterId,
+    references: Map<CharacterId, Set<string>> = sessionTokensByCharacter(store.listSessions()),
+  ): void {
     // A token in its rotation grace window shares its character with the
     // rotated session: deleting the character for one row would break the
     // other, possibly live, session.
-    const referencedElsewhere = store.listSessions().some((s) => s.tokenHash !== tokenHash && s.session.characterId === characterId);
+    const tokens = references.get(characterId);
+    const referencedElsewhere = tokens !== undefined && tokens.size - (tokens.has(tokenHash) ? 1 : 0) > 0;
+    tokens?.delete(tokenHash); // the row is about to go: keep the index exact
     if (!referencedElsewhere && isNeverPlayed(store.loadCharacter(characterId))) {
       store.transaction(() => {
         store.revokeSession(tokenHash);
@@ -1171,6 +1197,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     // One listing for the whole sweep: expiry drops and capacity eviction
     // share it, tracking the remaining count locally instead of re-querying.
     const storedSessions = store.listSessions();
+    const references = sessionTokensByCharacter(storedSessions);
     const dropped = new Set<string>();
     for (const stored of storedSessions) {
       const live = sessionByPlayer.get(stored.session.playerId);
@@ -1178,7 +1205,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       // must still expire, or a leaked token would live as long as the owner.
       const isLiveToken = live?.ws !== undefined && stored.tokenHash === hashToken(live.session.token);
       if (isLiveToken || (now <= stored.expiresAt && now - stored.createdAt <= maxSessionAgeMs)) continue;
-      dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
+      dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId, references);
       dropped.add(stored.tokenHash);
     }
     let remaining = storedSessions.length - dropped.size;
@@ -1193,7 +1220,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         .map(({ s }) => s);
       for (const stored of idle) {
         if (remaining <= 4 * maxPlayers) break;
-        dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId);
+        dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId, references);
         remaining--;
       }
     }
