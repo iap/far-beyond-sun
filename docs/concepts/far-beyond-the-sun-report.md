@@ -88,8 +88,11 @@ playtest has been run for this report.
 - **Rollback counters** in `LocalPredictor`, shown in `?debug` with rtt.
 - **Replay outcome pairing** fixed and tested: a result now pairs with the
   same-kind created event that had ended by its tick.
+- **Minimal chat UI** restored in the client (log, input, Enter to focus,
+  Escape to hand the keyboard back), so the two-tester session can use the
+  social loop the server already supports.
 
-Test suite: 209 tests pass (server 71, engine 34, client 54, opengame 12,
+Test suite: 211 tests pass (server 71, engine 34, client 56, opengame 12,
 timeline 16, character sheet 22), plus typecheck, format and build.
 
 ## Next moves
@@ -99,5 +102,5 @@ timeline 16, character sheet 22), plus typecheck, format and build.
 2. **Run one browser session on a quiet machine** with `?debug`: record rtt and
    the rollback share for kill criterion 2, and re-run the bench to certify the
    wall-clock p99.
-3. **Restore a minimal chat UI** - it is in the slice scope and currently only
-   the server side exists - and decide on hub bots for the empty-world risk.
+3. **Decide on hub bots** for the empty-world risk - the chat UI is back, so
+   the social loop can be tested as designed.
