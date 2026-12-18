@@ -126,7 +126,12 @@ export function duplicateDocIds(records) {
   const seen = new Map();
   const dupes = [];
   for (const record of records) {
-    const id = docId(record);
+    let id;
+    try {
+      id = docId(record);
+    } catch {
+      continue; // validateRecord reports the underivable slug; this check is set-level only
+    }
     if (seen.has(id)) dupes.push(`${id}: ${seen.get(id)} and ${record.print.slug}`);
     else seen.set(id, record.print.slug);
   }

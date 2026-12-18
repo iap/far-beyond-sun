@@ -316,6 +316,8 @@ test("identity covers every drawn field, ignores property order and rejects dupl
   const other = { ...record, print: { ...record.print, slug: "other-01" } };
   assert.equal(docId(other), docId(record));
   assert.equal(duplicateDocIds([record, other]).length, 1);
+  // An underivable slug is a validation error, not a crash in the set check.
+  assert.deepEqual(duplicateDocIds([{ print: { slug: "wanderer" } }]), []);
   // A slug without a number has no derivable identity.
   assert.ok(validateRecord({ ...record, print: { ...record.print, slug: "wanderer" } }).some((e) => e.includes("numeric") || e.includes("ending in a number")));
 });

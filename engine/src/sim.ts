@@ -294,10 +294,11 @@ export function stepRoom(room: RoomState): void {
 /**
  * Push overlapping bodies apart, deterministically: players and enemies are
  * one list sorted by id, every pair is resolved in that order, and the whole
- * pass repeats a fixed number of times so a later push cannot leave an earlier
- * pair overlapping. Each body is clamped with its OWN radius; a push that a
- * wall clips is handed to the other body instead of being discarded.
- * Down players are not obstacles.
+ * pass repeats a fixed number of times so overlap shrinks pass by pass instead
+ * of depending on pair order. The passes are bounded, so a pathological stack
+ * can keep a small residual for a tick; it converges over the next ones.
+ * Each body is clamped with its OWN radius; a push that a wall clips is handed
+ * to the other body instead of being discarded. Down players are not obstacles.
  */
 const MAX_SEPARATION_PASSES = 8;
 

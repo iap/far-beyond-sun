@@ -989,6 +989,11 @@ describe("mmorpg room prototype", () => {
     // Two activities now run, so resuming act-2 would make three.
     const d = await connect(server.port, token);
     expect(d.welcome.session.roomId).toBe("hub-1");
+    // A launch must not reuse the empty act-2 either: same cap, same answer.
+    const e = await connect(server.port);
+    e.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "dungeon" }));
+    await waitFor(() => e.messages.some((m) => m.t === "error" && m.code === "room_full"));
+    expect(lastRoom(e)!.room.id).toBe("hub-1"); // not moved into the retained act-2
   });
 
   it("steps three rooms with sixteen players under the 8 ms p99 budget", (ctx) => {

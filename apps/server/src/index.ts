@@ -770,13 +770,19 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const kind = activity as ActivityKind;
     const group = groupOf(room, playerId);
     const members = group ? [...group].sort() : [playerId];
+    // An empty retained room is not live yet: reusing it must obey the same cap
+    // as creating one, or a launch could leave MAX_ACTIVITIES + 1 running.
+    const live = [...activities.values()].filter((r) => !r.activity?.finished && r.players.size > 0).length;
     let target = [...activities.values()].find(
-      (r) => !r.activity?.finished && r.activity?.kind === kind && r.players.size + members.length <= activityCapacity,
+      (r) =>
+        !r.activity?.finished &&
+        r.activity?.kind === kind &&
+        r.players.size + members.length <= activityCapacity &&
+        (r.players.size > 0 || live < MAX_ACTIVITIES),
     );
     if (!target) {
       // Finished rooms only hold players waiting for a hub slot: they must not
       // block the launch that frees one.
-      const live = [...activities.values()].filter((r) => !r.activity?.finished && r.players.size > 0).length;
       if (live >= MAX_ACTIVITIES) {
         sendError(ws, "room_full", "every activity is full");
         return;
