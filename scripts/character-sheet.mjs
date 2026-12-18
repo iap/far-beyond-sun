@@ -29,6 +29,8 @@ export const DEFAULT_RECORD = join(ROOT, "docs/world/characters/wanderer-01.json
 /** Sheet scale: every view is drawn from this, and labels its own ratio. */
 export const PX_PER_M = 300;
 export const CANVAS = { w: 1600, h: 1000 };
+/** One layout module: every panel edge and size is a multiple of it, and the drawn grid is 3 modules. */
+export const GRID = 8;
 /** The hero panel fits a figure up to this height at the sheet scale. */
 export const MAX_HEIGHT_M = 1.86;
 export const SIDES = ["blue", "red"];
@@ -63,15 +65,15 @@ const INK = {
   warm: "#f59e0b",
 };
 
-/** Panel boxes: one grid, no rounded cards. */
+/** Panel boxes: one grid, no rounded cards. Every value is a multiple of GRID. */
 const L = {
   hero: { x: 32, y: 112, w: 568, h: 648 },
   spec: { x: 32, y: 776, w: 568, h: 192 },
-  joint: { x: 616, y: 112, w: 384, h: 388 },
-  rig: { x: 616, y: 516, w: 384, h: 296 },
-  legend: { x: 616, y: 828, w: 384, h: 140 },
-  turn: { x: 1016, y: 112, w: 552, h: 388 },
-  title: { x: 1016, y: 516, w: 552, h: 452 },
+  joint: { x: 616, y: 112, w: 384, h: 384 },
+  rig: { x: 616, y: 512, w: 384, h: 296 },
+  legend: { x: 616, y: 824, w: 384, h: 144 },
+  turn: { x: 1016, y: 112, w: 552, h: 384 },
+  title: { x: 1016, y: 512, w: 552, h: 456 },
 };
 
 const num = (v) => String(Math.round(v * 100) / 100);
@@ -936,12 +938,15 @@ export function acceptanceChecks(d, body) {
   const roles = new Set(Object.values(TYPE));
   const offScale = [...new Set([...body.matchAll(/font-size="([\d.]+)"/g)].map((m) => Number(m[1])).filter((s) => !roles.has(s)))];
   const minContrast = Math.min(...[INK.line, INK.detail, INK.dim, INK.accent].map((c) => contrast(c, INK.panel)));
+  // One grid: every panel edge and the content area sit on the module.
+  const offGrid = [...Object.values(L).flatMap((b) => [b.x, b.y, b.w, b.h]), CANVAS.w - 64, CANVAS.h - 64].filter((n) => n % GRID !== 0);
   return [
     { key: "STACK", ok: Math.abs(Number(d.m.head) + Number(d.m.torso) + Number(d.m.leg) - Number(d.m.total)) < 0.0151, value: `${num(stack)} PX` },
     { key: "SCALE", ok: scaleOk, value: `${d.m.total} M` },
     { key: "TYPE", ok: minType >= MIN_TYPE && offScale.length === 0, value: offScale.length ? `OFF ${offScale.join("/")}` : String(minType) },
     { key: "CONTRAST", ok: minContrast >= 4.5, value: `${minContrast.toFixed(1)}:1` },
     { key: "GEOM", ok: !/NaN|Infinity|undefined/.test(body), value: /NaN|Infinity|undefined/.test(body) ? "NON-FINITE" : "FINITE" },
+    { key: "GRID", ok: offGrid.length === 0, value: offGrid.length ? `OFF ${offGrid.join("/")}` : `MOD ${GRID}` },
   ];
 }
 
@@ -964,7 +969,8 @@ function titleBlock(record, d, checks) {
     ["SOURCE", `docs/world/characters/${record.print.slug}.json`],
     ["DOC / REV", `${docId(record)} / ${revisionOf(record)}`],
     ["DERIVED", `PASS: ${checks[0].key} ${checks[0].value}, ${checks[1].key} ${checks[1].value}`],
-    ["DERIVED", `PASS: ${checks[2].key} ${checks[2].value}, ${checks[3].key} ${checks[3].value}, ${checks[4].key} ${checks[4].value}`],
+    ["DERIVED", `PASS: ${checks[2].key} ${checks[2].value}, ${checks[3].key} ${checks[3].value}`],
+    ["DERIVED", `PASS: ${checks[4].key} ${checks[4].value}, ${checks[5].key} ${checks[5].value}`],
     ["ASSERTED", `SILHOUETTE ${acc.silhouette.toUpperCase()}, CAMERA ${acc.camera.toUpperCase()}; LOD ${acc.lod.toUpperCase()}`],
     ["REVIEWER", acc.reviewer],
   ];
@@ -1010,10 +1016,13 @@ function header() {
 }
 
 function defs() {
+  // 3 modules per tile, anchored at the margin: every major line is a multiple
+  // of GRID from the frame, and the content area (1536 x 936) is a whole
+  // number of tiles in both directions, so the frame lands on major lines.
   return `<defs>
-<pattern id="grid" width="300" height="300" patternUnits="userSpaceOnUse">
-  <path d="M60 0V300 M120 0V300 M180 0V300 M240 0V300 M0 60H300 M0 120H300 M0 180H300 M0 240H300" stroke="${INK.grid}" stroke-width="0.6"/>
-  <path d="M0 0H300 M0 0V300" stroke="#1b405f" stroke-width="0.8"/>
+<pattern id="grid" width="${GRID * 3}" height="${GRID * 3}" patternUnits="userSpaceOnUse" patternTransform="translate(32 32)">
+  <path d="M${GRID} 0V${GRID * 3} M${GRID * 2} 0V${GRID * 3} M0 ${GRID}H${GRID * 3} M0 ${GRID * 2}H${GRID * 3}" stroke="${INK.grid}" stroke-width="0.5"/>
+  <path d="M0 0H${GRID * 3} M0 0V${GRID * 3}" stroke="#1b405f" stroke-width="0.9"/>
 </pattern>
 </defs>`;
 }
