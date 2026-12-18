@@ -1,0 +1,29 @@
+## What
+
+<!-- What changes, in one paragraph. -->
+
+## Why
+
+<!-- The problem, or the concept/report this serves. Link it; do not restate it. -->
+
+## Design sketch
+
+<!-- Content/design changes only: rough before -> after. Fenced mermaid or ASCII.
+     Delete this section for code-only changes. -->
+
+## Verified
+
+<!-- The commands you actually ran, with their result. Never claim a check you did not run. -->
+
+- [ ] `npm test`
+- [ ] `npm run typecheck`
+- [ ] `npm run format:check`
+- [ ] artifact checks (timeline / character sheet) when docs changed
+
+## Not verified / known limits
+
+<!-- What was skipped and why; what this PR does not decide. -->
+
+## Tracking
+
+<!-- Closes #N, or the concept/report this serves. No milestone or board card. -->
