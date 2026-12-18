@@ -72,6 +72,19 @@ function exerciseStore(make: () => Store): void {
     store.close();
   });
 
+  it("keeps createdAt when a session is re-created for a stored token hash", () => {
+    const store = make();
+    const hash = hashToken("rotating-token");
+    store.createSession(hash, session(), 1234, 1000);
+    // A rotation path that forgets the original value must not restart the
+    // absolute age cap: only expiry and the room hint may move.
+    store.createSession(hash, session({ roomId: "act-9" }), 9999, 5000);
+    const expected = { session: { ...session(), token: "", roomId: "act-9" }, expiresAt: 9999, createdAt: 1000 };
+    expect(store.findSession(hash)).toEqual(expected);
+    expect(store.listSessions()).toEqual([{ tokenHash: hash, ...expected }]);
+    store.close();
+  });
+
   it("commits transactions whole and rolls them back whole on throw", () => {
     const store = make();
     store.saveCharacter(character());
