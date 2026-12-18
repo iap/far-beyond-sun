@@ -14,6 +14,7 @@
 | `architecture/MMORPG-RUNTIME.md` | Server-authoritative runtime for the MMORPG (implemented in part) |
 | `architecture/INTERACTIONS.md` | Interaction blueprint: the actor x actor matrix and its open cells |
 | `architecture/CONTROLS.md` | Desktop and touch controls: the intent map and its rules |
+| `architecture/MAPS.md` | Map blueprint: local room layouts, zones and the world graph |
 | `reports/README.md` | Evidence for one concept gate: measured numbers and their method |
 | `world/timeline.json` | Story timeline data (`TIMELINE.md` is generated from it) |
 | `decisions/` | Architecture decision records (one page per decision) |
