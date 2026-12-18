@@ -91,6 +91,9 @@ export class PointerStick {
       (e) => {
         if (this.pointerId !== undefined) return; // the first pointer owns the stick
         if (e.button > 0) return; // right/middle mouse button is not a drag
+        // Mouse drags belong to the desktop controls (attack, zoom); the stick
+        // is the touch/pen affordance.
+        if (e.pointerType === "mouse") return;
         this.pointerId = e.pointerId;
         this.origin = { x: e.clientX, y: e.clientY };
         this.dir = { dx: 0, dy: 0 };
