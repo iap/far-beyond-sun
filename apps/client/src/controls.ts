@@ -51,6 +51,31 @@ export function shouldAttack(held: boolean, now: number, lastAttackAt: number, c
   return held && now - lastAttackAt >= cooldownMs;
 }
 
+/**
+ * Attack is held by two independent sources. They are tracked separately so a
+ * release from one (or a touch/pen release on the canvas) cannot cancel the
+ * other, and so focus can silence the keyboard without silencing the mouse.
+ */
+export interface AttackState {
+  keyboard: boolean;
+  mouse: boolean;
+}
+
+export const NO_ATTACK: AttackState = { keyboard: false, mouse: false };
+
+export function pressAttack(state: AttackState, source: keyof AttackState): AttackState {
+  return { ...state, [source]: true };
+}
+
+export function releaseAttack(state: AttackState, source: keyof AttackState): AttackState {
+  return { ...state, [source]: false };
+}
+
+/** The effective held state: Space stands down while a control owns it; the mouse does not. */
+export function wantsAttack(state: AttackState, focusedTagName: string | undefined): boolean {
+  return state.mouse || (state.keyboard && !ownsSpace(focusedTagName));
+}
+
 /** Text entry owns the keyboard: movement and game keys must stand down. */
 export function isTextEntry(tagName: string | undefined): boolean {
   return tagName === "INPUT" || tagName === "SELECT" || tagName === "TEXTAREA";

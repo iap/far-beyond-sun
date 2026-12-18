@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { ATTACK_COOLDOWN_MS, ZOOM_MAX, ZOOM_MIN, clampZoom, intentFor, isTextEntry, nextZoom, ownsSpace, shouldAttack } from "../src/controls";
+import {
+  ATTACK_COOLDOWN_MS,
+  NO_ATTACK,
+  ZOOM_MAX,
+  ZOOM_MIN,
+  clampZoom,
+  intentFor,
+  isTextEntry,
+  nextZoom,
+  ownsSpace,
+  pressAttack,
+  releaseAttack,
+  shouldAttack,
+  wantsAttack,
+} from "../src/controls";
 
 describe("intent map", () => {
   it("maps the documented keys and nothing else", () => {
@@ -47,6 +61,25 @@ describe("attack gating", () => {
     expect(shouldAttack(true, 1000, 900)).toBe(false);
     expect(shouldAttack(true, 1000, 1000 - ATTACK_COOLDOWN_MS)).toBe(true);
     expect(shouldAttack(true, 1000, 0)).toBe(true);
+  });
+
+  it("keeps the two sources independent", () => {
+    const both = pressAttack(pressAttack(NO_ATTACK, "keyboard"), "mouse");
+    expect(wantsAttack(both, undefined)).toBe(true);
+    // Releasing one leaves the other held.
+    expect(wantsAttack(releaseAttack(both, "keyboard"), undefined)).toBe(true);
+    expect(wantsAttack(releaseAttack(both, "mouse"), undefined)).toBe(true);
+    expect(wantsAttack(releaseAttack(releaseAttack(both, "mouse"), "keyboard"), undefined)).toBe(false);
+  });
+
+  it("silences Space while a control owns it, but never the mouse", () => {
+    const keyboard = pressAttack(NO_ATTACK, "keyboard");
+    const mouse = pressAttack(NO_ATTACK, "mouse");
+    for (const tag of ["INPUT", "TEXTAREA", "BUTTON"]) {
+      expect(wantsAttack(keyboard, tag)).toBe(false);
+      expect(wantsAttack(mouse, tag)).toBe(true);
+    }
+    expect(wantsAttack(keyboard, "CANVAS")).toBe(true);
   });
 });
 

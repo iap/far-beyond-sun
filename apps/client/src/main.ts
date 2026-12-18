@@ -6,7 +6,7 @@ import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
 import { Ui } from "./ui";
 import { objectiveFor, inBeacon } from "./objective";
-import { intentFor, isTextEntry, nextZoom, ownsSpace, shouldAttack } from "./controls";
+import { NO_ATTACK, intentFor, isTextEntry, nextZoom, ownsSpace, pressAttack, releaseAttack, shouldAttack, wantsAttack, type AttackState } from "./controls";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 const params = new URLSearchParams(location.search);
@@ -124,6 +124,10 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     status = "";
     predictor.reset();
     predictorRoomId = undefined;
+    // A new connection: the previous socket's latency sample describes a
+    // socket that no longer exists, and its send times can never be acked.
+    lastRtt = undefined;
+    sentAt.clear();
     renderer?.reset(); // never interpolate across a reconnect gap, same room or not
     const player = platform.player();
     ui.setTitleStatus(player.signedIn ? `@${player.handle ?? player.id ?? "player"}` : "connected", true);
@@ -195,12 +199,15 @@ if (url) client.connect();
 ui.setTitleStatus(status || "connecting…", false);
 
 /** Attack, zoom and pause share one intent map (controls.ts). */
-let attackHeld = false;
+let attack: AttackState = NO_ATTACK;
+/** The mouse pointer that started a held attack, so another pointer's release cannot end it. */
+let attackPointer: number | undefined;
 let lastAttackAt = Number.NEGATIVE_INFINITY;
 
 /** One melee swing at the nearest enemy in range; the server decides if it lands. */
 function tryAttack(now: number): void {
-  if (!shouldAttack(attackHeld, now, lastAttackAt)) return;
+  // Space stands down while chat (or a button) owns it; the mouse does not.
+  if (!shouldAttack(wantsAttack(attack, document.activeElement?.tagName), now, lastAttackAt)) return;
   const mine = last?.players.find((p) => p.id === me);
   if (!mine) return;
   let target: string | undefined;
@@ -228,8 +235,10 @@ window.addEventListener(
     if (!intent) return;
     if (intent === "attack") {
       if (ownsSpace(document.activeElement?.tagName)) return;
-      attackHeld = true; // held, not repeated: the frame loop polls it on the cooldown
+      attack = pressAttack(attack, "keyboard"); // held, not repeated: the frame loop polls it on the cooldown
       event.preventDefault();
+      // A tap shorter than one frame would otherwise be lost: attempt now too.
+      tryAttack(performance.now());
       return;
     }
     if (event.repeat) return; // discrete intents fire once per press
@@ -253,7 +262,7 @@ window.addEventListener(
 window.addEventListener(
   "keyup",
   (event) => {
-    if (intentFor(event.key) === "attack") attackHeld = false;
+    if (intentFor(event.key) === "attack") attack = releaseAttack(attack, "keyboard");
   },
   { signal: teardown.signal },
 );
@@ -262,12 +271,24 @@ canvas.addEventListener(
   "pointerdown",
   (event) => {
     if (event.pointerType !== "mouse" || event.button !== 0) return;
-    attackHeld = true;
+    attackPointer = event.pointerId;
+    attack = pressAttack(attack, "mouse");
+    tryAttack(performance.now()); // same reason as Space: a short click must land
   },
   { signal: teardown.signal },
 );
 for (const type of ["pointerup", "pointercancel", "pointerleave"] as const) {
-  canvas.addEventListener(type, () => (attackHeld = false), { signal: teardown.signal });
+  canvas.addEventListener(
+    type,
+    (event) => {
+      // Only the pointer that started the attack can end it: a touch or pen
+      // release must not cancel a held mouse attack.
+      if (attackPointer !== undefined && event.pointerId !== attackPointer) return;
+      attack = releaseAttack(attack, "mouse");
+      attackPointer = undefined;
+    },
+    { signal: teardown.signal },
+  );
 }
 canvas.addEventListener(
   "wheel",
@@ -278,7 +299,17 @@ canvas.addEventListener(
   },
   { passive: false, signal: teardown.signal },
 );
-window.addEventListener("blur", () => (attackHeld = false), { signal: teardown.signal });
+window.addEventListener("blur", () => (attack = NO_ATTACK), { signal: teardown.signal });
+// A hidden page can miss the release event entirely (a backgrounded tab gets no
+// pointerup); reset like movement does, or the next active frames keep attacking.
+document.addEventListener(
+  "visibilitychange",
+  () => {
+    if (document.visibilityState === "hidden") attack = NO_ATTACK;
+  },
+  { signal: teardown.signal },
+);
+window.addEventListener("pagehide", () => (attack = NO_ATTACK), { signal: teardown.signal });
 
 let lastSent = 0;
 let lastDx = 0;
@@ -301,7 +332,8 @@ function releaseInput(): void {
   if (!noPredict) predictor.stop(now);
   keyboard.clear();
   stick.release();
-  attackHeld = false;
+  attack = NO_ATTACK;
+  attackPointer = undefined;
   // On resume a still-held key resends once, cleanly.
   lastDx = 0;
   lastDy = 0;
