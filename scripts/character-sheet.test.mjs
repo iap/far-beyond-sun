@@ -13,6 +13,7 @@ import {
   clip,
   derive,
   docId,
+  duplicateDocIds,
   estW,
   jointsOf,
   renderSheet,
@@ -248,6 +249,19 @@ test("every committed sheet is visually valid: labels inside the canvas, none ov
       boxes.push({ label, left, right: left + w, top: y - size, bottom: y });
     }
     assert.ok(boxes.length > 0, `${file}: no text found`);
+    const rules = [...svg.matchAll(/<line [^>]*x1="([\d.-]+)" y1="([\d.-]+)" x2="([\d.-]+)" y2="([\d.-]+)"/g)]
+      .map((m) => ({ x1: Number(m[1]), y1: Number(m[2]), x2: Number(m[3]), y2: Number(m[4]) }))
+      .filter((l) => Math.abs(l.y1 - l.y2) < 0.01); // horizontal rules only
+    for (const b of boxes) {
+      for (const l of rules) {
+        const lo = Math.min(l.x1, l.x2);
+        const hi = Math.max(l.x1, l.x2);
+        assert.ok(
+          !(b.left < hi && b.right > lo && b.top < l.y1 && b.bottom > l.y1),
+          `${file}: rule at y=${l.y1} crosses label "${b.label}" (${b.top}..${b.bottom})`,
+        );
+      }
+    }
     for (const b of boxes) {
       assert.ok(b.left >= -1 && b.right <= CANVAS.w + 1, `${file}: label "${b.label}" leaves the canvas horizontally`);
       assert.ok(b.top >= -1 && b.bottom <= CANVAS.h + 1, `${file}: label "${b.label}" leaves the canvas vertically`);
@@ -279,4 +293,29 @@ test("each sheet has its own document id and a content-derived revision", () => 
     const changed = { ...record, print: { ...record.print, name: `${record.print.name}!` } };
     assert.notEqual(revisionOf(changed), revisionOf(record));
   }
+});
+
+test("identity covers every drawn field, ignores property order and rejects duplicate ids", () => {
+  const dir = dirname(DEFAULT_RECORD);
+  const file = readdirSync(dir).find((f) => f.endsWith(".json"));
+  const record = JSON.parse(readFileSync(join(dir, file), "utf8"));
+  const base = revisionOf(record);
+  const variants = [
+    { ...record, print: { ...record.print, name: `${record.print.name}!` } },
+    { ...record, screen: { ...record.screen, id: `${record.screen.id}x` } },
+    { ...record, screen: { ...record.screen, side: record.screen.side === "red" ? "blue" : "red" } },
+    { ...record, screen: { ...record.screen, level: record.screen.level + 1 } },
+    { ...record, screen: { ...record.screen, items: [...record.screen.items, "x"] } },
+    { ...record, screen: { ...record.screen, acceptance: { ...record.screen.acceptance, reviewer: `${record.screen.acceptance.reviewer}x` } } },
+  ];
+  for (const v of variants) assert.notEqual(revisionOf(v), base, "a drawn field must change the revision");
+  // Property order is formatting, not content.
+  const reordered = { ...record, print: Object.fromEntries(Object.entries(record.print).reverse()) };
+  assert.equal(revisionOf(reordered), base);
+  // Two distinct valid slugs can share a trailing number.
+  const other = { ...record, print: { ...record.print, slug: "other-01" } };
+  assert.equal(docId(other), docId(record));
+  assert.equal(duplicateDocIds([record, other]).length, 1);
+  // A slug without a number has no derivable identity.
+  assert.ok(validateRecord({ ...record, print: { ...record.print, slug: "wanderer" } }).some((e) => e.includes("numeric") || e.includes("ending in a number")));
 });

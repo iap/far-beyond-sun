@@ -112,19 +112,60 @@ function fit(s, size, maxW, tracking = 0, where = "its slot") {
 /**
  * Stable document identity for a record: the slug's trailing number, so the
  * six sheets are FBS-CHR-0001..0006 rather than one shared placeholder.
+ * validateRecord enforces the numbered suffix; uniqueness across the set is
+ * checked where the whole set is read.
  */
 export function docId(record) {
-  const n = String(record.print.slug).match(/(\d+)$/)?.[1] ?? "0";
+  const n = String(record.print.slug).match(/(\d+)$/)?.[1];
+  if (!n) throw new Error(`slug "${record.print.slug}" has no numeric suffix: cannot derive a document id`);
   return `FBS-CHR-${n.padStart(4, "0")}`;
 }
 
+/** Duplicate document ids across a record set: distinct slugs may share a number. */
+export function duplicateDocIds(records) {
+  const seen = new Map();
+  const dupes = [];
+  for (const record of records) {
+    const id = docId(record);
+    if (seen.has(id)) dupes.push(`${id}: ${seen.get(id)} and ${record.print.slug}`);
+    else seen.set(id, record.print.slug);
+  }
+  return dupes;
+}
+
+/** Canonical JSON: property order must not change an identity derived from content. */
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (isObj(value))
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((k) => [k, canonical(value[k])]),
+    );
+  return value;
+}
+
 /**
- * Content-derived revision: the first six hex of SHA-256 over the print layer.
- * It changes exactly when what reaches paper changes, so it can never drift
- * from the sheet the way a hand-maintained letter would.
+ * Content-derived revision: SHA-256 over every record field the sheet draws
+ * (print, and the screen fields in the title block and description), in a
+ * canonical order. It changes exactly when the rendered sheet changes.
  */
 export function revisionOf(record) {
-  return createHash("sha256").update(JSON.stringify(record.print)).digest("hex").slice(0, 6).toUpperCase();
+  const rendered = {
+    print: record.print,
+    screen: {
+      id: record.screen.id,
+      side: record.screen.side,
+      level: record.screen.level,
+      items: record.screen.items,
+      acceptance: record.screen.acceptance,
+    },
+  };
+  return createHash("sha256")
+    .update(JSON.stringify(canonical(rendered)))
+    .digest("hex")
+    .slice(0, 6)
+    .toUpperCase();
 }
 
 export function clip(s, size, maxW, tracking = 0) {
@@ -144,6 +185,8 @@ export function validateRecord(record) {
   if (!isObj(print)) errors.push("print must be an object: the layer that reaches paper");
   else {
     for (const f of ["slug", "name", "archetype"]) if (typeof print[f] !== "string" || !print[f]) errors.push(`print.${f} must be a non-empty string`);
+    if (typeof print.slug === "string" && print.slug && !/^[a-z0-9]+(?:-[a-z0-9]+)*-\d+$/.test(print.slug))
+      errors.push("print.slug must be lowercase kebab-case ending in a number: the document id derives from it");
     if (!EMBLEMS.includes(print.emblem)) errors.push(`print.emblem must be one of ${EMBLEMS.join(", ")}`);
     if (!isObj(print.body)) errors.push("print.body must be an object");
     else {
@@ -975,7 +1018,8 @@ function titleBlock(record, d, checks) {
     ["REVIEWER", acc.reviewer],
   ];
   rows.forEach(([k, v], i) => {
-    const y = box.y + 104 + i * 21;
+    // 20 px keeps the last row's baseline above the equipment divider at +372.
+    const y = box.y + 104 + i * 20;
     fit(k, 14, 144, 1, "title block label");
     p.push(text(box.x + 18, y, k, { size: TYPE.micro, fill: INK.dim, weight: 600, tracking: 1 }));
     if (typeof v === "function") p.push(v(y));
@@ -1103,9 +1147,15 @@ function main() {
   // is not the artifact, and the stale-file message points at this command.
   if (rest.length === 0) {
     const dir = dirname(DEFAULT_RECORD);
-    const codes = readdirSync(dir)
-      .filter((f) => f.endsWith(".json"))
-      .map((f) => one(join(dir, f), dir, check));
+    const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    // Identity is set-level: two valid slugs may share a trailing number.
+    const duplicates = duplicateDocIds(files.map((f) => JSON.parse(readFileSync(join(dir, f), "utf8"))));
+    if (duplicates.length > 0) {
+      console.error(`duplicate document ids: ${duplicates.join("; ")}`);
+      process.exitCode = 1;
+      return;
+    }
+    const codes = files.map((f) => one(join(dir, f), dir, check));
     process.exitCode = codes.some(Boolean) ? 1 : 0;
     return;
   }
