@@ -18,7 +18,7 @@ import {
 
 // The rules live in the engine now; these re-exports keep the server-facing names.
 export { ARENA_CENTER, BEACON_RADIUS, DUNGEON_CONTENT, type DungeonContent, type ActivityState };
-import { SIM_TAG, createCommandLog, record, rotateCommandLog, type CommandLog } from "./command-log";
+import { SIM_TAG, checkpointOf, createCommandLog, record, rotateCommandLog, type CommandLog } from "./command-log";
 
 export const HUB_ID: RoomId = "hub-1";
 export type ActivityKind = "spar" | "dungeon";
@@ -67,11 +67,14 @@ export function createHub(): Room {
 }
 
 export function createActivity(id: RoomId, ticks: number, kind: ActivityKind = ACTIVITY_KIND, content: DungeonContent = DUNGEON_CONTENT): Room {
-  const log = createCommandLog(SIM_TAG, TICK_HZ);
-  record(log, { tick: 0, type: "activity_created", activity: kind, endsAtTick: ticks });
   const world = createWorld();
   // The kind's own rules build the state (spawns, scores); the room only hosts it.
   const activity = activityDefinition(kind)!.create(world, ticks, content);
+  // Genesis must describe the created world, not an empty room: replay rebuilds
+  // enemies from the checkpoint, so a log created before the spawns diverges.
+  const log = createCommandLog(SIM_TAG, TICK_HZ);
+  log.base = checkpointOf(world);
+  record(log, { tick: 0, type: "activity_created", activity: kind, endsAtTick: ticks });
   return {
     id,
     kind: "activity",

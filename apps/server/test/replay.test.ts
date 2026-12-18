@@ -4,6 +4,7 @@ import { startServer, type RunningServer } from "../src/index";
 import {
   PROTOCOL_VERSION,
   TICK_HZ,
+  DUNGEON_CONTENT,
   addPlayer,
   attack,
   createRoom,
@@ -17,7 +18,7 @@ import {
 import { hashSnapshot } from "../src/canonical";
 import { createCommandLog, record, rotateCommandLog, SIM_TAG } from "../src/command-log";
 import { replay } from "../src/replay";
-import { createHub, joinRoom, maybeRotateRoomLog } from "../src/rooms";
+import { createActivity, createHub, joinRoom, maybeRotateRoomLog } from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
@@ -283,6 +284,36 @@ describe("command-log replay", () => {
       expect(result.broadcastHashes.get(tick)).toBe(hash);
     }
     expect(result.broadcastHashes.has(1)).toBe(false); // segment starts at the checkpoint
+  });
+
+  it("replays a dungeon activity exactly from its seeded genesis checkpoint", () => {
+    // Low husk hp keeps the kill case cheap: the first landed hit removes one.
+    const room = createActivity("act-1", 300, "dungeon", { ...DUNGEON_CONTENT, huskHp: 25 });
+    joinRoom(room, "p_1");
+
+    const broadcasts = new Map<number, string>();
+    const step = (): void => {
+      stepRoom(room.world);
+      broadcasts.set(room.world.tick, hashSnapshot(snapshot(room.world)));
+    };
+
+    // Enemies aggro and close in; record the attack only when it landed, as the server does.
+    let attacked = false;
+    for (let i = 0; i < 120 && !attacked; i++) {
+      step();
+      if (attack(room.world, "p_1", "e_husk_1")) {
+        record(room.log, { tick: room.world.tick, type: "attack", player: "p_1", target: "e_husk_1" });
+        attacked = true;
+      }
+    }
+    expect(attacked).toBe(true);
+    expect(room.world.enemies.has("e_husk_1")).toBe(false);
+    for (let i = 0; i < 10; i++) step();
+
+    const result = replay(room.log, room.world.tick);
+    expect(result.finalHash).toBe(hashSnapshot(snapshot(room.world)));
+    expect(broadcasts.size).toBeGreaterThan(0);
+    for (const [tick, hash] of broadcasts) expect(result.broadcastHashes.get(tick)).toBe(hash);
   });
 
   it("rotates a live room log through the rooms helper", () => {
