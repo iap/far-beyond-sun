@@ -12,6 +12,23 @@ a wish: it states whether the interaction is allowed today, who decides, whether
 consent is required, its range, what persists and what the player sees. An
 empty or "open" cell is an ambiguity that must be decided before code.
 
+```mermaid
+flowchart LR
+  P[Player]
+  E[Enemy]
+  N[NPC]
+  P -- "chat · invite/group · block" --> P
+  P -- "attack · block" --> E
+  E -- "chase · telegraphed strike" --> P
+  P -. "talk · attack · loot" .-> N
+  N -. "dialogue · quest" .-> P
+  classDef absent stroke-dasharray: 5 5
+  class N absent
+```
+
+Solid edges exist today. Dashed edges are proposed and gated on the playtest;
+the NPC actor does not exist yet, which is why it is drawn dashed.
+
 ## Actors
 
 | Actor | Exists | Owned by | Notes |
