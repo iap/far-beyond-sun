@@ -6,11 +6,6 @@
 
 <!-- The problem, or the concept/report this serves. Link it; do not restate it. -->
 
-## Design sketch
-
-<!-- Content/design changes only: rough before -> after. Fenced mermaid or ASCII.
-     Delete this section for code-only changes. -->
-
 ## Verified
 
 <!-- The commands you actually ran, with their result. Never claim a check you did not run. -->
@@ -27,3 +22,9 @@
 ## Tracking
 
 <!-- Closes #N, or the concept/report this serves. No milestone or board card. -->
+
+## Design sketch
+
+<!-- Content/design changes only: rough before -> after. Fenced mermaid or ASCII.
+     For a visual change (art, layout, a rendered sheet) you may also paste a
+     screenshot in the GitHub UI. Delete this section for code-only changes. -->
