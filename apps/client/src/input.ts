@@ -116,9 +116,19 @@ export class PointerStick {
     });
   }
 
-  /** True while a pointer is held (even before it moves): the stick owns direction. */
+  /** True while a pointer is held (even before it moves). */
   active(): boolean {
     return this.pointerId !== undefined;
+  }
+
+  /** True once the held pointer has moved past the tap slop: it is a drag now. */
+  dragged(): boolean {
+    return this.pointerId !== undefined && this.moved > TAP_SLOP;
+  }
+
+  /** True while the pointer is held without dragging: a tap-to-attack hold. */
+  holding(): boolean {
+    return this.pointerId !== undefined && this.moved <= TAP_SLOP;
   }
 
   /** Forget the held pointer (release, host pause, caller reset). */

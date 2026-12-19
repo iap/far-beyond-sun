@@ -1,5 +1,5 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
-import { ATTACK_RANGE, type RoomInfo } from "@far-beyond-the-sun/engine";
+import { ATTACK_COOLDOWN_TICKS, ATTACK_RANGE, TICK_HZ, type RoomInfo } from "@far-beyond-the-sun/engine";
 import { RoomClient, type RoomSnapshot } from "./net";
 import { LocalPredictor } from "./predict";
 import { ArenaRenderer } from "./renderer";
@@ -18,8 +18,8 @@ void platform.init();
 let renderer: ArenaRenderer | undefined;
 const keyboard = new Keyboard(window, document);
 // Virtual stick on the game view: touch or mouse drag, no hardware needed.
-// A tap (no drag) is a melee swing, like Space: no aiming at a creature.
-const stick = new PointerStick(canvas, window, document, () => strikeNearest());
+// A click or a held button (no drag) swings; a drag is movement instead.
+const stick = new PointerStick(canvas, window, document, () => swing(performance.now()));
 const gamepad = new GamepadInput();
 const predictor = new LocalPredictor();
 let predictorRoomId: string | undefined;
@@ -160,13 +160,22 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
 if (url) client.connect();
 ui.setTitleStatus(status || "connecting…", false);
 
+/** At most one swing per server cooldown, however fast the clicks or the hold. */
+let nextAttackAt = 0;
+
+/** Swing if the cooldown allows and something is in range; a miss costs nothing. */
+function swing(now: number): void {
+  if (now < nextAttackAt) return;
+  if (strikeNearest()) nextAttackAt = now + (ATTACK_COOLDOWN_TICKS / TICK_HZ) * 1000;
+}
+
 /**
- * One melee swing at the nearest enemy in range (a tap/click on the view):
- * the server decides whether it lands.
+ * One melee swing at the nearest enemy in range (a click, a held button, or
+ * moving): the server decides whether it lands. Returns whether it was sent.
  */
-function strikeNearest(): void {
+function strikeNearest(): boolean {
   const mine = last?.players.find((p) => p.id === me);
-  if (!mine) return;
+  if (!mine) return false;
   let target: string | undefined;
   let nearest = Number.POSITIVE_INFINITY;
   for (const enemy of last?.enemies ?? []) {
@@ -176,7 +185,9 @@ function strikeNearest(): void {
       target = enemy.id;
     }
   }
-  if (target !== undefined && nearest <= ATTACK_RANGE) client.sendAttack(target);
+  if (target === undefined || nearest > ATTACK_RANGE) return false;
+  client.sendAttack(target);
+  return true;
 }
 
 /** P toggles the pause dialog (Escape closes it natively through the dialog). */
@@ -258,11 +269,15 @@ function frame(now: number): void {
     // must not also move the character.
     const focus = document.activeElement;
     const typing = focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement;
-    // Priority: a held pointer stick, then a deflected gamepad, then keys.
+    // A held attack button keeps swinging; it only becomes the movement stick
+    // once it is dragged, so holding it never freezes keyboard movement.
+    if (!paused && stick.holding()) swing(now);
+    const stickMoving = stick.active() && stick.dragged();
     const pad = gamepad.poll();
     const padActive = pad.dx !== 0 || pad.dy !== 0;
-    const dx = typing || paused ? 0 : stick.active() ? stick.dx() : padActive ? pad.dx : keyboard.dx();
-    const dy = typing || paused ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
+    // Priority: a dragged pointer stick, then a deflected gamepad, then keys.
+    const dx = typing || paused ? 0 : stickMoving ? stick.dx() : padActive ? pad.dx : keyboard.dx();
+    const dy = typing || paused ? 0 : stickMoving ? stick.dy() : padActive ? pad.dy : keyboard.dy();
     if (!paused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
       const seq = client.sendInput(dx, dy);
       if (seq !== undefined) {

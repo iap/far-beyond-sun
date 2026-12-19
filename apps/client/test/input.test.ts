@@ -165,6 +165,21 @@ describe("PointerStick", () => {
     expect(taps).toHaveLength(1); // a cancelled pointer never taps
   });
 
+  it("tells a hold (attack) from a drag (move)", () => {
+    const { target, stick } = fakeStick();
+    target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+    expect(stick.holding()).toBe(true);
+    expect(stick.dragged()).toBe(false);
+    target.dispatch("pointermove", pointer({ clientX: 14, clientY: 12 })); // inside the slop
+    expect(stick.holding()).toBe(true);
+    target.dispatch("pointermove", pointer({ clientX: 30, clientY: 10 })); // past the slop
+    expect(stick.dragged()).toBe(true);
+    expect(stick.holding()).toBe(false);
+    target.dispatch("pointerup", pointer({}));
+    expect(stick.holding()).toBe(false);
+    expect(stick.dragged()).toBe(false);
+  });
+
   it("keeps the first pointer and ignores a second one or a right-click", () => {
     const { target, stick } = fakeStick();
     target.dispatch("pointerdown", pointer({ pointerId: 7, clientX: 0, clientY: 0 }));
