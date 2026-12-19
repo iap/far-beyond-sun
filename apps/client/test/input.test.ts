@@ -170,9 +170,12 @@ describe("PointerStick", () => {
     target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
     expect(stick.holding()).toBe(true);
     expect(stick.dragged()).toBe(false);
-    target.dispatch("pointermove", pointer({ clientX: 14, clientY: 12 })); // inside the slop
+    target.dispatch("pointermove", pointer({ clientX: 14, clientY: 12 })); // inside the tap slop
     expect(stick.holding()).toBe(true);
-    target.dispatch("pointermove", pointer({ clientX: 30, clientY: 10 })); // past the slop
+    target.dispatch("pointermove", pointer({ clientX: 20, clientY: 10 })); // jitter: past the tap slop, inside the hold slop
+    expect(stick.holding()).toBe(true);
+    expect(stick.dragged()).toBe(false);
+    target.dispatch("pointermove", pointer({ clientX: 40, clientY: 10 })); // past the hold slop
     expect(stick.dragged()).toBe(true);
     expect(stick.holding()).toBe(false);
     target.dispatch("pointerup", pointer({}));

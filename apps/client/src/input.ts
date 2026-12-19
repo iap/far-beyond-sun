@@ -53,6 +53,12 @@ export class Keyboard {
 export const STICK_RADIUS = 48;
 /** Pointer travel (px) below which a press-release is a tap (attack), not a drag (move). */
 export const TAP_SLOP = 6;
+/**
+ * Pointer travel (px) below which a held press is still an attack hold. Larger
+ * than the tap slop: a hand jitters a few pixels while holding, and that must
+ * not silently turn the hold into movement.
+ */
+export const HOLD_SLOP = 16;
 
 /**
  * On-screen virtual stick for touch and mouse (no hardware needed): press
@@ -121,14 +127,14 @@ export class PointerStick {
     return this.pointerId !== undefined;
   }
 
-  /** True once the held pointer has moved past the tap slop: it is a drag now. */
+  /** True once the held pointer has moved past the hold slop: it is a drag now. */
   dragged(): boolean {
-    return this.pointerId !== undefined && this.moved > TAP_SLOP;
+    return this.pointerId !== undefined && this.moved > HOLD_SLOP;
   }
 
-  /** True while the pointer is held without dragging: a tap-to-attack hold. */
+  /** True while the pointer is held without a real drag: an attack hold. */
   holding(): boolean {
-    return this.pointerId !== undefined && this.moved <= TAP_SLOP;
+    return this.pointerId !== undefined && this.moved <= HOLD_SLOP;
   }
 
   /** Forget the held pointer (release, host pause, caller reset). */
