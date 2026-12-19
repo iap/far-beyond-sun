@@ -25,8 +25,9 @@ export const SPEED = 220;
  *     reachable target).
  * v8: passive creatures (field area): a behaviour field, a home anchor and a
  *     deterministic amble instead of the chaser AI.
+ * v9: a struck passive creature flees briefly instead of ignoring the blow.
  */
-export const SIM_VERSION = 8;
+export const SIM_VERSION = 9;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -55,6 +56,8 @@ export const WANDER_RADIUS = 120;
 export const WANDER_PERIOD_TICKS = 180;
 /** Passive creatures amble at a fraction of their listed speed. */
 export const WANDER_SPEED_FACTOR = 0.35;
+/** How long a struck passive creature runs from players before calming down. */
+export const FLEE_TICKS = 90;
 
 /**
  * Clamp a direction to at most unit length, or undefined when it holds a
@@ -115,6 +118,8 @@ export interface EnemyState {
   attackRange: number;
   attackCooldownTicks: number;
   lastAttackTick: number;
+  /** While set, a passive creature was struck recently and runs from players. */
+  fleeUntil?: number;
   /** While set, a strike is winding up: it lands at this tick, at the locked point. */
   strikeAtTick?: number;
   strikeX?: number;
@@ -248,6 +253,8 @@ export function attack(room: RoomState, attackerId: PlayerId, targetId: PlayerId
     const enemy = enemyTarget!;
     enemy.hp = Math.max(0, enemy.hp - attacker.damage);
     if (enemy.hp === 0) room.enemies.delete(enemy.id);
+    // A struck passive creature runs instead of shrugging: it is prey.
+    else if (enemy.behavior === "passive") enemy.fleeUntil = room.tick + FLEE_TICKS;
   }
   return true;
 }
@@ -350,7 +357,11 @@ function stepEnemies(room: RoomState): void {
   const enemies = [...room.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const enemy of enemies) {
     if (enemy.behavior === "passive") {
-      wander(enemy, room.tick);
+      if (enemy.fleeUntil !== undefined && room.tick < enemy.fleeUntil) flee(enemy, room);
+      else {
+        enemy.fleeUntil = undefined;
+        wander(enemy, room.tick);
+      }
       continue;
     }
     if (enemy.strikeAtTick !== undefined) {
@@ -405,6 +416,29 @@ function hash01(key: string): number {
     h = Math.imul(h, 16777619) >>> 0;
   }
   return h / 4294967296;
+}
+
+/**
+ * Run from the nearest up player: a struck creature is prey, not scenery.
+ * The direction is recomputed each tick, so a second attacker turns it
+ * without any stored target.
+ */
+function flee(enemy: EnemyState, room: RoomState): void {
+  let nearest: PlayerState | undefined;
+  let distance = Number.POSITIVE_INFINITY;
+  for (const p of [...room.players.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    if (isDown(p, room.tick)) continue;
+    const d = Math.hypot(p.x - enemy.x, p.y - enemy.y);
+    if (d < distance) {
+      distance = d;
+      nearest = p;
+    }
+  }
+  if (!nearest || distance === 0) return;
+  const dx = (enemy.x - nearest.x) / distance;
+  const dy = (enemy.y - nearest.y) / distance;
+  enemy.x = clamp(enemy.x + dx * enemy.speed * DT, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+  enemy.y = clamp(enemy.y + dy * enemy.speed * DT, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
 }
 
 /**

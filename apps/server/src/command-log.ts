@@ -7,8 +7,9 @@ import { SIM_VERSION, TICK_HZ, type EnemyState, type PlayerId, type RoomId, type
  * v4: the field area: `spawn` (a creature returned) replays, `kill` (xp award)
  *     and `enter` (hub -> area) are audit-only, and the round events
  *     (`activity_result`, `launch`) are gone.
+ * v5: enemies carry their pending flee (the struck-creature reaction).
  */
-export const LOG_VERSION = 4;
+export const LOG_VERSION = 5;
 /** Tag of the simulation that produced a log; replay refuses anything else. */
 export const SIM_TAG = `mmorpg-room-sim-${SIM_VERSION}`;
 export const DEFAULT_MAX_EVENTS = 1_000_000;
@@ -76,6 +77,7 @@ export interface LogBaseEnemy {
   attackRange: number;
   attackCooldownTicks: number;
   lastAttackTick: number;
+  fleeUntil?: number;
   strikeAtTick?: number;
   strikeX?: number;
   strikeY?: number;
@@ -138,6 +140,7 @@ export function logEnemy(e: EnemyState): LogBaseEnemy {
     attackRange: e.attackRange,
     attackCooldownTicks: e.attackCooldownTicks,
     lastAttackTick: e.lastAttackTick,
+    ...(e.fleeUntil !== undefined ? { fleeUntil: e.fleeUntil } : {}),
     ...(e.strikeAtTick !== undefined ? { strikeAtTick: e.strikeAtTick } : {}),
     ...(e.strikeX !== undefined ? { strikeX: e.strikeX } : {}),
     ...(e.strikeY !== undefined ? { strikeY: e.strikeY } : {}),

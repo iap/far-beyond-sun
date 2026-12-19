@@ -239,7 +239,7 @@ describe("command-log replay", () => {
 
   it("rebuilds the field from its created event, and a respawn from its spawn event", () => {
     const content: AreaContent = {
-      creatures: [{ kind: "mossling", hp: 25, speed: 60, xp: 5 }],
+      creatures: [{ kind: "mossling", hp: 50, speed: 60, xp: 5 }],
       spawns: [
         { id: "c_1", kind: "mossling", x: 460, y: 500 },
         { id: "c_2", kind: "mossling", x: 700, y: 700 },
@@ -252,11 +252,16 @@ describe("command-log replay", () => {
     if (created.type !== "activity_created" || !created.enemies) throw new Error("field spawns were not recorded");
     expect(created.enemies.map((e) => e.id)).toEqual(["c_1", "c_2"]);
 
-    // Kill one creature (it stands in range of the spawn and dies to one hit);
-    // the spawner brings it back and records the return.
+    // Hit it once: it survives and flees (the pending flee is logged state).
     expect(attack(room.world, "p_1", "c_1")).toBe(true);
     record(room.log, { tick: 0, type: "attack", player: "p_1", target: "c_1" });
-    for (let i = 0; i < 5; i++) stepRoom(room.world);
+    for (let i = 0; i < 30; i++) stepRoom(room.world);
+    const struck = room.world.enemies.get("c_1")!;
+    expect(struck.hp).toBeGreaterThan(0);
+    expect(struck.fleeUntil).toBeGreaterThan(room.world.tick - 30);
+    // Finish it; the spawner brings it back and records the return.
+    expect(attack(room.world, "p_1", "c_1")).toBe(true);
+    record(room.log, { tick: room.world.tick, type: "attack", player: "p_1", target: "c_1" });
     stepArea(room); // notices the death, schedules the respawn
     stepArea(room); // the delay (0) is due: respawns and records it
     expect(room.log.events.some((e) => e.type === "spawn")).toBe(true);

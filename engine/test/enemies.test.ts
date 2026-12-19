@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ENEMY_DAMAGE,
+  FLEE_TICKS,
   MAX_HP,
   TELEGRAPH_WINDUP_TICKS,
   WANDER_RADIUS,
@@ -87,6 +88,18 @@ describe("passive creatures", () => {
     expect(creature.strikeAtTick).toBeUndefined();
     expect(Math.hypot(creature.x - start.x, creature.y - start.y)).toBeGreaterThan(0); // it is alive
     expect(Math.hypot(creature.x - creature.homeX, creature.y - creature.homeY)).toBeLessThanOrEqual(WANDER_RADIUS + 1);
+  });
+
+  it("flees from the blow it takes, then calms down", () => {
+    const room = createRoom();
+    const p = addPlayer(room, "p_a");
+    const creature = spawnEnemy(room, "c_1", "mossling", { x: p.x + 40, y: p.y }, { behavior: "passive", hp: 100 });
+    expect(attack(room, "p_a", "c_1")).toBe(true);
+    const before = creature.x;
+    stepRoom(room);
+    expect(creature.x).toBeGreaterThan(before); // ran away from the player
+    for (let i = 0; i < FLEE_TICKS; i++) stepRoom(room);
+    expect(creature.fleeUntil).toBeUndefined(); // calm again
   });
 
   it("stays attackable like any enemy", () => {

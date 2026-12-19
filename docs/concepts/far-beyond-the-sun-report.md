@@ -79,6 +79,11 @@ people. No playtest has been run for this report.
   passive creature ignores players entirely - a hostile config (range,
   damage, aggro radius) cannot make it strike. `SIM_VERSION` is 8; the log
   stores the new fields (`LOG_VERSION` 4).
+- **Struck creatures flee** (`engine/src/sim.ts`): a hit that does not kill
+  sends a passive creature running from the nearest player for 1.5 s, then it
+  calms and wanders home - the first bit of prey behaviour. The pending flee is
+  checkpointed and logged (`SIM_VERSION` 9, `LOG_VERSION` 5), and the replay
+  test hits a survivor before finishing it.
 - **Kills award xp.** The server credits the killing blow to the character in
   one store transaction and sends `xp { gained, xp, level }`; the client shows
   a toast and carries the new level in the HUD name. The `kill` event is
@@ -97,7 +102,7 @@ people. No playtest has been run for this report.
   field and back to the hub, with no browser or page errors - and read the
   latency numbers recorded under criterion 2, which are not usable as evidence.
 
-Test suite: 211 tests pass (server 68, engine 35, client 58, opengame 12,
+Test suite: 213 tests pass (server 68, engine 36, client 59, opengame 12,
 timeline 16, character sheet 22), plus typecheck, format and build.
 
 ## Next moves
