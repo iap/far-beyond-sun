@@ -121,7 +121,9 @@ measure.
 - **Scope.** An MMORPG is the largest genre there is. The slice is a hub plus
   one activity, and anything more is a later concept.
 - **An empty world is lonely.** With few players online, a social-only hub is
-  dead on arrival. The slice needs a fallback: bots, or a solo activity.
+  dead on arrival. The slice has both fallbacks: a solo launch is allowed, and
+  two companion bots keep the hub company, accept group invites and fight in
+  the dungeon. Whether that is enough is what the playtest measures.
 - **Canon is not settled.** Names, factions and tone may change. This concept
   is about structure, so canon changes should not rewrite it.
 - **Accounts vs OpenGame packaging.** The client may not require accounts or an

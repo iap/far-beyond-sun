@@ -18,6 +18,7 @@ send intent only.
   chat, and up to two activity rooms (`spar`: hold the beacon; `dungeon`: clear
   the husks and the warden together) with launch and return. A player who
   returns to a full hub waits in the finished room until a slot frees.
+  Companion bots keep the hub alive when nobody else is online (see below).
 - Runs the shared deterministic step from `@far-beyond-the-sun/engine` at
   60 Hz and broadcasts snapshots at 20 Hz.
 - Records applied commands per room: world commands (`join`/`leave`/`input`)
@@ -42,6 +43,19 @@ send intent only.
   (The client does predict its own player locally and reconciles on ack.)
 - No TLS: put it behind a proxy for `wss` in production.
 
+## Companion bots
+
+The dev server spawns two deterministic companions in the hub, `bot_1` and
+`bot_2` (`src/bots.ts`; `botCount` option, `HUB_BOTS` env). They are ordinary
+room members without sockets, characters or sessions: clients see them in
+snapshots and the player list, invite them to a group (they accept on the next
+tick), and launch with them into co-op activities, where they chase and attack
+the nearest enemy. They greet joiners, answer chat, and sit out versus rounds
+(`spar`) so a bot never decides a contest between people. They do not count
+against the hub's player capacity. Every world command a bot issues is recorded
+in the room log like a client's, so replay stays exact; their chat is
+audit-only. The library default is no bots - tests and benches opt in.
+
 ## Protocol
 
 The first client message is `{ v: 6, t: "hello", token? }`. The server answers
@@ -60,8 +74,9 @@ The token is a bearer secret: never log it, never put it in a URL.
 
 The server records applied commands with the room tick in each room's log
 (`src/command-log.ts`): world commands (`join`, `leave`, `input`) are
-re-executed by `src/replay.ts`, activity `created`/`result` events reproduce
-scores, winner and xp awards, and `chat`/group/`launch` events are audit-only
+re-executed by `src/replay.ts`, activity `created` events rebuild the enemies
+the activity spawned (so an activity room replays, not just its outcome),
+`result` events reproduce scores, winner and xp awards, and `chat`/group/`launch` events are audit-only
 (replay does not rebuild social state from them). Logs rotate at a tick
 checkpoint past their event or byte bound (`base`: tick, spawn slot, player
 states),
@@ -84,6 +99,7 @@ PORT=9000 npm run dev:server
 Environment: `PORT` (default 8787), `ALLOWED_ORIGINS` (comma-separated exact
 origins; defaults to this server's own localhost origins and Vite's dev origin),
 `DATA_FILE` (SQLite path for the durable store; unset means in-memory),
+`HUB_BOTS` (companion bots in the hub, default 2, 0 disables),
 `MAX_CONNECTIONS` (default 256), `MAX_CONNECTIONS_PER_IP` (default 8),
 `MAX_MESSAGES_PER_SECOND` (per socket, default 120, before parsing), and
 `TRUST_PROXY` (default 0: trusted reverse-proxy hops), and `MAX_SESSION_AGE_MS`
