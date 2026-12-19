@@ -18,10 +18,10 @@ changes the structure of a loop.
 
 ## Pillars
 
-1. **One world, many games.** A player has one character. Every activity -- a
-   side game, a job, a duel -- reads and writes the same progression.
-   *Test:* in one session, a player joins two different activities with the
-   same character and sees the same level and items in both.
+1. **One world, many games.** A player has one character. Every place -- the
+   hub, a field, a side game, a job -- reads and writes the same progression.
+   *Test:* in one session, a player visits the hub and the field with the same
+   character and sees the same level and items in both.
 2. **The world is the lobby.** Players meet, group and choose what to do in a
    shared space. Matchmaking is a place, not a menu. *Test:* two players who
    have never met can find each other and start an activity without an
@@ -43,31 +43,32 @@ Each layer has one loop of at most five verbs.
 
 | Layer | Loop | Typical length |
 |---|---|---|
-| World | arrive -> meet -> choose -> launch | 30 s - 5 min |
-| Activity | enter -> compete -> result -> return | 8 - 15 min |
+| World | arrive -> meet -> choose -> enter | 30 s - 5 min |
+| Area | enter -> roam -> fight -> return | 8 - 15 min |
 | Progression | earn -> spend -> unlock -> repeat | hours |
 | Social | meet -> group -> return | days |
 
 The world loop is the one being built first: a hub where characters stand
-together, talk, form a group and launch an activity, then come back changed.
+together, talk, form a group and enter the field, then come back changed.
 
 ## Win / lose -> failure states and session shape
 
-- Activities have win and lose. The world does not.
+- Fights have win and lose; the world does not. The field area is a neutral
+  place: its creatures are passive and only fight back once attacked.
 - A session is 15-40 minutes and ends when the player leaves; the character
   persists across sessions.
-- What a player can lose: activity rewards, consumables, position. Never
-  level, owned items or identity.
-- `[pending canon]` Death is activity-scoped: the character respawns, it does
-  not lose progression.
-- A stalled activity ends on a timer; players return to the hub, or wait in the
-  finished room while it is full.
+- What a player can lose: consumables, position, standing. Never level,
+  owned items or identity.
+- `[pending canon]` Death is area-scoped: the character respawns at the entry,
+  it does not lose progression.
+- The area never ends on its own: players return to the hub when they choose
+  (or when the map is empty).
 
 ## Scope (first slice)
 
-- One shard process: one hub room and two activity rooms.
-- 8 concurrent players in the hub, 2-4 per activity, 16 concurrent total.
-- One hub map and one activity arena.
+- One shard process: one hub room and one shared field area.
+- 8 concurrent players in the hub, 8 in the area, 16 concurrent total.
+- One hub map and one field map: a neutral area where passive creatures spawn.
 - One character archetype with one ability.
 - Basic chat and grouping.
 - The persistence boundary is decided and implemented (ADR 0003: durable
@@ -84,7 +85,7 @@ together, talk, form a group and launch an activity, then come back changed.
 | Content | First slice | Later |
 |---|---|---|
 | Character archetypes | 1 | classes from the world's canon |
-| Activities | 1 arena skirmish | side games and jobs |
+| Areas | 1 neutral field with passive creatures | more maps and regions |
 | Hub spaces | 1 room | districts of a world |
 | Social systems | chat, group | guilds, friends |
 | Economy | none | currency, trade |
@@ -92,13 +93,13 @@ together, talk, form a group and launch an activity, then come back changed.
 ## Metrics
 
 1. **Time to first loop.** A new player joins, groups with one other player,
-   finishes one activity and sees persistent progress in 10 minutes or less,
-   measured with two testers on the dev machine.
+   wins one fight in the field and sees persistent progress in 10 minutes or
+   less, measured with two testers on the dev machine.
 2. **Authority holds.** A recorded command log replays to the same snapshot
    hash with zero divergence, and the server's p99 tick stays under 8 ms with
-   16 players across three rooms.
-3. **The loop repeats.** At least half of test sessions launch a second
-   activity before logging out (n >= 10 sessions).
+   16 players across the hub and the area.
+3. **The loop repeats.** At least half of test sessions return to the field
+   for a second visit before logging out (n >= 10 sessions).
 
 The first two are build gates; the third is the fun signal the slice exists to
 measure.
@@ -119,11 +120,11 @@ measure.
 ## Risks
 
 - **Scope.** An MMORPG is the largest genre there is. The slice is a hub plus
-  one activity, and anything more is a later concept.
+  one field area, and anything more is a later concept.
 - **An empty world is lonely.** With few players online, a social-only hub is
-  dead on arrival. The slice has both fallbacks: a solo launch is allowed, and
-  two companion bots keep the hub company, accept group invites and fight in
-  the dungeon. Whether that is enough is what the playtest measures.
+  dead on arrival. The slice has both fallbacks: the field can be entered
+  alone, and two companion bots keep the hub company, accept group invites and
+  fight in the field. Whether that is enough is what the playtest measures.
 - **Canon is not settled.** Names, factions and tone may change. This concept
   is about structure, so canon changes should not rewrite it.
 - **Accounts vs OpenGame packaging.** The client may not require accounts or an
@@ -170,13 +171,12 @@ interface HubRoom {
   chat: { from: PlayerId; text: string; at: number }[];
 }
 
-interface ActivityRoom {
+interface AreaRoom {
   id: RoomId;
   kind: string;
-  seed: number;
   tick: number;
   players: PlayerId[];
-  state: unknown;           // the activity's own pure simulation state
+  state: unknown;           // the area's own pure simulation state
 }
 
 type ClientMessage =
@@ -184,28 +184,29 @@ type ClientMessage =
   | { v: 1; t: "input"; seq: number; dx: number; dy: number }
   | { v: 1; t: "chat"; text: string }
   | { v: 1; t: "group"; with: PlayerId }
-  | { v: 1; t: "launch"; activity: string };
+  | { v: 1; t: "enter" };
 
 type ServerMessage =
   | { v: 1; t: "welcome"; session: Session; snapshot: unknown }
   | { v: 1; t: "snapshot"; tick: number; room: RoomId; state: unknown }
-  | { v: 1; t: "result"; activity: string; won: boolean; xp: number }
+  | { v: 1; t: "xp"; gained: number; xp: number; level: number }
   | { v: 1; t: "error"; code: string; message: string };
 ```
 
 ## Prototype plan
 
-- **Question:** does a hub -> activity -> return loop with one persistent
+- **Question:** does a hub -> field -> return loop with one persistent
   character feel like a world, and does server authority hold across several
   rooms in one process?
-- **Build (done):** the hub plus up to two activity rooms in `apps/server`
-  over two activity kinds (`spar`, `dungeon`), with launch and return, chat,
-  grouping, and a Three.js client in `apps/client`. The token handshake,
-  reconnect by token, the character store behind the Store seam (in-memory by
-  default, SQLite when `DATA_FILE` is set) and the replay test landed first.
+- **Build (done):** the hub plus a shared field area in `apps/server`, a
+  neutral map where passive creatures spawn, wander and respawn, with enter
+  and return, chat, grouping, and a Three.js client in `apps/client`. The
+  token handshake, reconnect by token, the character store behind the Store
+  seam (in-memory by default, SQLite when `DATA_FILE` is set) and the replay
+  test landed first.
 - **Measure:** every metric and every kill criterion the slice can observe --
   time to first loop (metric 1), replay equality and p99 tick (metric 2),
-  second-activity rate over at least 10 test sessions (metric 3), and p95
+  second-visit rate over at least 10 test sessions (metric 3), and p95
   input-to-visual latency plus the share of rollback frames (kill criterion
   2). Replay equality runs in CI; the measured and still-open items are
   recorded in [the slice report](far-beyond-the-sun-report.md).

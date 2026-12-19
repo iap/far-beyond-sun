@@ -13,7 +13,7 @@ it survives review, and ships as an independent package elsewhere.
 |---|---|---|
 | Engine | `engine/` | Pure deterministic simulation and wire contracts: no DOM, no renderer |
 | OpenGame adapter | `platform/opengame/` | Identity, invites, achievements, leaderboards; a no-op offline |
-| Server | `apps/server/` | Authoritative world server: hub + activity rooms over WebSocket |
+| Server | `apps/server/` | Authoritative world server: hub + field area over WebSocket |
 | Client | `apps/client/` | Three.js renderer, static OpenGame build |
 
 The client is a static OpenGame export; the server is the creator's own Node

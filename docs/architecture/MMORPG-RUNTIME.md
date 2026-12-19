@@ -59,11 +59,11 @@ creator's server (Node)
   interpolate remote entities and reconcile the local hero against the
   server's acknowledged state.
 - **Determinism:** seeded RNG, ordered command log, shared `step`. The server's
-  command log replays world state and activity outcomes (scores, winner, xp)
-  exactly; social commands are recorded for audit but not replayed into state.
-- **Rooms:** each match (`spar` and `dungeon`) is an isolated room. The persistent
-  world layer (characters, inventory, social) sits beside it and never shares
-  mutable state with a room.
+  command log replays world state (creatures included) exactly; social
+  commands and xp awards are recorded for audit but not replayed into state.
+- **Rooms:** the hub and the shared field area are rooms. The persistent
+  world layer (characters, inventory, social) sits beside them and never
+  shares mutable state with a room.
 - **Sharding:** one process per world shard; rooms are independent; no
   cross-room state.
 - **Auth:** the creator's auth endpoint issues a token; the first socket message
@@ -72,11 +72,11 @@ creator's server (Node)
 ## Session flow
 
 1. The player joins the persistent world.
-2. In a social hub, lobby or waiting room, players group and choose a side game.
-3. The lobby asks the server for an instanced match room; the room runs the
-   shared deterministic simulation.
-4. Match results return to the world (rewards, progression) and the room is
-   discarded. World state persists; match state does not.
+2. In the social hub, players meet, chat and group.
+3. The group enters the field area together; the area runs the shared
+   deterministic simulation and its creatures respawn as they are hunted.
+4. Kills award progression in the world layer; players return to the hub.
+   World state persists; room state does not.
 
 ## Workspace shape (staged)
 
@@ -86,17 +86,16 @@ creator's server (Node)
 - **Phase 3 (in progress):** `apps/server` is the authoritative room, the
   client interpolates remote snapshots and predicts the local player with
   reconciliation against the server's `ack` (`apps/client/src/predict.ts`).
-  Two activity rooms run concurrently over two activity kinds (`spar`,
-  `dungeon`); the next step is measuring the slice
-  ([report](../concepts/far-beyond-the-sun-report.md)).
+  The hub and the field area run concurrently; the next step is measuring
+  the slice ([report](../concepts/far-beyond-the-sun-report.md)).
 
 The split is earned by a real second consumer (the server); do not add
 packages without one.
 
 ## Open decisions (creator input needed)
 
-Resolved: activities are instanced side games launched from the hub, with
-characters from the world (ADR 0002). The server is authoritative (ADR 0001),
+Resolved: rooms (hub, field) are the world's places, with characters from
+the world (ADR 0002). The server is authoritative (ADR 0001),
 and the persistence boundary is decided and implemented (ADR 0003: world layer
 durable behind a Store seam — SQLite when DATA_FILE is set, in-memory
 otherwise; rooms ephemeral). Local-player prediction with reconciliation is

@@ -34,7 +34,7 @@ npm run dev
    paint.
 2. **Do not guide them.** Answer only when they ask, and write down every
    question they ask - each one is a defect in the slice.
-3. Let them play. After each activity they may launch another or stop;
+3. Let them play. After each field visit they may go back in or stop;
    record which, unprompted (metric 3).
 4. At the 10-minute mark, ask each tester: "Do you have something to do
    together right now?" and write their answer verbatim (kill criterion 1).
@@ -43,7 +43,7 @@ npm run dev
 
 ## What to record per round
 
-| Round | Tester | First paint | First activity launched | First activity finished | Progress seen (xp/level) | Second activity? | 10-min answer (verbatim) | rtt / rollback (`?debug`) |
+| Round | Tester | First paint | Entered the field | First creature killed | Progress seen (xp/level) | Second visit? | 10-min answer (verbatim) | rtt / rollback (`?debug`) |
 |---|---|---|---|---|---|---|---|---|
 | 1 | A | | | | | | | |
 | 1 | B | | | | | | | |
@@ -54,12 +54,12 @@ server log tail.
 ## How the round is judged
 
 - **Metric 1 (time to first loop):** a new player joins, groups with one
-  other player, finishes one activity and sees persistent progress in 10
-  minutes or less. Read it from the timestamps above; the duration column is
-  the measurement.
-- **Metric 3 (the loop repeats):** at least half of sessions launch a second
-  activity before logging out, over n >= 10 sessions. With two testers that
-  is 5 rounds.
+  other player, wins one fight and sees persistent progress in 10 minutes or
+  less. Read it from the timestamps above; the duration column is the
+  measurement.
+- **Metric 3 (the loop repeats):** at least half of sessions return to the
+  field for a second visit before logging out, over n >= 10 sessions. With
+  two testers that is 5 rounds.
 - **Kill criterion 1:** if the 10-minute answers read as "nothing to do
   together", the world loop needs reshaping - the bots or chat did not carry
   it.
