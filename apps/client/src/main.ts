@@ -161,7 +161,7 @@ if (url) client.connect();
 ui.setTitleStatus(status || "connecting…", false);
 
 /**
- * One melee swing at the nearest enemy in range (Space or a tap on the view):
+ * One melee swing at the nearest enemy in range (a tap/click on the view):
  * the server decides whether it lands.
  */
 function strikeNearest(): void {
@@ -178,16 +178,6 @@ function strikeNearest(): void {
   }
   if (target !== undefined && nearest <= ATTACK_RANGE) client.sendAttack(target);
 }
-
-window.addEventListener("keydown", (event) => {
-  if (event.key !== " ") return;
-  const focus = document.activeElement;
-  if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement || focus instanceof HTMLButtonElement) {
-    return;
-  }
-  event.preventDefault();
-  strikeNearest();
-});
 
 /** P toggles the pause dialog (Escape closes it natively through the dialog). */
 window.addEventListener("keydown", (event) => {
