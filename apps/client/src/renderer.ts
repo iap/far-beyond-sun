@@ -67,6 +67,10 @@ export class ArenaRenderer {
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
   private readonly instances: THREE.InstancedMesh;
+  /** Heads over the bodies: one token reads as a figure, not a dot, from above. */
+  private readonly heads: THREE.InstancedMesh;
+  /** Ground ring under your own token, so "which one is me" needs no colour memory. */
+  private readonly meRing: THREE.Mesh;
   private readonly enemyInstances: THREE.InstancedMesh;
   private readonly enemyById = new Map<string, EnemySnapshot>();
   private readonly telegraphs: THREE.InstancedMesh;
@@ -118,16 +122,30 @@ export class ArenaRenderer {
     this.beacon.visible = false;
     this.scene.add(this.beacon);
 
-    const geometry = new THREE.SphereGeometry(14, 12, 8);
+    // A player is a pawn, not a ball: a wide disc to spot from above plus a
+    // pale head, so the silhouette survives the camera's steep angle.
     const material = new THREE.MeshStandardMaterial({ roughness: 0.6 });
-    this.instances = new THREE.InstancedMesh(geometry, material, MAX_PLAYERS);
+    this.instances = new THREE.InstancedMesh(new THREE.CylinderGeometry(16, 16, 6, 20), material, MAX_PLAYERS);
     this.instances.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < MAX_PLAYERS; i++) this.instances.setColorAt(i, this.color.set(0x38bdf8));
     this.scene.add(this.instances);
 
-    const enemyGeometry = new THREE.SphereGeometry(18, 12, 8);
-    const enemyMaterial = new THREE.MeshStandardMaterial({ roughness: 0.6 });
-    this.enemyInstances = new THREE.InstancedMesh(enemyGeometry, enemyMaterial, MAX_ENEMIES);
+    this.heads = new THREE.InstancedMesh(new THREE.SphereGeometry(10, 12, 8), material, MAX_PLAYERS);
+    this.heads.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < MAX_PLAYERS; i++) this.heads.setColorAt(i, this.color.set(0xf1e3c5));
+    this.scene.add(this.heads);
+
+    this.meRing = new THREE.Mesh(
+      new THREE.RingGeometry(20, 24, 32),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.meRing.rotation.x = -Math.PI / 2;
+    this.meRing.position.y = 1.2;
+    this.meRing.visible = false;
+    this.scene.add(this.meRing);
+
+    const enemyMaterial = new THREE.MeshStandardMaterial({ roughness: 0.35, flatShading: true });
+    this.enemyInstances = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(18, 0), enemyMaterial, MAX_ENEMIES);
     this.enemyInstances.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < MAX_ENEMIES; i++) this.enemyInstances.setColorAt(i, this.color.set(0xef4444));
     this.scene.add(this.enemyInstances);
@@ -185,6 +203,7 @@ export class ArenaRenderer {
     const target = now - INTERPOLATION_MS;
     const { prev, next, alpha } = this.pick(target);
     this.trackHits(next, now);
+    this.meRing.visible = false;
     const byId = this.byId;
     byId.clear();
     for (const p of next.players) byId.set(p.id, p);
@@ -212,9 +231,14 @@ export class ArenaRenderer {
       }
     }
     this.matrix.makeScale(0, 0, 0);
-    for (; i < MAX_PLAYERS; i++) this.instances.setMatrixAt(i, this.matrix);
+    for (; i < MAX_PLAYERS; i++) {
+      this.instances.setMatrixAt(i, this.matrix);
+      this.heads.setMatrixAt(i, this.matrix);
+    }
     this.instances.instanceMatrix.needsUpdate = true;
+    this.heads.instanceMatrix.needsUpdate = true;
     if (this.instances.instanceColor) this.instances.instanceColor.needsUpdate = true;
+    if (this.heads.instanceColor) this.heads.instanceColor.needsUpdate = true;
 
     // Enemies interpolate exactly like players, keyed by id.
     const enemyById = this.enemyById;
@@ -337,10 +361,20 @@ export class ArenaRenderer {
 
   private place(index: number, id: string, x: number, y: number, me: string | undefined, now: number): void {
     if (index >= MAX_PLAYERS) return; // beyond capacity: never write out of range
-    this.matrix.makeTranslation(x - ARENA / 2, 14, y - ARENA / 2);
+    const px = x - ARENA / 2;
+    const py = y - ARENA / 2;
+    this.matrix.makeTranslation(px, 3, py);
     this.instances.setMatrixAt(index, this.matrix);
+    this.matrix.makeTranslation(px, 15, py);
+    this.heads.setMatrixAt(index, this.matrix);
     const flashing = (this.flashUntil.get(`p:${id}`) ?? 0) > now;
     this.instances.setColorAt(index, this.color.set(flashing ? 0xffffff : id === me ? 0xfacc15 : 0x38bdf8));
+    // A pale head reads as a face at any distance; the body carries identity.
+    this.heads.setColorAt(index, this.color.set(flashing ? 0xffffff : 0xf1e3c5));
+    if (id === me) {
+      this.meRing.position.set(px, 1.2, py);
+      this.meRing.visible = true;
+    }
   }
 
   /**
