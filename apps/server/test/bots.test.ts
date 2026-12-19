@@ -4,12 +4,23 @@ import { startServer, type RunningServer } from "../src/index";
 import { PROTOCOL_VERSION, type ServerMessage } from "@far-beyond-the-sun/engine";
 import { replay } from "../src/replay";
 import { hashSnapshot } from "../src/canonical";
+import type { AreaContent } from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
   messages: ServerMessage[];
   welcome: Extract<ServerMessage, { t: "welcome" }>;
 }
+
+/** A field the companions empty quickly, so a test sees kills and respawns fast. */
+const FAST_FIELD: AreaContent = {
+  creatures: [{ kind: "mossling", hp: 25, speed: 60, xp: 5 }],
+  spawns: [
+    { id: "c_1", kind: "mossling", x: 350, y: 500 },
+    { id: "c_2", kind: "mossling", x: 540, y: 540 },
+  ],
+  respawnTicks: 5,
+};
 
 function connect(port: number, token?: string): Promise<TestClient> {
   return new Promise((resolve, reject) => {
@@ -65,6 +76,19 @@ async function waitFor(fn: () => boolean, timeoutMs = 3000): Promise<void> {
   }
 }
 
+/** Every snapshot a client saw in one room, hashed, for replay comparison. */
+function broadcasts(client: TestClient, roomId: string, finalTick: number): Map<number, string> {
+  const seen = new Map<number, string>();
+  let current: string | undefined;
+  for (const m of client.messages) {
+    if (m.t === "room") current = m.room.id;
+    else if (m.t === "snapshot" && current === roomId && m.tick <= finalTick) {
+      seen.set(m.tick, hashSnapshot({ tick: m.tick, players: m.players, enemies: m.enemies }));
+    }
+  }
+  return seen;
+}
+
 let server: RunningServer | undefined;
 const sockets: WebSocket[] = [];
 
@@ -99,125 +123,42 @@ describe("companion bots", () => {
     }, 5000);
   });
 
-  it("accepts a group invite and fights beside a player in the dungeon", async () => {
-    server = await startServer({
-      port: 0,
-      botCount: 2,
-      dungeonContent: { huskHp: 50, huskDamage: 1, huskSpeed: 60, wardenHp: 50, wardenDamage: 1, wardenRange: 40, wardenSpeed: 60 },
-    });
+  it("accepts a group invite, follows into the field, fights, and comes home", async () => {
+    server = await startServer({ port: 0, botCount: 2, areaContent: FAST_FIELD });
     const a = await connect(server.port);
-    const me = a.welcome.session.playerId;
 
     a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: "bot_1" }));
-    await waitFor(() => (lastRoom(a)?.room.groups ?? []).some((group) => group.includes("bot_1") && group.includes(me)));
-    expect((lastRoom(a)!.room.groups[0] ?? []).sort()).toEqual(["bot_1", me].sort());
+    await waitFor(() => (lastRoom(a)?.room.groups ?? []).some((group) => group.includes("bot_1")));
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area" && (lastRoom(a)?.room.players ?? []).includes("bot_1"));
 
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "dungeon" }));
-    await waitFor(() => lastRoom(a)?.room.kind === "activity" && (lastRoom(a)?.room.players ?? []).includes("bot_1"));
-    const activityId = lastRoom(a)!.room.id;
-
-    // The bot clears the encounter; the player stands still.
-    await waitFor(() => a.messages.some((m) => m.t === "result"), 60000);
-    const result = a.messages.find((m) => m.t === "result");
-    expect(result?.t === "result" && result.won).toBe(true);
-    expect(result?.t === "result" && result.xp).toBe(100);
-
-    // Its blows are in the retained activity log, replayable like any command.
-    const frozen = server.commandLog(activityId)!;
-    expect(frozen.log.events.some((e) => e.type === "attack" && e.player === "bot_1")).toBe(true);
+    // The bot fights the field's creatures; its commands are in the area log.
+    await waitFor(() => server!.commandLog("area-1")!.log.events.some((e) => e.type === "attack" && e.player === "bot_1"), 10000);
+    const frozen = server.commandLog("area-1")!;
     expect(frozen.log.events.some((e) => e.type === "input" && e.player === "bot_1")).toBe(true);
-    const result2 = replay(frozen.log, frozen.finalTick);
-    expect(result2.finalHash).toBe(hashSnapshot(frozen.finalSnapshot));
+    expect(replay(frozen.log, frozen.finalTick).finalHash).toBe(hashSnapshot(frozen.finalSnapshot));
 
-    // And the bot comes home: a finished room never traps it.
-    await waitFor(() => lastRoom(a)?.room.kind === "hub");
-    await waitFor(() => (lastRoom(a)?.room.players ?? []).includes("bot_1"));
-  }, 90000);
+    // The human returns; the companion does not farm an empty field.
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "hub" && (lastRoom(a)?.room.players ?? []).includes("bot_1"));
+  }, 30000);
 
-  it("keeps dungeon broadcasts replayable while a bot fights", async () => {
-    server = await startServer({
-      port: 0,
-      botCount: 2,
-      dungeonContent: { huskHp: 50, huskDamage: 1, huskSpeed: 60, wardenHp: 50, wardenDamage: 1, wardenRange: 40, wardenSpeed: 60 },
-    });
+  it("keeps field broadcasts replayable while a bot fights", async () => {
+    server = await startServer({ port: 0, botCount: 2, areaContent: FAST_FIELD });
     const a = await connect(server.port);
     a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: "bot_1" }));
     await waitFor(() => (lastRoom(a)?.room.groups ?? []).some((group) => group.includes("bot_1")));
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "dungeon" }));
-    await waitFor(() => lastRoom(a)?.room.kind === "activity");
-    const activityId = lastRoom(a)!.room.id;
-    await waitFor(() => a.messages.some((m) => m.t === "result"), 60000);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area" && (lastRoom(a)?.room.players ?? []).includes("bot_1"));
 
-    // Every activity broadcast the player saw must be what replay computes:
-    // the enemies the activity spawned have to be in the log, not just the
-    // final (empty) room.
-    const frozen = server.commandLog(activityId)!;
+    await sleep(800);
+    const frozen = server.commandLog("area-1")!;
     const replayed = replay(frozen.log, frozen.finalTick);
-    const broadcasts = new Map<number, string>();
-    let current: string | undefined;
-    for (const m of a.messages) {
-      if (m.t === "room") current = m.room.id;
-      else if (m.t === "snapshot" && current === activityId && m.tick <= frozen.finalTick) {
-        broadcasts.set(m.tick, hashSnapshot({ tick: m.tick, players: m.players, enemies: m.enemies }));
-      }
-    }
-    expect(broadcasts.size).toBeGreaterThan(10);
-    for (const [tick, hash] of broadcasts) expect(replayed.broadcastHashes.get(tick)).toBe(hash);
+    const seen = broadcasts(a, "area-1", frozen.finalTick);
+    expect(seen.size).toBeGreaterThan(5);
+    for (const [tick, hash] of seen) expect(replayed.broadcastHashes.get(tick)).toBe(hash);
     expect(replayed.finalHash).toBe(hashSnapshot(frozen.finalSnapshot));
-  }, 90000);
-
-  it("finishes and replays the dungeon after its player disconnects", async () => {
-    server = await startServer({
-      port: 0,
-      botCount: 2,
-      dungeonContent: { huskHp: 50, huskDamage: 1, huskSpeed: 60, wardenHp: 50, wardenDamage: 1, wardenRange: 40, wardenSpeed: 60 },
-    });
-    const a = await connect(server.port);
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: "bot_1" }));
-    await waitFor(() => (lastRoom(a)?.room.groups ?? []).some((group) => group.includes("bot_1")));
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "dungeon" }));
-    await waitFor(() => lastRoom(a)?.room.kind === "activity" && (latest(a)?.enemies.length ?? 0) > 0);
-    const activityId = lastRoom(a)!.room.id;
-
-    // The human drops; the bot has to keep fighting alone and finish the round.
-    a.ws.close();
-    await waitFor(() => server!.commandLog(activityId)!.log.events.some((e) => e.type === "activity_result"), 60000);
-
-    const frozen = server.commandLog(activityId)!;
-    const replayed = replay(frozen.log, frozen.finalTick);
-    const broadcasts = new Map<number, string>();
-    let current: string | undefined;
-    for (const m of a.messages) {
-      if (m.t === "room") current = m.room.id;
-      else if (m.t === "snapshot" && current === activityId && m.tick <= frozen.finalTick) {
-        broadcasts.set(m.tick, hashSnapshot({ tick: m.tick, players: m.players, enemies: m.enemies }));
-      }
-    }
-    expect(broadcasts.size).toBeGreaterThan(0);
-    for (const [tick, hash] of broadcasts) expect(replayed.broadcastHashes.get(tick)).toBe(hash);
-    expect(replayed.finalHash).toBe(hashSnapshot(frozen.finalSnapshot));
-    // The bot came home rather than being trapped in the finished room.
-    const b = await connect(server.port);
-    expect(b.welcome.snapshot.players.map((p) => p.id)).toContain("bot_1");
-  }, 90000);
-
-  it("sits out a versus round instead of holding the beacon against the player", async () => {
-    server = await startServer({ port: 0, botCount: 2, activityTicks: 90 });
-    const a = await connect(server.port);
-    const b = await connect(server.port);
-    const me = a.welcome.session.playerId;
-
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: "bot_1" }));
-    await waitFor(() => (lastRoom(a)?.room.groups ?? []).some((group) => group.includes("bot_1")));
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
-    await waitFor(() => lastRoom(a)?.room.kind === "activity");
-
-    // The bot declined aloud and stayed in the hub; the player went alone.
-    expect(lastRoom(a)!.room.players).not.toContain("bot_1");
-    expect(lastRoom(a)!.room.players).toContain(me);
-    await waitFor(() => b.messages.some((m) => m.t === "chat" && m.from === "bot_1" && m.text.includes("sit the spar out")));
-    expect(lastRoom(b)!.room.players).toContain("bot_1");
-  });
+  }, 30000);
 
   it("do not consume the hub's player capacity", async () => {
     server = await startServer({ port: 0, botCount: 2, maxPlayers: 1 });
@@ -239,13 +180,9 @@ describe("companion bots", () => {
     const frozen = server.commandLog("hub-1")!;
     const result = replay(frozen.log, frozen.finalTick);
 
-    const broadcasts = new Map<number, string>();
-    for (const m of a.messages) {
-      if (m.t !== "snapshot" || m.tick > frozen.finalTick) continue;
-      broadcasts.set(m.tick, hashSnapshot({ tick: m.tick, players: m.players, enemies: m.enemies }));
-    }
-    expect(broadcasts.size).toBeGreaterThan(0);
-    for (const [tick, hash] of broadcasts) expect(result.broadcastHashes.get(tick)).toBe(hash);
+    const seen = broadcasts(a, "hub-1", frozen.finalTick);
+    expect(seen.size).toBeGreaterThan(0);
+    for (const [tick, hash] of seen) expect(result.broadcastHashes.get(tick)).toBe(hash);
     expect(result.finalHash).toBe(hashSnapshot(frozen.finalSnapshot));
     // The log really carries the bots, not just the human.
     expect(frozen.log.events.some((e) => e.type === "join" && e.player.startsWith("bot_"))).toBe(true);

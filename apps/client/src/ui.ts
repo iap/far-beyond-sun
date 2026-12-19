@@ -4,22 +4,22 @@
  * intents below are the only things UI events can ask for.
  */
 import type { PlayerId } from "@far-beyond-the-sun/engine";
-import type { ActivityResult, ChatMessage } from "./net";
+import type { ChatMessage } from "./net";
 
 export interface UiIntents {
   play(): void;
   retry(): void;
   invite(target: string): void;
-  launch(activity: "spar" | "dungeon"): void;
+  enter(): void;
+  returnToHub(): void;
   accept(from: PlayerId): void;
   decline(from: PlayerId): void;
   chat(text: string): void;
   resume(): void;
   toggleHud(): void;
-  dismissResult(): void;
 }
 
-export type Screen = "title" | "hub" | "activity";
+export type Screen = "title" | "hub" | "area";
 
 /** Bound the scrollback: the server keeps 50 lines, the UI a few more for live traffic. */
 export const CHAT_LOG_LINES = 80;
@@ -66,12 +66,6 @@ function saveHudSetting(hud: boolean): void {
   }
 }
 
-/** m:ss, fixed width so the HUD never shifts. */
-export function formatClock(seconds: number): string {
-  const whole = Math.max(0, Math.ceil(seconds));
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-}
-
 export class Ui {
   private readonly title = qs<HTMLElement>("#title");
   private readonly titleStatus = qs<HTMLElement>("#title-status");
@@ -84,11 +78,12 @@ export class Ui {
   private readonly hpFill = qs<HTMLElement>("#hp-fill");
   private readonly hpText = qs<HTMLElement>("#hp-text");
   private readonly bar = qs<HTMLElement>("#bar");
+  private readonly areaBar = qs<HTMLElement>("#area-bar");
+  private readonly xpToast = qs<HTMLElement>("#xp-toast");
   private readonly invites = qs<HTMLOListElement>("#invites");
   private readonly target = qs<HTMLSelectElement>("#target");
   private readonly groupButton = qs<HTMLButtonElement>("#group");
   private readonly groupInfo = qs<HTMLElement>("#group-info");
-  private readonly result = qs<HTMLDialogElement>("#result");
   private readonly pause = qs<HTMLDialogElement>("#pause");
   private readonly debug = qs<HTMLElement>("#debug");
   private readonly chat = qs<HTMLElement>("#chat");
@@ -100,6 +95,7 @@ export class Ui {
   private hudVisible = loadHudSetting();
   private lastTitle = "";
   private lastWhere = "";
+  private xpTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly intents: UiIntents) {
     this.playButton.addEventListener("click", () => this.intents.play());
@@ -107,12 +103,8 @@ export class Ui {
     this.groupButton.addEventListener("click", () => {
       if (this.target.value) this.intents.invite(this.target.value);
     });
-    qs<HTMLButtonElement>("#launch").addEventListener("click", () => this.intents.launch("spar"));
-    qs<HTMLButtonElement>("#launch-dungeon").addEventListener("click", () => this.intents.launch("dungeon"));
-    qs<HTMLButtonElement>("#continue").addEventListener("click", () => {
-      this.result.close();
-      this.intents.dismissResult();
-    });
+    qs<HTMLButtonElement>("#enter-area").addEventListener("click", () => this.intents.enter());
+    qs<HTMLButtonElement>("#leave-area").addEventListener("click", () => this.intents.returnToHub());
     qs<HTMLButtonElement>("#resume").addEventListener("click", () => this.intents.resume());
     qs<HTMLButtonElement>("#hud-toggle").addEventListener("click", () => this.intents.toggleHud());
     this.chatForm.addEventListener("submit", (event) => {
@@ -157,10 +149,11 @@ export class Ui {
     this.screen = screen;
     this.title.hidden = screen !== "title";
     this.bar.hidden = screen !== "hub" || !this.hudVisible;
+    this.areaBar.hidden = screen !== "area" || !this.hudVisible;
     this.invites.hidden = screen !== "hub" || !this.hudVisible || this.invites.childElementCount === 0;
     this.hud.hidden = screen === "title" || !this.hudVisible;
     this.chat.hidden = screen === "title" || !this.hudVisible;
-    if (screen !== "activity") this.hp.hidden = true;
+    if (screen !== "area") this.hp.hidden = true;
     else if (this.hudVisible) this.setHpText(this.hpText.textContent ?? "");
   }
 
@@ -174,7 +167,7 @@ export class Ui {
 
   /** Fraction read at a glance: meter fill, colour band, and the number. */
   setHp(hp: { hp: number; maxHp: number } | undefined): void {
-    if (!hp || this.screen !== "activity" || !this.hudVisible) {
+    if (!hp || this.screen !== "area" || !this.hudVisible) {
       this.hp.hidden = true;
       return;
     }
@@ -196,7 +189,7 @@ export class Ui {
     this.groupButton.disabled = ids.length === 0;
   }
 
-  /** Who you are grouped with, so an accepted invite is visible before a launch. */
+  /** Who you are grouped with, so an accepted invite is visible before entering. */
   setGroup(groups: PlayerId[][], me: PlayerId | undefined): void {
     const label = groupLabel(groups, me);
     this.groupInfo.hidden = label === undefined;
@@ -244,7 +237,7 @@ export class Ui {
 
   /** True while a modal owns the keyboard, so global shortcuts stay out of it. */
   isModalOpen(): boolean {
-    return this.pause.open || this.result.open;
+    return this.pause.open;
   }
 
   /** Focus the chat field if it is on screen; false lets the caller leave the key alone. */
@@ -254,15 +247,18 @@ export class Ui {
     return true;
   }
 
-  showResult(result: ActivityResult): void {
-    this.result.dataset.won = String(result.won);
-    qs<HTMLElement>("#result-title").textContent = result.won ? "Victory" : "Defeat";
-    qs<HTMLElement>("#result-detail").textContent = `${result.activity} · score ${result.score} · +${result.xp} xp · level ${result.character.level}`;
-    if (!this.result.open) this.result.showModal();
+  /** A short xp note above the hp bar; the next award replaces it. */
+  showXp(text: string): void {
+    this.xpToast.textContent = text;
+    this.xpToast.hidden = false;
+    if (this.xpTimer !== undefined) clearTimeout(this.xpTimer);
+    this.xpTimer = setTimeout(() => {
+      this.xpToast.hidden = true;
+    }, 1500);
   }
 
   openPause(): void {
-    if (this.result.open || this.pause.open) return;
+    if (this.pause.open) return;
     this.pause.showModal();
   }
 

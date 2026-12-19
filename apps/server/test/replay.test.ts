@@ -1,11 +1,22 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
-import { PROTOCOL_VERSION, TICK_HZ, addPlayer, createRoom, setDirection, snapshot, spawnEnemy, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
+import {
+  PROTOCOL_VERSION,
+  TICK_HZ,
+  addPlayer,
+  attack,
+  createRoom,
+  setDirection,
+  snapshot,
+  spawnEnemy,
+  stepRoom,
+  type ServerMessage,
+} from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "../src/canonical";
 import { createCommandLog, record, rotateCommandLog, SIM_TAG } from "../src/command-log";
 import { replay } from "../src/replay";
-import { createActivity, createHub, joinRoom, maybeRotateRoomLog } from "../src/rooms";
+import { createArea, createHub, joinRoom, maybeRotateRoomLog, stepArea, type AreaContent } from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
@@ -105,8 +116,8 @@ describe("command-log replay", () => {
     expect(replay(frozen.log, frozen.finalTick).finalHash).toBe(result.finalHash); // replay is pure
   });
 
-  it("replays every hub broadcast across a launch and a return", async () => {
-    server = await startServer({ port: 0, activityTicks: 90 });
+  it("replays every hub broadcast across entering the field and returning", async () => {
+    server = await startServer({ port: 0 });
     const a = await connect(server.port);
     const b = await connect(server.port);
 
@@ -115,9 +126,12 @@ describe("command-log replay", () => {
     b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: a.welcome.session.playerId }));
     await waitFor(() => a.messages.some((m) => m.t === "room" && m.room.groups.length === 1));
 
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
-    await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 5000);
-    await waitFor(() => [...a.messages].reverse().find((m) => m.t === "room")?.room.kind === "hub");
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    const lastRoomKind = (client: TestClient) => [...client.messages].reverse().find((m) => m.t === "room")?.room.kind;
+    await waitFor(() => lastRoomKind(a) === "area" && lastRoomKind(b) === "area", 5000);
+    await sleep(100); // let the area broadcasts land
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
+    await waitFor(() => lastRoomKind(a) === "hub", 5000);
     await sleep(100); // let the last hub broadcasts land before freezing the log
 
     a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "audit me" }));
@@ -131,41 +145,35 @@ describe("command-log replay", () => {
     expect(hubTypes).toContain("chat");
     expect(hubTypes).toContain("group");
     expect(hubTypes).toContain("group_accept");
-    expect(hubTypes).toContain("launch");
+    expect(hubTypes).toContain("enter");
 
-    // The deleted activity room's log is retained and replays its outcome.
-    const activityLog = server.commandLog("act-1")!;
-    expect(activityLog).toBeDefined();
-    expect(activityLog.log.events.find((e) => e.type === "activity_created")).toMatchObject({ activity: "spar", endsAtTick: 90 });
-    const actReplay = replay(activityLog.log, activityLog.finalTick);
-    expect(actReplay.finalHash).toBe(hashSnapshot(activityLog.finalSnapshot));
-    expect(actReplay.activities).toHaveLength(1);
-    const outcome = actReplay.activities[0];
-    const ids = [a.welcome.session.playerId, b.welcome.session.playerId].sort();
-    expect(Object.keys(outcome.scores).sort()).toEqual(ids);
-    expect(Object.values(outcome.xp).sort((x, y) => x - y)).toEqual([25, 100]);
-    let expectedWinner: string | undefined;
-    let best = -1;
-    for (const id of ids) {
-      if ((outcome.scores[id] ?? 0) > best) {
-        best = outcome.scores[id] ?? 0;
-        expectedWinner = id;
-      }
-    }
-    expect(outcome.winner).toBe(expectedWinner);
+    // The field persists (it is never deleted) and its own log replays every
+    // broadcast: the creatures' wander is part of the shared deterministic step.
+    const areaLog = server.commandLog("area-1")!;
+    expect(areaLog).toBeDefined();
+    expect(areaLog.log.events.find((e) => e.type === "activity_created")).toMatchObject({ activity: "area" });
+    const areaReplay = replay(areaLog.log, areaLog.finalTick);
+    expect(areaReplay.finalHash).toBe(hashSnapshot(areaLog.finalSnapshot));
 
-    const broadcasts = new Map<number, string>();
-    for (const client of [a, b]) {
-      let current: string | undefined;
-      for (const m of client.messages) {
-        if (m.t === "room") current = m.room.id;
-        else if (m.t === "snapshot" && current === "hub-1" && m.tick <= frozen.finalTick) {
-          broadcasts.set(m.tick, hashSnapshot({ tick: m.tick, players: m.players, enemies: m.enemies }));
+    const broadcastsByRoom = (roomId: string): Map<number, string> => {
+      const broadcasts = new Map<number, string>();
+      for (const client of [a, b]) {
+        let current: string | undefined;
+        for (const m of client.messages) {
+          if (m.t === "room") current = m.room.id;
+          else if (m.t === "snapshot" && current === roomId && m.tick <= frozen.finalTick) {
+            broadcasts.set(m.tick, hashSnapshot({ tick: m.tick, players: m.players, enemies: m.enemies }));
+          }
         }
       }
-    }
-    expect(broadcasts.size).toBeGreaterThan(0);
-    for (const [tick, hash] of broadcasts) expect(result.broadcastHashes.get(tick)).toBe(hash);
+      return broadcasts;
+    };
+    const hubBroadcasts = broadcastsByRoom("hub-1");
+    expect(hubBroadcasts.size).toBeGreaterThan(0);
+    for (const [tick, hash] of hubBroadcasts) expect(result.broadcastHashes.get(tick)).toBe(hash);
+    const areaBroadcasts = broadcastsByRoom("area-1");
+    expect(areaBroadcasts.size).toBeGreaterThan(0);
+    for (const [tick, hash] of areaBroadcasts) expect(areaReplay.broadcastHashes.get(tick)).toBe(hash);
   });
 
   it("refuses stale, mismatched or pre-checkpoint logs", () => {
@@ -229,26 +237,49 @@ describe("command-log replay", () => {
     expect(result.broadcastHashes.has(1)).toBe(false); // segment starts at the checkpoint
   });
 
-  it("rebuilds an activity room from its created event, spawned enemies included", () => {
-    const room = createActivity("act-1", 600, "dungeon");
+  it("rebuilds the field from its created event, and a respawn from its spawn event", () => {
+    const content: AreaContent = {
+      creatures: [{ kind: "mossling", hp: 25, speed: 60, xp: 5 }],
+      spawns: [
+        { id: "c_1", kind: "mossling", x: 460, y: 500 },
+        { id: "c_2", kind: "mossling", x: 700, y: 700 },
+      ],
+      respawnTicks: 0,
+    };
+    const room = createArea("area-1", content);
     joinRoom(room, "p_1");
     const created = room.log.events[0];
-    if (created.type !== "activity_created" || !created.enemies) throw new Error("activity spawns were not recorded");
-    expect(created.enemies.map((e) => e.id)).toEqual(["e_husk_1", "e_husk_2", "e_warden"]);
+    if (created.type !== "activity_created" || !created.enemies) throw new Error("field spawns were not recorded");
+    expect(created.enemies.map((e) => e.id)).toEqual(["c_1", "c_2"]);
 
-    setDirection(room.world, "p_1", 1, 0);
-    record(room.log, { tick: 0, type: "input", player: "p_1", seq: 1, dx: 1, dy: 0 });
+    // Kill one creature (it stands in range of the spawn and dies to one hit);
+    // the spawner brings it back and records the return.
+    expect(attack(room.world, "p_1", "c_1")).toBe(true);
+    record(room.log, { tick: 0, type: "attack", player: "p_1", target: "c_1" });
+    for (let i = 0; i < 5; i++) stepRoom(room.world);
+    stepArea(room); // notices the death, schedules the respawn
+    stepArea(room); // the delay (0) is due: respawns and records it
+    expect(room.log.events.some((e) => e.type === "spawn")).toBe(true);
     for (let i = 0; i < 5; i++) stepRoom(room.world);
     expect(replay(room.log, room.world.tick).finalHash).toBe(hashSnapshot(snapshot(room.world)));
 
     // A malformed spawn in the event is refused, like a malformed checkpoint.
     const bad = {
       ...room.log,
-      events: [
-        { index: 0, tick: 0, type: "activity_created" as const, activity: "dungeon", endsAtTick: 600, enemies: [{ ...created.enemies[0], x: Number.NaN }] },
-      ],
+      events: [{ index: 0, tick: 0, type: "activity_created" as const, activity: "area", enemies: [{ ...created.enemies[0], x: Number.NaN }] }],
     };
     expect(() => replay(bad, 1)).toThrow(/invalid enemy/);
+  });
+
+  it("treats kill and enter events as audit-only", () => {
+    const log = createCommandLog();
+    record(log, { tick: 0, type: "join", player: "p_1" });
+    record(log, { tick: 0, type: "enter", player: "p_1", target: "area-1" });
+    record(log, { tick: 1, type: "kill", player: "p_1", enemy: "c_1", xp: 25 });
+    const room = createRoom();
+    addPlayer(room, "p_1");
+    for (let i = 0; i < 3; i++) stepRoom(room);
+    expect(replay(log, 3).finalHash).toBe(hashSnapshot(snapshot(room)));
   });
 
   it("rotates a live room log through the rooms helper", () => {
@@ -323,30 +354,5 @@ describe("command-log replay", () => {
       },
     };
     expect(() => replay(dupBase, 1)).toThrow(/duplicate player id/);
-  });
-
-  it("reproduces activity outcomes from created/result events", () => {
-    const log = createCommandLog();
-    record(log, { tick: 0, type: "activity_created", activity: "spar", endsAtTick: 90 });
-    record(log, { tick: 0, type: "join", player: "p_1" });
-    record(log, { tick: 0, type: "join", player: "p_2" });
-    record(log, { tick: 2, type: "activity_result", activity: "spar", winner: "p_1", scores: { p_1: 3, p_2: 1 }, xp: { p_1: 100, p_2: 25 } });
-
-    const result = replay(log, 2);
-    expect(result.activities).toEqual([{ activity: "spar", endsAtTick: 90, winner: "p_1", scores: { p_1: 3, p_2: 1 }, xp: { p_1: 100, p_2: 25 } }]);
-  });
-
-  it("pairs each result with the same-kind activity that had ended by its tick", () => {
-    // Two same-kind activities can share a log (an imported or hand-built one);
-    // the first span ends later, the second ends first. Pairing the earliest
-    // created event misattributed endsAtTick in result order.
-    const log = createCommandLog();
-    record(log, { tick: 0, type: "activity_created", activity: "spar", endsAtTick: 100 });
-    record(log, { tick: 0, type: "activity_created", activity: "spar", endsAtTick: 50 });
-    record(log, { tick: 50, type: "activity_result", activity: "spar", winner: null, scores: {}, xp: {} });
-    record(log, { tick: 100, type: "activity_result", activity: "spar", winner: null, scores: {}, xp: {} });
-
-    const result = replay(log, 100);
-    expect(result.activities.map((outcome) => outcome.endsAtTick)).toEqual([50, 100]);
   });
 });

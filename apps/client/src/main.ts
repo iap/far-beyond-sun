@@ -1,10 +1,10 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
-import { ATTACK_RANGE, TICK_HZ, type RoomInfo } from "@far-beyond-the-sun/engine";
+import { ATTACK_RANGE, type RoomInfo } from "@far-beyond-the-sun/engine";
 import { RoomClient, type RoomSnapshot } from "./net";
 import { LocalPredictor } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
-import { Ui, formatClock } from "./ui";
+import { Ui } from "./ui";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 
@@ -24,9 +24,10 @@ const predictor = new LocalPredictor();
 let predictorRoomId: string | undefined;
 let me: string | undefined;
 let characterName = "";
+let characterBaseName = "";
+let characterLevel = 0;
 let status = "";
 let room: RoomInfo | undefined;
-let launchKind = "Arena";
 let entered = false;
 /** The newest authoritative snapshot: attack targeting and the hp readout. */
 let last: RoomSnapshot | undefined;
@@ -63,15 +64,13 @@ const ui = new Ui({
   play: () => {
     entered = true;
     ui.enterGame();
-    ui.setScreen(room?.kind === "activity" ? "activity" : "hub");
+    ui.setScreen(room?.kind === "area" ? "area" : "hub");
     syncHud();
   },
   retry: () => location.reload(),
   invite: (target) => client.sendGroup(target),
-  launch: (activity) => {
-    launchKind = activity === "dungeon" ? "Dungeon" : "Spar";
-    client.sendLaunch(activity);
-  },
+  enter: () => client.sendEnter(),
+  returnToHub: () => client.sendReturn(),
   accept: (from) => client.sendGroupAccept(from),
   decline: (from) => client.sendGroupDecline(from),
   chat: (text) => client.sendChat(text),
@@ -82,27 +81,19 @@ const ui = new Ui({
     lastSent = 0;
   },
   toggleHud: () => ui.toggleHud(),
-  dismissResult: () => {
-    // The server already returned the players to the hub; nothing to undo.
-  },
 });
-
-function clockText(): string {
-  const ends = room?.endsAtTick;
-  const tick = last?.tick;
-  if (ends === undefined || tick === undefined) return "--:--";
-  return formatClock((ends - tick) / TICK_HZ);
-}
 
 /** Recompute the two HUD fields from state; cheap no-ops when nothing changed. */
 function syncHud(): void {
-  const place = room?.kind === "activity" ? `${launchKind} · ${clockText()}` : room ? "The Hub" : "connecting…";
+  const place = room?.kind === "area" ? "The Field" : room ? "The Hub" : "connecting…";
   ui.setIdentity(characterName || me || "", status ? `${place} · ${status}` : place);
 }
 
 const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
   onWelcome(session, character) {
     me = session.playerId;
+    characterBaseName = character.name;
+    characterLevel = character.level;
     characterName = `${character.name} lv${character.level}`;
     status = "";
     predictor.reset();
@@ -122,7 +113,7 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     }
     renderer?.setRoom(next);
     renderer?.push(snapshot);
-    if (entered) ui.setScreen(next.kind === "activity" ? "activity" : "hub");
+    if (entered) ui.setScreen(next.kind === "area" ? "area" : "hub");
     ui.setTargets(next.players.filter((p) => p !== me));
     ui.setGroup(next.groups, me);
     ui.setInvites(next.invites, me);
@@ -151,9 +142,12 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
   onChat(message) {
     ui.addChat(message, me);
   },
-  onResult(result) {
-    characterName = `${result.character.name} lv${result.character.level}`;
-    ui.showResult(result);
+  onXp(award) {
+    // The name carries the level, so a kill that levels up updates the HUD too.
+    const leveled = award.level > characterLevel;
+    characterLevel = award.level;
+    characterName = `${characterBaseName} lv${award.level}`;
+    ui.showXp(leveled ? `Level ${award.level}!` : `+${award.gained} xp`);
     syncHud();
   },
   onStatus(next) {
@@ -221,9 +215,9 @@ let lastRtt: number | undefined;
 /**
  * Stop at the source. The server keeps the last direction while we are paused
  * (tab-hidden is a pause), so without an explicit release the character walks
- * on unattended — scoring beacon ticks AFK. Send (0,0) and feed it to the
- * predictor like any other sent input; when it cannot be sent (reconnecting)
- * the predictor is still stopped locally.
+ * on unattended. Send (0,0) and feed it to the predictor like any other sent
+ * input; when it cannot be sent (reconnecting) the predictor is still
+ * stopped locally.
  */
 function releaseInput(): void {
   const now = performance.now();

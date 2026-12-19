@@ -7,7 +7,9 @@ import {
   PROTOCOL_VERSION,
   SPEED,
   TICK_HZ,
+  AREA_CONTENT,
   attack,
+  creatureKind,
   isClientMessage,
   levelFor,
   setPlayerPower,
@@ -19,6 +21,7 @@ import {
   type Character,
   type CharacterId,
   type CombatStats,
+  type EnemyState,
   type ErrorCode,
   type PlayerId,
   type RoomId,
@@ -30,7 +33,7 @@ import { record, type CommandLog } from "./command-log";
 import {
   BOT_DECISION_TICKS,
   BOT_IDS,
-  activityBotAction,
+  areaBotAction,
   botAttack,
   botInput,
   botReply,
@@ -42,32 +45,21 @@ import {
 } from "./bots";
 import { InMemoryStore, SqliteStore, hashToken, type Store } from "./store";
 import {
-  ACTIVITY_CAPACITY,
-  ACTIVITY_KINDS,
-  ACTIVITY_TICKS,
-  DUNGEON_CONTENT,
-  DUNGEON_TICKS,
+  AREA_CAPACITY,
+  AREA_ID,
   CHAT_HISTORY,
   HUB_CAPACITY,
   HUB_ID,
-  LOSE_XP,
-  MAX_ACTIVITIES,
-  WIN_XP,
-  activityCleared,
-  activityFinished,
-  activityWinner,
-  cooperativeActivity,
-  createActivity,
+  createArea,
   createHub,
   groupOf,
   joinRoom,
   leaveRoom,
   maybeRotateRoomLog,
   roomInfo,
-  scoreActivity,
-  type ActivityKind,
+  stepArea,
+  type AreaContent,
   type ChatLine,
-  type DungeonContent,
   type Room,
 } from "./rooms";
 
@@ -86,23 +78,24 @@ const DEFAULT_MAX_CONNECTIONS_PER_IP = 8;
 const DEFAULT_MAX_MESSAGES_PER_SECOND = 120;
 /** One-shot grace for a rotated-away token (not extended by reuse): the client stores the new one from `welcome`. */
 const DEFAULT_TOKEN_GRACE_MS = 2 * 60 * 1000;
-/** Bounded retries for a failed award transaction before the xp is given up (and logged). */
-const MAX_AWARD_RETRIES = 3;
-/** Finished activity logs kept for audit after their room is deleted. */
-const MAX_FINISHED_LOGS = 8;
 const HEARTBEAT_MS = 30_000;
 const MAX_STEPS_PER_CALLBACK = 5;
 const MAX_CATCH_UP_MS = 250;
 
 export interface StartOptions {
   port?: number;
-  /** Players in the hub. Each activity caps at `activityCapacity`. */
+  /** Players in the hub and in the field area (each room caps separately). */
   maxPlayers?: number;
+  /** Players in the field area; defaults to `AREA_CAPACITY`. */
+  areaCapacity?: number;
+  /** Field content (creature kinds, spawn points, respawn delay); tests shrink it. */
+  areaContent?: AreaContent;
   /**
    * Companion bots spawned in the hub (at most `BOT_IDS.length`). They are
    * room members without sockets, characters or sessions: they do not count
-   * against the hub's player capacity. The dev server enables two; the
-   * library default is none so tests and benches opt in explicitly.
+   * against the hub's player capacity (they take field slots like anyone).
+   * The dev server enables two; the library default is none so tests and
+   * benches opt in explicitly.
    */
   botCount?: number;
   /** Exact allowed origins. Omitted: only this server's own localhost origins. */
@@ -111,10 +104,6 @@ export interface StartOptions {
   sessionTtlMs?: number;
   /** Absolute session age cap, enforced at hello and in the sweep (rotation preserves age). */
   maxSessionAgeMs?: number;
-  /** Length of one activity, in ticks. Tests shorten it. */
-  activityTicks?: number;
-  /** Players per activity. Tests shrink it; the hub option covers the other room. */
-  activityCapacity?: number;
   /** World-layer store (ADR 0003). Defaults to in-memory unless `dataFile` is set. */
   store?: Store;
   /** SQLite file for the durable store. Tests pass a temp path for restart coverage. */
@@ -135,13 +124,11 @@ export interface StartOptions {
   maxMessagesPerSecond?: number;
   /** One-shot grace for a rotated-away token, so a client that lost `welcome` can recover. */
   tokenGraceMs?: number;
-  /** Dungeon encounter numbers; tests shrink them, production uses DUNGEON_CONTENT. */
-  dungeonContent?: Partial<DungeonContent>;
   /** Sweeper interval. Tests shorten it to exercise capacity eviction. */
   sweepIntervalMs?: number;
   /**
    * Measurement hook: one sample per fixed step covering the whole step
-   * (every room's step, broadcast, log rotation and activity rules), as wall
+   * (every room's step, broadcast, log rotation and bot decisions), as wall
    * milliseconds and CPU milliseconds (user+system, so OS descheduling is
    * excluded but GC is not). Omitted in production; the load harness supplies
    * it. A throwing hook is swallowed: measuring must never break the world.
@@ -159,7 +146,7 @@ export interface FrozenLog {
 export interface RunningServer {
   port: number;
   close: () => Promise<void>;
-  /** The hub by default; another room by id. Undefined once an activity is gone. */
+  /** The hub by default; another room by id (the field area is `area-1`). */
   commandLog: (roomId?: RoomId) => FrozenLog | undefined;
 }
 
@@ -186,6 +173,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     throw new Error(`invalid port ${requestedPort}: set PORT to an integer between 0 and 65535`);
   }
   const maxPlayers = opts.maxPlayers ?? HUB_CAPACITY;
+  const areaCapacity = opts.areaCapacity ?? AREA_CAPACITY;
   const botCount = Math.max(0, Math.min(Math.floor(opts.botCount ?? 0), BOT_IDS.length));
   const bots = new Set<PlayerId>(BOT_IDS.slice(0, botCount));
   const botWalks = new Map<PlayerId, BotWalk>();
@@ -198,29 +186,26 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const helloTimeoutMs = opts.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
   const sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
   const maxSessionAgeMs = opts.maxSessionAgeMs ?? DEFAULT_MAX_SESSION_AGE_MS;
-  const activityTicks = opts.activityTicks ?? ACTIVITY_TICKS;
-  const activityCapacity = opts.activityCapacity ?? ACTIVITY_CAPACITY;
   const maxConnections = opts.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
   const maxConnectionsPerIp = opts.maxConnectionsPerIp ?? DEFAULT_MAX_CONNECTIONS_PER_IP;
   const trustProxy = Math.max(0, Math.floor(opts.trustProxy ?? 0));
   const maxMessagesPerSecond = opts.maxMessagesPerSecond ?? DEFAULT_MAX_MESSAGES_PER_SECOND;
   const tokenGraceMs = opts.tokenGraceMs ?? DEFAULT_TOKEN_GRACE_MS;
-  const dungeonContent: DungeonContent = { ...DUNGEON_CONTENT, ...opts.dungeonContent };
   const sweepIntervalMs = opts.sweepIntervalMs ?? SWEEP_EVERY_MS;
 
   const hub = createHub();
-  const activities = new Map<RoomId, Room>();
-  const rooms = new Map<RoomId, Room>([[hub.id, hub]]);
+  /** The one shared field map: persistent for the life of the process. */
+  const area = createArea(AREA_ID, opts.areaContent ?? AREA_CONTENT);
+  const rooms = new Map<RoomId, Room>([
+    [hub.id, hub],
+    [area.id, area],
+  ]);
   // Companions are ordinary hub members from tick 0: their joins are the first
   // events in the hub log, so replay meets them exactly where the live room did.
   for (const bot of bots) {
     joinRoom(hub, bot);
     botWalks.set(bot, createBotWalk());
   }
-  /** Frozen logs of deleted activity rooms, oldest pruned past the cap. */
-  const finishedLogs = new Map<RoomId, FrozenLog>();
-  /** Failed award-transaction attempts per activity room (bounded retry). */
-  const awardRetries = new Map<RoomId, number>();
   // Durable world layer (ADR 0003): characters, hashed sessions, id counters.
   // sessionByPlayer is only the live runtime index (socket binding); the store
   // is the durable truth and survives a restart when backed by SQLite.
@@ -232,7 +217,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const acks = new Map<PlayerId, number>();
   const lastSeq = new Map<PlayerId, number>();
   const inputWindow = new Map<PlayerId, { start: number; count: number }>();
-  /** Chat, group and launch share a smaller budget than movement. */
+  /** Chat, group and room changes share a smaller budget than movement. */
   const socialWindow = new Map<PlayerId, { start: number; count: number }>();
   /** Which authenticated player owns a socket; also marks a socket as welcomed. */
   const socketPlayer = new WeakMap<WebSocket, PlayerId>();
@@ -243,13 +228,13 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   let port = requestedPort;
 
   function capacity(room: Room): number {
-    return room.kind === "hub" ? maxPlayers : activityCapacity;
+    return room.kind === "hub" ? maxPlayers : areaCapacity;
   }
 
   /**
    * Members that count against a room's cap. Bots never shrink the hub's
-   * player capacity (they are company, not occupants), but they do take an
-   * activity slot when they launch: they fight there like anyone else.
+   * player capacity (they are company, not occupants), but they do take a
+   * field slot: they fight there like anyone else.
    */
   function occupancy(room: Room): number {
     if (room.kind !== "hub") return room.players.size;
@@ -433,6 +418,39 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     setPlayerPower(room.world, rec.session.playerId, { maxHp: stats.hp, damage: stats.damage });
   }
 
+  /**
+   * Award a creature kill: xp to the killer's character, then (only after the
+   * store commit) the audit event and the client's xp message. A bot or a
+   * player without a live character has nothing to award; the kill still
+   * happened in the world.
+   */
+  function awardKill(room: Room, playerId: PlayerId, enemy: EnemyState): void {
+    const kind = room.area ? creatureKind(room.area.content, enemy.kind) : undefined;
+    if (!kind || kind.xp <= 0) return;
+    const rec = sessionByPlayer.get(playerId);
+    if (!rec) return;
+    let character: Character | undefined;
+    try {
+      character = store.transaction(() => {
+        const character = store.loadCharacter(rec.session.characterId);
+        if (!character) return undefined;
+        character.xp += kind.xp;
+        character.level = levelFor(character.xp);
+        character.stats = statsForLevel(character.level); // level changes real power
+        store.saveCharacter(character);
+        return character;
+      });
+    } catch (error) {
+      console.error(`kill award failed: ${String(error)}`);
+      return;
+    }
+    if (!character) return;
+    rec.stats = character.stats; // the next power apply sees the new level
+    record(room.log, { tick: room.world.tick, type: "kill", player: playerId, enemy: enemy.id, xp: kind.xp });
+    const ws = socketsByPlayer.get(playerId);
+    if (ws) send(ws, { v: PROTOCOL_VERSION, t: "xp", gained: kind.xp, xp: character.xp, level: character.level });
+  }
+
   function sendRoom(ws: WebSocket, room: Room): void {
     send(ws, { v: PROTOCOL_VERSION, t: "room", room: roomInfo(room), tick: room.world.tick, snapshot: snapshot(room.world) });
   }
@@ -492,36 +510,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     broadcastRoomInfo(target);
   }
 
-  /** Put a session back in the hub if it has room; false leaves it where it is. */
-  function tryEnterHub(rec: SessionRecord): boolean {
-    if (!hasSpace(hub, rec.session.playerId)) return false;
-    moveTo(rec, hub);
-    return true;
-  }
-
-  /** Admit waiting players when a hub slot frees. Offline players are admitted on reconnect. */
-  function drainHub(): void {
-    for (const room of [...activities.values()]) {
-      if (!room.activity?.finished) continue;
-      for (const playerId of [...room.players].sort()) {
-        if (!hasSpace(hub, playerId)) return;
-        const rec = sessionByPlayer.get(playerId);
-        if (!rec || rec.ws === undefined) continue;
-        tryEnterHub(rec);
-      }
-      maybeDeleteActivity(room);
-    }
-  }
-
-  /** A log with its mutable payloads (scores, xp, spawns, checkpoint rows) copied. */
+  /** A log with its mutable payloads (spawns, checkpoint rows) copied. */
   function copyLog(log: CommandLog): CommandLog {
     return {
       ...log,
       events: log.events.map((e) =>
-        e.type === "activity_result"
-          ? { ...e, scores: { ...e.scores }, xp: { ...e.xp } }
-          : e.type === "activity_created" && e.enemies
-            ? { ...e, enemies: e.enemies.map((enemy) => ({ ...enemy })) }
+        e.type === "activity_created" && e.enemies
+          ? { ...e, enemies: e.enemies.map((enemy) => ({ ...enemy })) }
+          : e.type === "spawn"
+            ? { ...e, enemy: { ...e.enemy } }
             : { ...e },
       ),
       base: {
@@ -534,159 +531,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
   function freezeRoomLog(room: Room): FrozenLog {
     return { log: copyLog(room.log), finalTick: room.world.tick, finalSnapshot: snapshot(room.world) };
-  }
-
-  function copyFrozenLog(frozen: FrozenLog): FrozenLog {
-    return {
-      log: copyLog(frozen.log),
-      finalTick: frozen.finalTick,
-      finalSnapshot: {
-        tick: frozen.finalSnapshot.tick,
-        players: frozen.finalSnapshot.players.map((p) => ({ ...p })),
-        enemies: frozen.finalSnapshot.enemies.map((e) => ({ ...e })),
-      },
-    };
-  }
-
-  function retainFinishedLog(room: Room): void {
-    finishedLogs.set(room.id, freezeRoomLog(room));
-    while (finishedLogs.size > MAX_FINISHED_LOGS) {
-      const oldest = finishedLogs.keys().next().value;
-      if (oldest === undefined) break;
-      finishedLogs.delete(oldest);
-    }
-  }
-
-  function maybeDeleteActivity(room: Room): void {
-    if (room.kind !== "activity" || !room.activity?.finished || room.players.size > 0) return;
-    // Retain the finished room's log for audit/replay instead of losing the
-    // outcome record with the room; bounded to the most recent few. In the
-    // tick the capture queues behind the deferred award transaction, so the
-    // frozen log includes the activity_result event that transaction records
-    // on commit — capturing now would freeze the log without its outcome.
-    if (inTick) deferredWrites.push(() => retainFinishedLog(room));
-    else retainFinishedLog(room);
-    activities.delete(room.id);
-    rooms.delete(room.id);
-  }
-
-  function finishActivity(room: Room): void {
-    const activity = room.activity;
-    if (!activity || activity.finished) return;
-    activity.finished = true;
-    const finishTick = room.world.tick;
-    const winner = activityWinner(room);
-    // A cooperative kind (dungeon) decides the outcome for everyone together;
-    // a versus kind (spar) keeps the single highest scorer. The definition owns
-    // which is which.
-    const cleared = activityCleared(room);
-    // Award every scored participant, including one who disconnected before
-    // the end: their credential survives until its TTL (expiry revokes the
-    // session, never the character), and the result message is simply not
-    // sent when no socket is bound.
-    //
-    // The awards persist as one transaction — every scored participant or
-    // none — and result messages are sent only after that commit, so a
-    // crash or store failure mid-loop can never tell a player about xp that
-    // was rolled back (or award only half the room). In the tick this unit
-    // is deferred to the post-step flush; outside it runs immediately.
-    const persistAwards = (): void => {
-      const awards: Array<{ playerId: PlayerId; won: boolean; xp: number; character: Character }> = [];
-      try {
-        store.transaction(() => {
-          for (const playerId of [...activity.scores.keys()].sort()) {
-            const won = cleared ?? playerId === winner;
-            const xp = won ? WIN_XP : LOSE_XP;
-            const rec = sessionByPlayer.get(playerId);
-            const character = rec ? store.loadCharacter(rec.session.characterId) : undefined;
-            if (!character) continue;
-            character.xp += xp;
-            character.level = levelFor(character.xp);
-            character.stats = statsForLevel(character.level); // level changes real power
-            if (cleared) {
-              // Dungeon clear loot rides the result's character payload.
-              if (!character.items.includes("warden-core")) character.items.push("warden-core");
-            }
-            store.saveCharacter(character);
-            awards.push({ playerId, won, xp, character });
-          }
-        });
-      } catch (error) {
-        // A transient store failure must not silently drop the awards: retry
-        // on later flushes, bounded. Nothing is sent for a rolled-back unit.
-        const retries = awardRetries.get(room.id) ?? 0;
-        if (retries < MAX_AWARD_RETRIES) {
-          awardRetries.set(room.id, retries + 1);
-          console.error(`award transaction failed (retry ${retries + 1}/${MAX_AWARD_RETRIES}): ${String(error)}`);
-          deferredWrites.push(persistAwards);
-        } else {
-          awardRetries.delete(room.id);
-          console.error(`award transaction failed ${MAX_AWARD_RETRIES + 1} times, giving up: ${String(error)}`);
-        }
-        return;
-      }
-      awardRetries.delete(room.id);
-      // The cached stats follow the committed character, so the next room move
-      // applies the new power without a store read.
-      for (const award of awards) {
-        const rec = sessionByPlayer.get(award.playerId);
-        if (rec) rec.stats = award.character.stats;
-      }
-      // Audit trail: recorded only after the award transaction commits, so
-      // the log can never claim xp that was rolled back. `finishTick`, not
-      // the flush tick — deferred execution may run several steps later.
-      record(room.log, {
-        tick: finishTick,
-        type: "activity_result",
-        activity: activity.kind,
-        winner: cleared !== undefined ? null : (winner ?? null),
-        scores: Object.fromEntries([...activity.scores.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
-        xp: Object.fromEntries(awards.map((a) => [a.playerId, a.xp] as const)),
-      });
-      // A retried award records its result after the retained frozen copy was
-      // taken (retention was queued behind the first, failed attempt). Keep
-      // the retained log in step with the live one.
-      if (finishedLogs.has(room.id)) finishedLogs.set(room.id, freezeRoomLog(room));
-      for (const award of awards) {
-        const ws = socketsByPlayer.get(award.playerId);
-        if (ws) {
-          send(ws, {
-            v: PROTOCOL_VERSION,
-            t: "result",
-            activity: activity.kind,
-            won: award.won,
-            xp: award.xp,
-            score: activity.scores.get(award.playerId) ?? 0,
-            character: award.character,
-          });
-        }
-      }
-    };
-    if (inTick) deferredWrites.push(persistAwards);
-    else persistAwards();
-    // The hub may be full: players wait in the finished room until a slot frees.
-    // Companions always return - they hold no hub slot.
-    for (const playerId of [...room.players].sort()) {
-      if (bots.has(playerId)) {
-        moveBotTo(playerId, hub);
-        continue;
-      }
-      const rec = sessionByPlayer.get(playerId);
-      if (rec) tryEnterHub(rec);
-    }
-    maybeDeleteActivity(room);
-    broadcastRoomInfo(hub);
-  }
-
-  function stepActivities(): void {
-    for (const room of [...activities.values()]) {
-      if (room.activity?.finished) continue;
-      scoreActivity(room);
-      if (activityFinished(room)) finishActivity(room);
-    }
-  }
-
-  /**
+  } /**
    * One tick of companion behaviour, after the broadcast: every world command
    * a bot issues is recorded at this tick and replayed after the same
    * broadcast, which is what keeps live and replay hashes equal.
@@ -695,7 +540,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (bots.size === 0) return;
     for (const room of rooms.values()) {
       if (room.kind === "hub") stepHubBots(room);
-      else if (room.activity && !room.activity.finished) stepActivityBots(room);
+      else stepAreaBots(room);
     }
   }
 
@@ -727,11 +572,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
   }
 
-  function stepActivityBots(room: Room): void {
+  function stepAreaBots(room: Room): void {
     if (room.world.tick % BOT_DECISION_TICKS !== 0) return;
     for (const bot of bots) {
       if (!room.players.has(bot)) continue;
-      const action = activityBotAction(room, bot);
+      const action = areaBotAction(room, bot);
       if (!action) continue;
       if (action.direction) botInput(room, bot, action.direction.dx, action.direction.dy);
       if (action.attack) botAttack(room, bot, action.attack);
@@ -784,8 +629,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
     if (groupOf(room, playerId)?.has(other)) return; // already together
     const merged = new Set([...(groupOf(room, playerId) ?? [playerId]), ...(groupOf(room, other) ?? [other])]);
-    if (merged.size > activityCapacity) {
-      sendError(ws, "bad_input", `a group holds at most ${activityCapacity}`);
+    if (merged.size > areaCapacity) {
+      sendError(ws, "bad_input", `a group holds at most ${areaCapacity}`);
       return;
     }
     let inviters = room.invites.get(other);
@@ -807,7 +652,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const mine = groupOf(room, playerId);
     const theirs = groupOf(room, from);
     const merged = new Set([...(mine ?? [playerId]), ...(theirs ?? [from])]);
-    if (merged.size > activityCapacity) return `a group holds at most ${activityCapacity}`;
+    if (merged.size > areaCapacity) return `a group holds at most ${areaCapacity}`;
     inviters.delete(from);
     if (inviters.size === 0) room.invites.delete(playerId);
 
@@ -867,55 +712,57 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     broadcastRoomInfo(room);
   }
 
-  function handleLaunch(ws: WebSocket, playerId: PlayerId, activity: string): void {
+  /**
+   * Enter the field from the hub: you and your group (companions included)
+   * move together. The field is shared and persistent, so this is a room
+   * move, not the start of a round.
+   */
+  function handleEnter(ws: WebSocket, playerId: PlayerId): void {
     const rec = sessionByPlayer.get(playerId);
     const room = rec ? rooms.get(rec.session.roomId) : undefined;
-    if (!room || room.kind !== "hub") {
-      sendError(ws, "bad_input", "launch from the hub");
+    if (!rec || !room || room.kind !== "hub") {
+      sendError(ws, "bad_input", "enter the field from the hub");
       return;
     }
-    if (!ACTIVITY_KINDS.includes(activity as ActivityKind)) {
-      sendError(ws, "bad_input", `unknown activity: ${activity}`);
-      return;
-    }
-    const kind = activity as ActivityKind;
     const group = groupOf(room, playerId);
     const members = group ? [...group].sort() : [playerId];
-    let target = [...activities.values()].find(
-      (r) => !r.activity?.finished && r.activity?.kind === kind && r.players.size + members.length <= activityCapacity,
-    );
-    if (!target) {
-      // Finished rooms only hold players waiting for a hub slot: they must not
-      // block the launch that frees one.
-      const live = [...activities.values()].filter((r) => !r.activity?.finished).length;
-      if (live >= MAX_ACTIVITIES) {
-        sendError(ws, "room_full", "every activity is full");
-        return;
-      }
-      const id = `act-${store.nextId("activity")}`;
-      target = createActivity(id, kind === "dungeon" ? DUNGEON_TICKS : activityTicks, kind, dungeonContent);
-      activities.set(id, target);
-      rooms.set(id, target);
+    if (area.players.size + members.length > capacity(area)) {
+      sendError(ws, "room_full", "the field is full");
+      return;
     }
-    record(room.log, { tick: room.world.tick, type: "launch", player: playerId, activity, target: target.id });
-    // Companions follow into co-op kinds only: a versus round stays a contest
-    // between people, and a bot holding the beacon would decide it.
-    const coOp = cooperativeActivity(kind);
+    record(room.log, { tick: room.world.tick, type: "enter", player: playerId, target: area.id });
     for (const member of members) {
       if (bots.has(member)) {
-        if (coOp) moveBotTo(member, target);
-        else broadcastChat(room, botSays(room, member, `I'll sit the ${kind} out - I only fight co-op. Good luck!`));
+        moveBotTo(member, area);
         continue;
       }
       const memberRec = sessionByPlayer.get(member);
-      if (memberRec) moveTo(memberRec, target);
+      if (memberRec) moveTo(memberRec, area);
     }
     if (group) {
       for (const [groupId, membersOfGroup] of room.groups) if (membersOfGroup === group) room.groups.delete(groupId);
       broadcastRoomInfo(room);
     }
-    // Launching frees hub slots: admit anyone waiting in a finished activity.
-    drainHub();
+  }
+
+  /** Return to the hub from the field; the hub's own capacity decides whether you may. */
+  function handleReturn(ws: WebSocket, playerId: PlayerId): void {
+    const rec = sessionByPlayer.get(playerId);
+    const room = rec ? rooms.get(rec.session.roomId) : undefined;
+    if (!rec || !room || room.kind !== "area") {
+      sendError(ws, "bad_input", "return from the field");
+      return;
+    }
+    if (!hasSpace(hub, playerId)) {
+      sendError(ws, "room_full", "the hub is full");
+      return;
+    }
+    moveTo(rec, hub);
+    // Companions do not farm an empty field: once no human is left there,
+    // they come home (they hold no hub slot).
+    if (![...area.players].some((member) => !bots.has(member))) {
+      for (const bot of bots) if (area.players.has(bot)) moveBotTo(bot, hub);
+    }
   }
 
   function handleHello(ws: WebSocket, token: string | undefined): { rec: SessionRecord; resumed: boolean } | undefined {
@@ -1179,8 +1026,6 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
             broadcastChat(room, botSays(room, speaker, botWelcome(speaker, playerId)));
           }
         }
-        // A finished activity may still hold this player while the hub was full.
-        if (room.kind === "activity" && room.activity?.finished) tryEnterHub(rec);
         return;
       }
 
@@ -1204,10 +1049,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         const rec = sessionByPlayer.get(playerId);
         const room = rec ? rooms.get(rec.session.roomId) : undefined;
         if (!room) return;
+        const target = room.world.enemies.get(parsed.target);
         // PvE only for now: player-vs-player needs its own consent rules.
-        if (!room.world.enemies.has(parsed.target)) return;
+        if (!target) return;
         if (attack(room.world, playerId, parsed.target)) {
           record(room.log, { tick: room.world.tick, type: "attack", player: playerId, target: parsed.target });
+          if (!room.world.enemies.has(parsed.target)) awardKill(room, playerId, target);
         }
         return;
       }
@@ -1227,8 +1074,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         handleGroupDecline(ws, playerId, parsed.from);
         return;
       }
-      if (parsed.t === "launch") {
-        handleLaunch(ws, playerId, parsed.activity);
+      if (parsed.t === "enter") {
+        handleEnter(ws, playerId);
+        return;
+      }
+      if (parsed.t === "return") {
+        handleReturn(ws, playerId);
         return;
       }
 
@@ -1274,9 +1125,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         if (room) {
           leaveRoom(room, playerId);
           broadcastRoomInfo(room);
-          if (room.kind === "activity") maybeDeleteActivity(room);
         }
-        drainHub();
         acks.delete(playerId);
         lastSeq.delete(playerId);
         inputWindow.delete(playerId);
@@ -1318,9 +1167,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
             if (room.world.tick % SNAPSHOT_EVERY === 0) broadcastSnapshot(room);
           }
           // Rotate at the tick boundary: after this tick's broadcast, before the
-          // activity step or any message can record at this tick (see command-log).
+          // field spawner or any message can record at this tick (see command-log).
           for (const room of rooms.values()) maybeRotateRoomLog(room);
-          stepActivities();
+          stepArea(area);
           stepBots();
         } finally {
           inTick = false;
@@ -1394,9 +1243,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
   function commandLog(roomId: RoomId = HUB_ID): FrozenLog | undefined {
     const room = rooms.get(roomId);
-    if (room) return freezeRoomLog(room);
-    const finished = finishedLogs.get(roomId); // deleted activity rooms keep their audit log
-    return finished ? copyFrozenLog(finished) : undefined;
+    return room ? freezeRoomLog(room) : undefined;
   }
 
   let closePromise: Promise<void> | undefined;

@@ -1,15 +1,13 @@
 import {
-  ACTIVITY_KINDS as ENGINE_ACTIVITY_KINDS,
   ARENA_CENTER,
-  BEACON_RADIUS,
-  DUNGEON_CONTENT,
+  AREA_KIND,
   TICK_HZ,
-  activityDefinition,
   addPlayer,
   createRoom as createWorld,
+  populateArea,
   removePlayer,
-  type ActivityState,
-  type DungeonContent,
+  spawnCreature,
+  type AreaContent,
   type PlayerId,
   type RoomId,
   type RoomInfo,
@@ -17,21 +15,13 @@ import {
 } from "@far-beyond-the-sun/engine";
 
 // The rules live in the engine now; these re-exports keep the server-facing names.
-export { ARENA_CENTER, BEACON_RADIUS, DUNGEON_CONTENT, type DungeonContent, type ActivityState };
+export { ARENA_CENTER, type AreaContent };
 import { SIM_TAG, createCommandLog, logEnemy, record, rotateCommandLog, type CommandLog } from "./command-log";
 
 export const HUB_ID: RoomId = "hub-1";
-export type ActivityKind = "spar" | "dungeon";
-export const ACTIVITY_KINDS = ENGINE_ACTIVITY_KINDS as readonly ActivityKind[];
-export const ACTIVITY_KIND: ActivityKind = "spar";
-export const ACTIVITY_CAPACITY = 4;
+export const AREA_ID: RoomId = "area-1";
 export const HUB_CAPACITY = 8;
-export const ACTIVITY_TICKS = 30 * TICK_HZ;
-/** The dungeon allows a longer fight than the spar round. */
-export const DUNGEON_TICKS = 5 * 60 * TICK_HZ;
-export const MAX_ACTIVITIES = 2;
-export const WIN_XP = 100;
-export const LOSE_XP = 25;
+export const AREA_CAPACITY = 8;
 export const CHAT_HISTORY = 50;
 
 export interface ChatLine {
@@ -40,9 +30,16 @@ export interface ChatLine {
   tick: number;
 }
 
+/** What the field needs beyond its world: its content and pending respawns. */
+export interface AreaRuntime {
+  content: AreaContent;
+  /** Respawn tick per spawn id, present only while that creature is dead. */
+  respawns: Map<string, number>;
+}
+
 export interface Room {
   id: RoomId;
-  kind: "hub" | "activity";
+  kind: "hub" | "area";
   world: RoomState;
   players: Set<PlayerId>;
   groups: Map<string, Set<PlayerId>>;
@@ -50,7 +47,8 @@ export interface Room {
   invites: Map<PlayerId, Set<PlayerId>>;
   chat: ChatLine[];
   log: CommandLog;
-  activity?: ActivityState;
+  /** The field's own runtime; absent in the hub. */
+  area?: AreaRuntime;
 }
 
 export function createHub(): Room {
@@ -66,31 +64,54 @@ export function createHub(): Room {
   };
 }
 
-export function createActivity(id: RoomId, ticks: number, kind: ActivityKind = ACTIVITY_KIND, content: DungeonContent = DUNGEON_CONTENT): Room {
+export function createArea(id: RoomId, content: AreaContent): Room {
   const log = createCommandLog(SIM_TAG, TICK_HZ);
   const world = createWorld();
-  // The kind's own rules build the state (spawns, scores); the room only hosts it.
-  const activity = activityDefinition(kind)!.create(world, ticks, content);
+  populateArea(world, content);
   // The created event carries what the content spawned: replay rebuilds the
-  // room from it, not just the outcome. Sorted ids keep the log canonical.
+  // room from it. Sorted ids keep the log canonical.
   record(log, {
     tick: 0,
     type: "activity_created",
-    activity: kind,
-    endsAtTick: ticks,
+    activity: AREA_KIND,
     enemies: [...world.enemies.values()].map(logEnemy).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
   });
   return {
     id,
-    kind: "activity",
+    kind: "area",
     world,
     players: new Set(),
     groups: new Map(),
     invites: new Map(),
     chat: [],
     log,
-    activity,
+    area: { content, respawns: new Map() },
   };
+}
+
+/**
+ * One tick of the field's spawner: a killed creature comes back at its spawn
+ * point after the content's delay. Every return is recorded as a `spawn`
+ * event, so replay follows it exactly like the initial spawns.
+ */
+export function stepArea(room: Room): void {
+  const runtime = room.area;
+  if (!runtime) return;
+  for (const spawn of runtime.content.spawns) {
+    if (room.world.enemies.has(spawn.id)) {
+      runtime.respawns.delete(spawn.id); // alive (again): nothing pending
+      continue;
+    }
+    const due = runtime.respawns.get(spawn.id);
+    if (due === undefined) {
+      runtime.respawns.set(spawn.id, room.world.tick + runtime.content.respawnTicks);
+      continue;
+    }
+    if (room.world.tick < due) continue;
+    runtime.respawns.delete(spawn.id);
+    if (!spawnCreature(room.world, runtime.content, spawn)) continue;
+    record(room.log, { tick: room.world.tick, type: "spawn", enemy: logEnemy(room.world.enemies.get(spawn.id)!) });
+  }
 }
 
 /**
@@ -106,15 +127,12 @@ export function joinRoom(room: Room, playerId: PlayerId): void {
   if (room.players.has(playerId)) return;
   addPlayer(room.world, playerId);
   room.players.add(playerId);
-  // Keep a score earned before a disconnect: it is still the same round.
-  if (room.activity && !room.activity.scores.has(playerId)) room.activity.scores.set(playerId, 0);
   record(room.log, { tick: room.world.tick, type: "join", player: playerId });
 }
 
 export function leaveRoom(room: Room, playerId: PlayerId): void {
   if (!room.players.delete(playerId)) return;
   removePlayer(room.world, playerId);
-  // The score stays until the activity ends: a short drop must not change the winner.
   room.invites.delete(playerId);
   for (const inviters of room.invites.values()) inviters.delete(playerId);
   for (const [groupId, members] of room.groups) {
@@ -125,7 +143,6 @@ export function leaveRoom(room: Room, playerId: PlayerId): void {
 }
 
 export function roomInfo(room: Room): RoomInfo {
-  const objective = room.activity ? activityDefinition(room.activity.kind)?.info(room.world, room.activity) : undefined;
   const invites = [...room.invites]
     .flatMap(([to, froms]) => [...froms].map((from) => ({ from, to })))
     .sort((a, b) => (a.to === b.to ? (a.from < b.from ? -1 : a.from > b.from ? 1 : 0) : a.to < b.to ? -1 : 1));
@@ -135,42 +152,7 @@ export function roomInfo(room: Room): RoomInfo {
     players: [...room.players].sort(),
     groups: [...room.groups.values()].map((members) => [...members].sort()).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
     invites,
-    // Per-kind objective info: the spar has a beacon, the dungeon does not.
-    endsAtTick: objective?.endsAtTick,
-    beacon: objective?.beacon,
   };
-}
-
-/** One tick of the activity's rules (the definition owns what "scoring" means). */
-export function scoreActivity(room: Room): void {
-  const activity = room.activity;
-  if (!activity) return;
-  activityDefinition(activity.kind)?.step(room.world, activity);
-}
-
-/** Highest score wins; ties break by sorted player id, so the result is deterministic. */
-export function activityWinner(room: Room): PlayerId | undefined {
-  const activity = room.activity;
-  if (!activity) return undefined;
-  return activityDefinition(activity.kind)?.winner(room.world, activity);
-}
-
-/** Co-op kinds decide together (they define `cleared`); versus kinds keep one winner. */
-export function cooperativeActivity(kind: string): boolean {
-  return activityDefinition(kind)?.cleared !== undefined;
-}
-
-/** True when everyone succeeds together (co-op kinds); undefined for versus kinds. */
-export function activityCleared(room: Room): boolean | undefined {
-  const activity = room.activity;
-  if (!activity) return undefined;
-  return activityDefinition(activity.kind)?.cleared?.(room.world, activity);
-}
-
-export function activityFinished(room: Room): boolean {
-  const activity = room.activity;
-  if (!activity) return false;
-  return activityDefinition(activity.kind)?.finished(room.world, activity) ?? false;
 }
 
 export function groupOf(room: Room, playerId: PlayerId): Set<PlayerId> | undefined {

@@ -5,7 +5,7 @@
  * the same pure step runs on both sides, with no DOM, no wall clock and no
  * randomness. `stepRoom` is a pure function of the room state.
  */
-import type { EnemyId, EnemySnapshot, PlayerId, PlayerSnapshot, Snapshot } from "./protocol";
+import type { EnemyBehavior, EnemyId, EnemySnapshot, PlayerId, PlayerSnapshot, Snapshot } from "./protocol";
 
 export const TICK_HZ = 60;
 export const DT = 1 / TICK_HZ;
@@ -23,8 +23,10 @@ export const SPEED = 220;
  * v7: a player's attack damages enemies with their character's damage too,
  *     not the constant melee damage (levels were dead against the only
  *     reachable target).
+ * v8: passive creatures (field area): a behaviour field, a home anchor and a
+ *     deterministic amble instead of the chaser AI.
  */
-export const SIM_VERSION = 7;
+export const SIM_VERSION = 8;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -47,6 +49,12 @@ export const ENEMY_COOLDOWN_TICKS = 60;
 /** A telegraphed strike locks its point, then lands this many ticks later. */
 export const TELEGRAPH_WINDUP_TICKS = 45;
 export const TELEGRAPH_RADIUS = 60;
+
+/** How far a passive creature strays from home and how often it picks a new target. */
+export const WANDER_RADIUS = 120;
+export const WANDER_PERIOD_TICKS = 180;
+/** Passive creatures amble at a fraction of their listed speed. */
+export const WANDER_SPEED_FACTOR = 0.35;
 
 /**
  * Clamp a direction to at most unit length, or undefined when it holds a
@@ -89,6 +97,14 @@ export interface PlayerState {
 export interface EnemyState {
   id: EnemyId;
   kind: string;
+  /**
+   * `hostile` chases and strikes; `passive` amble around `home` and never
+   * attack (the field area's creatures - danger only if the player starts it).
+   */
+  behavior: EnemyBehavior;
+  /** The point a passive creature stays near; its wander circle's center. */
+  homeX: number;
+  homeY: number;
   x: number;
   y: number;
   hp: number;
@@ -128,6 +144,9 @@ export interface EnemyConfig {
   aggroRadius?: number;
   attackRange?: number;
   attackCooldownTicks?: number;
+  behavior?: EnemyBehavior;
+  /** Wander anchor for a passive creature; defaults to the spawn point. */
+  home?: { x: number; y: number };
 }
 
 /**
@@ -142,6 +161,9 @@ export function spawnEnemy(room: RoomState, id: EnemyId, kind: string, at: { x: 
   const enemy: EnemyState = {
     id,
     kind,
+    behavior: config.behavior ?? "hostile",
+    homeX: config.home?.x ?? at.x,
+    homeY: config.home?.y ?? at.y,
     x: at.x,
     y: at.y,
     hp,
@@ -322,11 +344,15 @@ function separateBodies(room: RoomState): void {
  * Enemy AI, deterministic: sorted ids, nearest up player with an id tie-break.
  * A chaser walks toward its target; in range it locks a telegraph and strikes
  * after the wind-up, hitting whoever is still inside the radius at the locked
- * point (so leaving the circle dodges it).
+ * point (so leaving the circle dodges it). A passive creature only ambles.
  */
 function stepEnemies(room: RoomState): void {
   const enemies = [...room.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const enemy of enemies) {
+    if (enemy.behavior === "passive") {
+      wander(enemy, room.tick);
+      continue;
+    }
     if (enemy.strikeAtTick !== undefined) {
       if (room.tick >= enemy.strikeAtTick) {
         const strikeX = enemy.strikeX ?? enemy.x;
@@ -371,6 +397,37 @@ function stepEnemies(room: RoomState): void {
   }
 }
 
+/** Deterministic [0, 1) from a string key: FNV-1a, no state, no randomness. */
+function hash01(key: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h / 4294967296;
+}
+
+/**
+ * A passive creature's amble: every few seconds it picks a point inside its
+ * home circle (sometimes dwelling instead) and walks there. Pure in
+ * (id, home, tick), so live and replay agree without any stored wander state.
+ */
+function wander(enemy: EnemyState, tick: number): void {
+  const bucket = Math.floor(tick / WANDER_PERIOD_TICKS);
+  if (hash01(`${enemy.id}:${bucket}:dwell`) < 0.3) return;
+  const angle = hash01(`${enemy.id}:${bucket}:angle`) * Math.PI * 2;
+  const reach = 0.3 + 0.7 * hash01(`${enemy.id}:${bucket}:reach`);
+  const targetX = clamp(enemy.homeX + Math.cos(angle) * WANDER_RADIUS * reach, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+  const targetY = clamp(enemy.homeY + Math.sin(angle) * WANDER_RADIUS * reach, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+  const dx = targetX - enemy.x;
+  const dy = targetY - enemy.y;
+  const distance = Math.hypot(dx, dy);
+  if (distance < 2) return;
+  const move = Math.min(enemy.speed * WANDER_SPEED_FACTOR * DT, distance);
+  enemy.x = clamp(enemy.x + (dx / distance) * move, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+  enemy.y = clamp(enemy.y + (dy / distance) * move, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+}
+
 export function snapshot(room: RoomState): Snapshot {
   const players: PlayerSnapshot[] = [];
   for (const p of room.players.values()) players.push({ id: p.id, x: p.x, y: p.y, hp: p.hp, maxHp: p.maxHp });
@@ -379,6 +436,7 @@ export function snapshot(room: RoomState): Snapshot {
     enemies.push({
       id: e.id,
       kind: e.kind,
+      behavior: e.behavior,
       x: e.x,
       y: e.y,
       hp: e.hp,

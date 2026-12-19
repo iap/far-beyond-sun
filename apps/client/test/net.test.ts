@@ -86,7 +86,7 @@ function makeHandlers() {
     onRoom: vi.fn(),
     onSnapshot: vi.fn(),
     onChat: vi.fn(),
-    onResult: vi.fn(),
+    onXp: vi.fn(),
     onStatus: vi.fn(),
   } satisfies RoomClientHandlers;
 }
@@ -246,7 +246,7 @@ describe("RoomClient malformed server messages", () => {
         v: PROTOCOL_VERSION,
         t: "room",
         tick: 3,
-        room: { id: "hub-1", kind: "weird", players: ["p_1", 42], groups: null, invites: "garbage", beacon: { x: "no" } },
+        room: { id: "hub-1", kind: "weird", players: ["p_1", 42], groups: null, invites: "garbage" },
         snapshot: { tick: 3, players: [{ id: "p_1", x: 1, y: 2 }] },
       }),
     ).not.toThrow();
@@ -256,7 +256,6 @@ describe("RoomClient malformed server messages", () => {
     expect(roomArg.players).toEqual(["p_1"]);
     expect(roomArg.groups).toEqual([]);
     expect(roomArg.invites).toEqual([]);
-    expect(roomArg.beacon).toBeUndefined();
   });
 
   it("sanitises enemies in snapshots instead of trusting them", () => {
@@ -268,8 +267,9 @@ describe("RoomClient malformed server messages", () => {
       tick: 5,
       players: [{ id: "p_1", x: 10, y: 20, hp: 100, maxHp: 100 }],
       enemies: [
-        { id: "e_1", kind: "husk", x: 1, y: 2, hp: 50, strike: { x: 3, y: 4, atTick: 99 } },
-        { id: "e_2", kind: "husk", x: 5, y: 6, hp: 40, strike: { x: "no", y: 4, atTick: 99 } },
+        { id: "e_1", kind: "husk", behavior: "hostile", x: 1, y: 2, hp: 50, strike: { x: 3, y: 4, atTick: 99 } },
+        { id: "e_2", kind: "husk", behavior: "passive", x: 5, y: 6, hp: 40, strike: { x: "no", y: 4, atTick: 99 } },
+        { id: "e_3", kind: "husk", behavior: "weird", x: 7, y: 8, hp: 30 },
         { id: 7, kind: "husk" },
         null,
       ],
@@ -278,8 +278,9 @@ describe("RoomClient malformed server messages", () => {
     expect(handlers.onSnapshot).toHaveBeenCalledTimes(1);
     const snapshot = (handlers.onSnapshot.mock.calls[0] as [{ enemies: unknown[] }])[0];
     expect(snapshot.enemies).toEqual([
-      { id: "e_1", kind: "husk", x: 1, y: 2, hp: 50, strike: { x: 3, y: 4, atTick: 99 } },
-      { id: "e_2", kind: "husk", x: 5, y: 6, hp: 40 }, // malformed strike dropped, enemy kept
+      { id: "e_1", kind: "husk", behavior: "hostile", x: 1, y: 2, hp: 50, strike: { x: 3, y: 4, atTick: 99 } },
+      { id: "e_2", kind: "husk", behavior: "passive", x: 5, y: 6, hp: 40 }, // malformed strike dropped, enemy kept
+      { id: "e_3", kind: "husk", behavior: "hostile", x: 7, y: 8, hp: 30 }, // unknown behaviour reads as hostile
     ]);
   });
 

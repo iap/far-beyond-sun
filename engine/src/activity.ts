@@ -1,148 +1,97 @@
 /**
- * Activity rules, pure and shared: each activity kind is one definition the
- * server, replay and (later) the client all run. Adding a kind means adding
- * one object here and one registry entry - not editing the room lifecycle.
+ * Area content, pure and shared: the field's creature kinds and spawn points,
+ * and the one function that places them in a room. The field is a neutral
+ * place - passive creatures live on it, players come and go, and it never
+ * ends on its own.
  */
-import { ARENA, isDown, spawnEnemy, type RoomState } from "./sim";
-import type { PlayerId } from "./protocol";
+import { ARENA, spawnEnemy, type RoomState } from "./sim";
 
-/** The beacon sits at the arena center, so it follows the engine's size. */
+/** The arena's middle; maps lay their content out around it. */
 export const ARENA_CENTER = ARENA / 2;
-/**
- * Smaller than the 60-unit spawn offset on purpose: a player who never moves
- * must not score, or the spar decides itself (everyone tied inside, winner by
- * sorted id). Contesting the middle is the activity.
- */
-export const BEACON_RADIUS = 40;
 
-export const SPAR_KIND = "spar";
-export const DUNGEON_KIND = "dungeon";
-export const ACTIVITY_KINDS: readonly string[] = [SPAR_KIND, DUNGEON_KIND];
+export const AREA_KIND = "area";
 
-/** Per-round activity state; `endsAtTick` is in the room's own tick. */
-export interface ActivityState {
+/** One kind of field creature: what it takes to kill and what a kill is worth. */
+export interface CreatureKind {
   kind: string;
-  endsAtTick: number;
-  /** Points per participant (spar: beacon ticks). */
-  scores: Map<PlayerId, number>;
-  /** Results were handed out; the room only lives on to hold waiting players. */
-  finished: boolean;
+  hp: number;
+  speed: number;
+  /** Xp the player who lands the killing blow earns. */
+  xp: number;
 }
 
-/** What the client needs to draw the objective. */
-export interface ActivityInfo {
-  endsAtTick: number;
-  beacon?: { x: number; y: number; radius: number };
+/** One spawn point: a fixed id and home, so a respawn restores the same creature. */
+export interface CreatureSpawn {
+  id: string;
+  kind: string;
+  x: number;
+  y: number;
+}
+
+/** The field's content: what lives there and how long a killed creature stays gone. */
+export interface AreaContent {
+  creatures: CreatureKind[];
+  spawns: CreatureSpawn[];
+  /** Ticks between a creature's death and its respawn at the same point. */
+  respawnTicks: number;
 }
 
 /**
- * One activity kind. Every method is pure over the room state, so the same
- * rules run on the server, in replay and (later) offline in the client.
+ * One green field a few camera views wide: two creature kinds in loose
+ * clusters, none near the entry in the middle (the safe ring), and a fast
+ * respawn so the map never goes quiet while a player crosses it.
  */
-export interface ActivityDefinition<Content = unknown> {
-  kind: string;
-  /** Build the starting state, including any content it spawns into the room. */
-  create(room: RoomState, ticks: number, content?: Content): ActivityState;
-  /** One tick of rules (scoring). Runs before `finished`. */
-  step(room: RoomState, activity: ActivityState): void;
-  finished(room: RoomState, activity: ActivityState): boolean;
-  /** Single winner by score, for versus kinds. */
-  winner(room: RoomState, activity: ActivityState): PlayerId | undefined;
-  /** True when everyone succeeds together; undefined for versus kinds. */
-  cleared?(room: RoomState, activity: ActivityState): boolean;
-  info(room: RoomState, activity: ActivityState): ActivityInfo;
+export const AREA_CONTENT: AreaContent = {
+  creatures: [
+    { kind: "mossling", hp: 100, speed: 90, xp: 25 },
+    { kind: "thorncap", hp: 240, speed: 70, xp: 60 },
+  ],
+  spawns: [
+    { id: "c_01", kind: "mossling", x: 250, y: 280 },
+    { id: "c_02", kind: "mossling", x: 300, y: 240 },
+    { id: "c_03", kind: "thorncap", x: 220, y: 330 },
+    { id: "c_04", kind: "mossling", x: 760, y: 260 },
+    { id: "c_05", kind: "thorncap", x: 800, y: 320 },
+    { id: "c_06", kind: "mossling", x: 720, y: 320 },
+    { id: "c_07", kind: "mossling", x: 260, y: 740 },
+    { id: "c_08", kind: "thorncap", x: 320, y: 790 },
+    { id: "c_09", kind: "mossling", x: 210, y: 700 },
+    { id: "c_10", kind: "mossling", x: 740, y: 760 },
+    { id: "c_11", kind: "mossling", x: 800, y: 700 },
+    { id: "c_12", kind: "thorncap", x: 700, y: 810 },
+    { id: "c_13", kind: "mossling", x: 480, y: 180 },
+    { id: "c_14", kind: "mossling", x: 540, y: 220 },
+    { id: "c_15", kind: "mossling", x: 500, y: 820 },
+    { id: "c_16", kind: "thorncap", x: 560, y: 780 },
+    { id: "c_17", kind: "mossling", x: 160, y: 500 },
+    { id: "c_18", kind: "mossling", x: 200, y: 560 },
+    { id: "c_19", kind: "thorncap", x: 840, y: 500 },
+    { id: "c_20", kind: "mossling", x: 800, y: 440 },
+    { id: "c_21", kind: "mossling", x: 350, y: 500 },
+  ],
+  respawnTicks: 10 * 60,
+};
+
+/** The creature kind with this name, from a content table. */
+export function creatureKind(content: AreaContent, kind: string): CreatureKind | undefined {
+  return content.creatures.find((c) => c.kind === kind);
 }
 
-/** Highest score wins; ties break by sorted player id, so the result is deterministic. */
-function topScore(activity: ActivityState): PlayerId | undefined {
-  let best: PlayerId | undefined;
-  let bestScore = -1;
-  for (const playerId of [...activity.scores.keys()].sort()) {
-    const score = activity.scores.get(playerId) ?? 0;
-    if (score > bestScore) {
-      best = playerId;
-      bestScore = score;
-    }
-  }
-  return best;
+/** Place one spawn point's creature (idempotent: an existing id is left alone). */
+export function spawnCreature(room: RoomState, content: AreaContent, spawn: CreatureSpawn): boolean {
+  const kind = creatureKind(content, spawn.kind);
+  if (!kind) return false;
+  spawnEnemy(
+    room,
+    spawn.id,
+    kind.kind,
+    { x: spawn.x, y: spawn.y },
+    { hp: kind.hp, speed: kind.speed, damage: 0, aggroRadius: 0, behavior: "passive", home: { x: spawn.x, y: spawn.y } },
+  );
+  return true;
 }
 
-/** Hold the beacon: one point per tick a player spends inside it. */
-export const spar: ActivityDefinition = {
-  kind: SPAR_KIND,
-  create: (_room, ticks) => ({ kind: SPAR_KIND, endsAtTick: ticks, scores: new Map(), finished: false }),
-  step(room, activity) {
-    for (const p of room.players.values()) {
-      if (isDown(p, room.tick)) continue; // a down player holds nothing
-      if (Math.hypot(p.x - ARENA_CENTER, p.y - ARENA_CENTER) <= BEACON_RADIUS) {
-        activity.scores.set(p.id, (activity.scores.get(p.id) ?? 0) + 1);
-      }
-    }
-  },
-  finished: (room, activity) => room.tick >= activity.endsAtTick,
-  winner: (_room, activity) => topScore(activity),
-  info: (_room, activity) => ({ endsAtTick: activity.endsAtTick, beacon: { x: ARENA_CENTER, y: ARENA_CENTER, radius: BEACON_RADIUS } }),
-};
-
-/** Encounter numbers in one place, tuned with a headless bot (see the PRs). */
-export interface DungeonContent {
-  huskHp: number;
-  huskDamage: number;
-  huskSpeed: number;
-  wardenHp: number;
-  wardenDamage: number;
-  wardenRange: number;
-  wardenSpeed: number;
-}
-
-export const DUNGEON_CONTENT: DungeonContent = {
-  huskHp: 160,
-  huskDamage: 12,
-  huskSpeed: 150,
-  wardenHp: 800,
-  wardenDamage: 22,
-  wardenRange: 95,
-  wardenSpeed: 175,
-};
-
-/** Clear both husks and the warden before the timer: cooperative. */
-export const dungeon: ActivityDefinition<Partial<DungeonContent> | undefined> = {
-  kind: DUNGEON_KIND,
-  create(room, ticks, override) {
-    const content = { ...DUNGEON_CONTENT, ...override };
-    const husk = { hp: content.huskHp, damage: content.huskDamage, speed: content.huskSpeed, aggroRadius: 400 };
-    spawnEnemy(room, "e_husk_1", "husk", { x: ARENA_CENTER - 160, y: ARENA_CENTER - 140 }, husk);
-    spawnEnemy(room, "e_husk_2", "husk", { x: ARENA_CENTER + 160, y: ARENA_CENTER - 140 }, husk);
-    // The warden out-ranges the player and is nearly as fast: dodge the
-    // telegraph and punish the recovery. Its short aggro radius gives the
-    // encounter an approach and a second beat.
-    spawnEnemy(
-      room,
-      "e_warden",
-      "warden",
-      { x: ARENA_CENTER, y: ARENA_CENTER - 220 },
-      {
-        hp: content.wardenHp,
-        damage: content.wardenDamage,
-        attackRange: content.wardenRange,
-        speed: content.wardenSpeed,
-        aggroRadius: 180,
-      },
-    );
-    return { kind: DUNGEON_KIND, endsAtTick: ticks, scores: new Map(), finished: false };
-  },
-  step: () => {}, // nothing scores; the outcome is the enemies
-  finished: (room, activity) => room.enemies.size === 0 || room.tick >= activity.endsAtTick,
-  winner: (_room, activity) => topScore(activity),
-  cleared: (room) => room.enemies.size === 0,
-  info: (_room, activity) => ({ endsAtTick: activity.endsAtTick }),
-};
-
-const REGISTRY: Record<string, ActivityDefinition> = {
-  [SPAR_KIND]: spar,
-  [DUNGEON_KIND]: dungeon as ActivityDefinition,
-};
-
-export function activityDefinition(kind: string): ActivityDefinition | undefined {
-  return REGISTRY[kind];
+/** Fill a room with its content's creatures: the field's initial population. */
+export function populateArea(room: RoomState, content: AreaContent = AREA_CONTENT): void {
+  for (const spawn of content.spawns) spawnCreature(room, content, spawn);
 }

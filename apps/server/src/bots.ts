@@ -2,14 +2,14 @@
  * Companion bots: deterministic server-side players that keep the hub alive
  * when few humans are online (the concept's empty-world risk). They are
  * ordinary room members - clients see them in snapshots, group with them and
- * launch with them - but have no socket, character or session.
+ * enter the field with them - but have no socket, character or session.
  *
  * Every decision here is a pure function of room state and tick, and every
  * world command a bot issues is recorded in the room's command log exactly
  * like a client's, so replay reproduces each broadcast. Bot chat is recorded
  * for audit only, like any chat.
  */
-import { ARENA_CENTER, ATTACK_RANGE, activityDefinition, attack, isDown, setDirection, type PlayerId, type RoomState } from "@far-beyond-the-sun/engine";
+import { ARENA_CENTER, ATTACK_RANGE, attack, isDown, setDirection, type PlayerId, type RoomState } from "@far-beyond-the-sun/engine";
 import { record } from "./command-log";
 import { CHAT_HISTORY, type ChatLine, type Room } from "./rooms";
 
@@ -63,7 +63,7 @@ export function hubBotDirection(world: RoomState, bot: PlayerId, walk: BotWalk, 
   return { dx: dx / distance, dy: dy / distance };
 }
 
-/** One bot decision in an activity. */
+/** One bot decision in the field. */
 export interface BotAction {
   direction?: { dx: number; dy: number };
   /** Enemy to strike after the move, when in range. */
@@ -71,36 +71,25 @@ export interface BotAction {
 }
 
 /**
- * Fight the nearest enemy (sorted ids, nearest wins, id breaks ties), or hold
- * the beacon when the activity has one and no enemies. Undefined while down:
- * the engine's respawn is the bot's timeout.
+ * Fight the nearest creature (sorted ids, nearest wins, id breaks ties).
+ * Undefined while down: the engine's respawn is the bot's timeout.
  */
-export function activityBotAction(room: Room, bot: PlayerId): BotAction | undefined {
+export function areaBotAction(room: Room, bot: PlayerId): BotAction | undefined {
   const player = room.world.players.get(bot);
   if (!player || isDown(player, room.world.tick)) return undefined;
   const enemies = [...room.world.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  if (enemies.length > 0) {
-    let target = enemies[0];
-    let nearest = Math.hypot(target.x - player.x, target.y - player.y);
-    for (const enemy of enemies.slice(1)) {
-      const distance = Math.hypot(enemy.x - player.x, enemy.y - player.y);
-      if (distance < nearest) {
-        nearest = distance;
-        target = enemy;
-      }
+  if (enemies.length === 0) return undefined;
+  let target = enemies[0];
+  let nearest = Math.hypot(target.x - player.x, target.y - player.y);
+  for (const enemy of enemies.slice(1)) {
+    const distance = Math.hypot(enemy.x - player.x, enemy.y - player.y);
+    if (distance < nearest) {
+      nearest = distance;
+      target = enemy;
     }
-    if (nearest <= ATTACK_RANGE * 0.9) return { direction: { dx: 0, dy: 0 }, attack: target.id };
-    return { direction: { dx: (target.x - player.x) / nearest, dy: (target.y - player.y) / nearest } };
   }
-  const activity = room.activity;
-  const beacon = activity ? activityDefinition(activity.kind)?.info(room.world, activity).beacon : undefined;
-  if (!beacon) return undefined;
-  const dx = beacon.x - player.x;
-  const dy = beacon.y - player.y;
-  const distance = Math.hypot(dx, dy);
-  // Hold well inside the ring so body separation cannot push the bot out.
-  if (distance <= beacon.radius * 0.5) return { direction: { dx: 0, dy: 0 } };
-  return { direction: { dx: dx / distance, dy: dy / distance } };
+  if (nearest <= ATTACK_RANGE * 0.9) return { direction: { dx: 0, dy: 0 }, attack: target.id };
+  return { direction: { dx: (target.x - player.x) / nearest, dy: (target.y - player.y) / nearest } };
 }
 
 /**
@@ -134,7 +123,7 @@ export function botSays(room: Room, bot: PlayerId, text: string): ChatLine {
 
 /** The line a bot says when a player enters the hub. */
 export function botWelcome(bot: PlayerId, player: PlayerId): string {
-  return `Welcome, ${player}! I'm ${bot}. Invite me to a group and we can take the dungeon together.`;
+  return `Welcome, ${player}! I'm ${bot}. Invite me to a group and we can explore the field together.`;
 }
 
 const GREETINGS = ["hi", "hello", "hey", "yo"];
@@ -146,17 +135,17 @@ const GREETINGS = ["hi", "hello", "hey", "yo"];
  */
 export function botReply(text: string, bot: PlayerId, player: PlayerId): string | undefined {
   const lower = text.toLowerCase();
-  if (lower.includes(bot.toLowerCase())) return `I'm here, ${player}. Invite me to a group and I'll follow you into the dungeon.`;
+  if (lower.includes(bot.toLowerCase())) return `I'm here, ${player}. Invite me to a group and I'll follow you into the field.`;
   if (GREETINGS.some((greeting) => lower === greeting || lower.startsWith(`${greeting} `) || lower.startsWith(`${greeting},`))) {
-    return `Hi ${player}! I'm ${bot}. Invite me to a group and we can clear the dungeon together.`;
+    return `Hi ${player}! I'm ${bot}. Invite me to a group and we can hunt in the field together.`;
   }
-  if (lower.includes("group") || lower.includes("invite")) return `Pick me in the target list and press Group - I accept, then Launch takes us both.`;
-  if (lower.includes("launch") || lower.includes("spar") || lower.includes("dungeon") || lower.includes("play")) {
-    return `Spar is a quick beacon race; the dungeon is co-op. I join the dungeon but sit the spar out.`;
+  if (lower.includes("group") || lower.includes("invite")) return `Pick me in the target list and press Group - I accept, then Enter the field takes us both.`;
+  if (lower.includes("field") || lower.includes("fight") || lower.includes("creature") || lower.includes("play")) {
+    return `The field is the green map beyond the hub: creatures wander there, and they only fight back if you strike first.`;
   }
-  if (lower.includes("bot")) return `I'm a companion bot: I keep the hub company, accept group invites and fight in co-op activities.`;
+  if (lower.includes("bot")) return `I'm a companion bot: I keep the hub company, accept group invites and fight beside you in the field.`;
   if (lower.includes("?") || lower.includes("help") || lower.includes("how") || lower.includes("what")) {
-    return `Group with me, then Launch from the hub. Chat, invites and dungeon runs all work - the buttons do the rest.`;
+    return `Group with me, then enter the field. Chat, invites and creature fights all work - the buttons do the rest.`;
   }
   return undefined;
 }

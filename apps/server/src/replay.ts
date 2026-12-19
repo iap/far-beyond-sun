@@ -1,35 +1,12 @@
-import {
-  TICK_HZ,
-  addPlayer,
-  attack,
-  createRoom,
-  removePlayer,
-  setDirection,
-  snapshot,
-  stepRoom,
-  type EnemyState,
-  type PlayerId,
-} from "@far-beyond-the-sun/engine";
+import { TICK_HZ, addPlayer, attack, createRoom, removePlayer, setDirection, snapshot, stepRoom, type EnemyState } from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "./canonical";
 import { LOG_VERSION, SIM_TAG, type CommandLog, type LogBaseEnemy, type LogEvent } from "./command-log";
-
-/** One completed activity, as recorded by its created/result event pair. */
-export interface ActivityOutcome {
-  activity: string;
-  /** Absent when rotation dropped the created event before the result. */
-  endsAtTick?: number;
-  winner: PlayerId | null;
-  scores: Record<PlayerId, number>;
-  xp: Record<PlayerId, number>;
-}
 
 export interface ReplayResult {
   /** Hash of the state right after each step, i.e. exactly what the server broadcast at that tick. */
   broadcastHashes: Map<number, string>;
   /** Hash of the final state, including commands applied at the final tick. */
   finalHash: string;
-  /** Completed activities in the retained segment, in result-event order. */
-  activities: ActivityOutcome[];
 }
 
 /**
@@ -38,9 +15,9 @@ export interface ReplayResult {
  *
  * Events recorded at tick T were applied after the broadcast for T and before
  * the step to T+1, so replay applies them in that same order. World commands
- * (`join`/`leave`/`input`) are re-executed; `activity_result` outcomes are
- * reproduced from the recorded created/result pair; `chat`/group/`launch`
- * events are audit-only and do not affect world state. The log is
+ * (`join`/`leave`/`input`/`attack`) are re-executed, and the field's enemies
+ * are rebuilt from `activity_created` and `spawn` events; `chat`/group/`enter`/
+ * `kill` events are audit-only and do not affect world state. The log is
  * tick-indexed: wall-clock pacing and catch-up steps are deliberately not
  * reproduced. Broadcast hashes cover the ticks after the checkpoint, which
  * for a rotated log is the segment the server still holds.
@@ -97,6 +74,7 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
       throw new Error(`command log event at tick ${event.tick} is beyond final tick ${finalTick}`);
     }
     if (event.type === "activity_created" && event.enemies) checkEnemies(event.enemies, `command log activity_created event at tick ${event.tick}`);
+    if (event.type === "spawn") checkEnemies([event.enemy], `command log spawn event at tick ${event.tick}`);
     previousTick = event.tick;
   }
 
@@ -137,40 +115,7 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
   }
   applyAt(finalTick);
 
-  return { broadcastHashes, finalHash: hashSnapshot(snapshot(room)), activities: activityOutcomes(log) };
-}
-
-/**
- * Pair each result event with the created event it belongs to: the newest
- * same-kind activity that had already ended by the result's tick, falling
- * back to the earliest match when none has ended yet.
- */
-function activityOutcomes(log: CommandLog): ActivityOutcome[] {
-  const pending: Array<{ activity: string; endsAtTick: number }> = [];
-  const outcomes: ActivityOutcome[] = [];
-  for (const event of log.events) {
-    if (event.type === "activity_created") {
-      pending.push({ activity: event.activity, endsAtTick: event.endsAtTick });
-    } else if (event.type === "activity_result") {
-      // Several same-kind activities can be in flight: pair with the newest
-      // created event that has already ended by the result's tick (the one
-      // this result belongs to), falling back to the earliest match when
-      // none has ended yet. Pairing the first match misattributed endsAtTick.
-      const matches = pending.map((c, i) => ({ c, i })).filter(({ c }) => c.activity === event.activity);
-      const ended = matches.filter(({ c }) => c.endsAtTick <= event.tick);
-      const chosen = ended.length > 0 ? ended[ended.length - 1] : matches[0];
-      const index = chosen ? chosen.i : -1;
-      const created = index >= 0 ? pending.splice(index, 1)[0] : undefined;
-      outcomes.push({
-        activity: event.activity,
-        ...(created ? { endsAtTick: created.endsAtTick } : {}),
-        winner: event.winner,
-        scores: { ...event.scores },
-        xp: { ...event.xp },
-      });
-    }
-  }
-  return outcomes;
+  return { broadcastHashes, finalHash: hashSnapshot(snapshot(room)) };
 }
 
 function apply(room: ReturnType<typeof createRoom>, event: LogEvent): void {
@@ -179,11 +124,14 @@ function apply(room: ReturnType<typeof createRoom>, event: LogEvent): void {
   else if (event.type === "input") setDirection(room, event.player, event.dx, event.dy);
   else if (event.type === "attack") attack(room, event.player, event.target);
   else if (event.type === "activity_created") {
-    // Rebuild what the activity's content spawned (idempotent, like spawnEnemy):
-    // the enemies then live through the same deterministic step as live ones.
+    // Rebuild what the content spawned (idempotent, like spawnEnemy): the
+    // enemies then live through the same deterministic step as live ones.
     for (const e of event.enemies ?? []) if (!room.enemies.has(e.id)) room.enemies.set(e.id, enemyState(e));
+  } else if (event.type === "spawn") {
+    // A respawned creature returns at its spawn point, exactly as recorded.
+    if (!room.enemies.has(event.enemy.id)) room.enemies.set(event.enemy.id, enemyState(event.enemy));
   }
-  // activity_result, chat, group*, launch: audit-only, no world effect to replay.
+  // kill, chat, group*, enter: audit-only, no world effect to replay.
 }
 
 /** The full enemy state a log stores, back in the engine's shape. */
@@ -191,6 +139,9 @@ function enemyState(e: LogBaseEnemy): EnemyState {
   return {
     id: e.id,
     kind: e.kind,
+    behavior: e.behavior,
+    homeX: e.homeX,
+    homeY: e.homeY,
     x: e.x,
     y: e.y,
     hp: e.hp,
@@ -208,9 +159,9 @@ function enemyState(e: LogBaseEnemy): EnemyState {
 }
 
 /**
- * Validate one logged enemy list (a checkpoint's or an activity's spawns)
- * before any of it is replayed: a malformed enemy must fail loudly, never
- * poison the room with NaN positions.
+ * Validate one logged enemy list (a checkpoint's, an area's spawns, or one
+ * respawn) before any of it is replayed: a malformed enemy must fail loudly,
+ * never poison the room with NaN positions.
  */
 function checkEnemies(enemies: LogBaseEnemy[], where: string): LogBaseEnemy[] {
   const ids = new Set<string>();
@@ -220,7 +171,10 @@ function checkEnemies(enemies: LogBaseEnemy[], where: string): LogBaseEnemy[] {
       typeof e.id !== "string" ||
       e.id.length === 0 ||
       typeof e.kind !== "string" ||
+      (e.behavior !== "passive" && e.behavior !== "hostile") ||
       ![
+        e.homeX,
+        e.homeY,
         e.x,
         e.y,
         e.hp,

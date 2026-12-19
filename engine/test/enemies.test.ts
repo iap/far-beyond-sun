@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { ENEMY_DAMAGE, MAX_HP, TELEGRAPH_WINDUP_TICKS, addPlayer, attack, createRoom, setDirection, snapshot, spawnEnemy, stepRoom } from "../src";
+import {
+  ENEMY_DAMAGE,
+  MAX_HP,
+  TELEGRAPH_WINDUP_TICKS,
+  WANDER_RADIUS,
+  addPlayer,
+  attack,
+  createRoom,
+  setDirection,
+  snapshot,
+  spawnEnemy,
+  stepRoom,
+} from "../src";
 
 describe("enemy AI", () => {
   it("chases the nearest up player instead of teleporting", () => {
@@ -53,10 +65,35 @@ describe("enemy AI", () => {
       addPlayer(room, "p_b");
       spawnEnemy(room, "e_2", "boss", { x: 520, y: 480 }, { hp: 300, attackRange: 90 });
       spawnEnemy(room, "e_1", "drone", { x: 460, y: 520 });
+      spawnEnemy(room, "c_1", "mossling", { x: 200, y: 200 }, { behavior: "passive" });
       setDirection(room, "p_a", 1, 1);
       for (let i = 0; i < 500; i++) stepRoom(room);
       return snapshot(room);
     };
     expect(run()).toEqual(run());
+  });
+});
+
+describe("passive creatures", () => {
+  it("amble near home and never attack, however close the player stands", () => {
+    const room = createRoom();
+    const p = addPlayer(room, "p_a");
+    // A hostile config (range, damage, aggro) must lose to the passive behaviour.
+    spawnEnemy(room, "c_1", "mossling", { x: p.x + 30, y: p.y }, { behavior: "passive", damage: 10, aggroRadius: 400, attackRange: 60 });
+    const creature = room.enemies.get("c_1")!;
+    const start = { x: creature.x, y: creature.y };
+    for (let i = 0; i < 1200; i++) stepRoom(room);
+    expect(p.hp).toBe(MAX_HP); // never struck
+    expect(creature.strikeAtTick).toBeUndefined();
+    expect(Math.hypot(creature.x - start.x, creature.y - start.y)).toBeGreaterThan(0); // it is alive
+    expect(Math.hypot(creature.x - creature.homeX, creature.y - creature.homeY)).toBeLessThanOrEqual(WANDER_RADIUS + 1);
+  });
+
+  it("stays attackable like any enemy", () => {
+    const room = createRoom();
+    addPlayer(room, "p_a");
+    spawnEnemy(room, "c_1", "mossling", { x: 500, y: 500 }, { behavior: "passive", hp: 25 });
+    expect(attack(room, "p_a", "c_1")).toBe(true);
+    expect(room.enemies.size).toBe(0);
   });
 });

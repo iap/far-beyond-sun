@@ -1,59 +1,44 @@
 import { describe, expect, it } from "vitest";
-import { ACTIVITY_KINDS, ARENA_CENTER, BEACON_RADIUS, activityDefinition, addPlayer, createRoom, dungeon, snapshot, spar } from "../src";
+import { AREA_CONTENT, creatureKind, createRoom, populateArea, snapshot, spawnCreature, stepRoom, type AreaContent } from "../src";
 
-describe("activity registry", () => {
-  it("registers every declared kind and nothing for unknown kinds", () => {
-    for (const kind of ACTIVITY_KINDS) expect(activityDefinition(kind)?.kind).toBe(kind);
-    expect(activityDefinition("nope")).toBeUndefined();
-  });
-});
-
-describe("spar definition", () => {
-  it("scores only contested beacon ticks, not down players, and finishes on the timer", () => {
+describe("area content", () => {
+  it("populates a room with passive creatures anchored at their homes", () => {
     const room = createRoom();
-    const a = addPlayer(room, "p_a");
-    const activity = spar.create(room, 10);
-    spar.step(room, activity); // the spawn is outside the beacon
-    expect(activity.scores.get("p_a") ?? 0).toBe(0); // no entry until a point is earned
-
-    a.x = ARENA_CENTER;
-    a.y = ARENA_CENTER;
-    spar.step(room, activity);
-    expect(activity.scores.get("p_a")).toBe(1);
-
-    a.respawnAtTick = room.tick + 100; // down: holds nothing
-    spar.step(room, activity);
-    expect(activity.scores.get("p_a")).toBe(1);
-
-    room.tick = 10;
-    expect(spar.finished(room, activity)).toBe(true);
-    expect(spar.info(room, activity).beacon).toEqual({ x: ARENA_CENTER, y: ARENA_CENTER, radius: BEACON_RADIUS });
-  });
-
-  it("breaks ties by sorted player id", () => {
-    const room = createRoom();
-    addPlayer(room, "p_b");
-    addPlayer(room, "p_a");
-    const activity = spar.create(room, 10);
-    activity.scores.set("p_b", 5);
-    activity.scores.set("p_a", 5);
-    expect(spar.winner(room, activity)).toBe("p_a");
-  });
-});
-
-describe("dungeon definition", () => {
-  it("spawns its content, advertises no beacon, and is cleared when empty", () => {
-    const room = createRoom();
-    const activity = dungeon.create(room, 100, { wardenHp: 123 });
+    populateArea(room);
     const enemies = snapshot(room).enemies;
-    expect(enemies.map((e) => e.id).sort()).toEqual(["e_husk_1", "e_husk_2", "e_warden"]);
-    expect(enemies.find((e) => e.id === "e_warden")?.hp).toBe(123); // content override applied
-    expect(dungeon.info(room, activity).beacon).toBeUndefined(); // the objective is the enemies
-    expect(dungeon.cleared?.(room, activity)).toBe(false);
-    expect(dungeon.finished(room, activity)).toBe(false);
+    expect(enemies.map((e) => e.id).sort()).toEqual(AREA_CONTENT.spawns.map((s) => s.id).sort());
+    expect(enemies.every((e) => e.behavior === "passive")).toBe(true);
+    for (const spawn of AREA_CONTENT.spawns) {
+      const enemy = room.enemies.get(spawn.id)!;
+      expect({ x: enemy.x, y: enemy.y }).toEqual({ x: spawn.x, y: spawn.y });
+      expect({ x: enemy.homeX, y: enemy.homeY }).toEqual({ x: spawn.x, y: spawn.y });
+      expect(enemy.hp).toBe(creatureKind(AREA_CONTENT, spawn.kind)!.hp);
+    }
+  });
 
-    room.enemies.clear();
-    expect(dungeon.cleared?.(room, activity)).toBe(true);
-    expect(dungeon.finished(room, activity)).toBe(true);
+  it("honours a content override and skips spawns of unknown creature kinds", () => {
+    const room = createRoom();
+    const content: AreaContent = {
+      creatures: [{ kind: "mossling", hp: 7, speed: 10, xp: 1 }],
+      spawns: [
+        { id: "c_a", kind: "mossling", x: 100, y: 200 },
+        { id: "c_b", kind: "unknown", x: 300, y: 400 },
+      ],
+      respawnTicks: 5,
+    };
+    populateArea(room, content);
+    expect([...room.enemies.keys()]).toEqual(["c_a"]);
+    expect(room.enemies.get("c_a")!.hp).toBe(7);
+    expect(creatureKind(content, "unknown")).toBeUndefined();
+  });
+
+  it("a spawn point is idempotent and stays put while the world runs", () => {
+    const room = createRoom();
+    const spawn = AREA_CONTENT.spawns[0];
+    expect(spawnCreature(room, AREA_CONTENT, spawn)).toBe(true);
+    const first = room.enemies.get(spawn.id)!;
+    for (let i = 0; i < 30; i++) stepRoom(room);
+    expect(spawnCreature(room, AREA_CONTENT, spawn)).toBe(true);
+    expect(room.enemies.get(spawn.id)).toBe(first); // not reset
   });
 });

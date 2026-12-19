@@ -1,23 +1,12 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
 import { InMemoryStore, hashToken } from "../src/store";
-import { PROTOCOL_VERSION, snapshot, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
-import {
-  ARENA_CENTER,
-  BEACON_RADIUS,
-  DUNGEON_CONTENT,
-  activityFinished,
-  activityWinner,
-  createActivity,
-  createHub,
-  joinRoom,
-  leaveRoom,
-  scoreActivity,
-} from "../src/rooms";
+import { AREA_CONTENT, PROTOCOL_VERSION, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
+import { createArea, createHub, joinRoom, stepArea, type AreaContent } from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
@@ -500,39 +489,6 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => store.listSessions().length === 0);
   });
 
-  it("retries a failed award transaction instead of losing the xp", async () => {
-    const store = new InMemoryStore();
-    const originalSave = store.saveCharacter.bind(store);
-    let failures = 0; // armed only before the launch: identity creation also saves
-    store.saveCharacter = (character) => {
-      if (failures > 0) {
-        failures--;
-        throw new Error("disk full");
-      }
-      originalSave(character);
-    };
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      server = await startServer({ port: 0, store, activityTicks: 90 });
-      const a = await connect(server.port);
-      const b = await connect(server.port);
-      a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: b.welcome.session.playerId }));
-      await waitFor(() => b.messages.some((m) => m.t === "room" && m.room.invites.length === 1));
-      b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: a.welcome.session.playerId }));
-      await waitFor(() => a.messages.some((m) => m.t === "room" && m.room.groups.length === 1));
-      failures = 1; // arm only now: identity creation also saves characters
-      a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
-      // The first award save throws; the retry on a later flush must still deliver.
-      await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 8000);
-      expect(errors.mock.calls.some(([line]) => String(line).includes("award transaction failed"))).toBe(true);
-      // The retained audit log must include the outcome the retry recorded.
-      const retained = server.commandLog("act-1")!;
-      expect(retained.log.events.some((e) => e.type === "activity_result")).toBe(true);
-    } finally {
-      errors.mockRestore();
-    }
-  }, 15000);
-
   it("answers invalid_token (not internal) for a session whose character is gone", async () => {
     const store = new InMemoryStore();
     store.createSession(hashToken("dead-token"), { token: "", playerId: "p_dead", characterId: "c_missing", roomId: "hub-1" }, Date.now() + 60_000);
@@ -612,105 +568,77 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => b.messages.some((m) => m.t === "chat" && m.text === "earlier words"));
   });
 
-  it("runs a cooperative dungeon: enemies spawn, attacks land, clearing wins for everyone", async () => {
-    // Shrunk encounter numbers keep the protocol loop fast; the production
-    // values are pinned by the unit test below.
-    server = await startServer({
-      port: 0,
-      dungeonContent: { huskHp: 50, huskDamage: 2, wardenHp: 100, wardenDamage: 5, wardenRange: 60, wardenSpeed: 100 },
-    });
-    const a = await connect(server.port);
-    const b = await connect(server.port);
-    const me = a.welcome.session.playerId;
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: b.welcome.session.playerId }));
-    await waitFor(() => b.messages.some((m) => m.t === "room" && m.room.invites.length === 1));
-    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: me }));
-    await waitFor(() => a.messages.some((m) => m.t === "room" && m.room.groups.length === 1));
-
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "dungeon" }));
-    await waitFor(() => [...a.messages].reverse().find((m) => m.t === "room")?.room.kind === "activity");
-    const entered = [...a.messages].reverse().find((m) => m.t === "room");
-    if (entered?.t !== "room") throw new Error("no room message");
-    expect(entered.snapshot.enemies.map((e) => e.kind).sort()).toEqual(["husk", "husk", "warden"]);
-    // Wait for the first activity snapshot: the hub's last one has no enemies,
-    // and the kill loop below judges from `latest(a)`.
-    await waitFor(() => (latest(a)?.enemies.length ?? 0) > 0, 5000);
-
-    // Play like a player: walk to the enemy, then attack when in range.
-    // (Enemies may prefer the other, stationary player, so standing still
-    // can deadlock out of range.) Cooldown means some swings miss.
-    let seq = 0;
-    const kill = async (target: string): Promise<void> => {
-      for (let guard = 0; guard < 60; guard++) {
-        const snap = latest(a);
-        const enemy = snap?.enemies.find((e) => e.id === target);
-        if (!enemy) return;
-        const mine = snap?.players.find((p) => p.id === me);
-        if (mine) {
-          const dx = enemy.x - mine.x;
-          const dy = enemy.y - mine.y;
-          if (Math.hypot(dx, dy) <= 70) {
-            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: 0, dy: 0 }));
-            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target }));
-          } else {
-            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: Math.sign(dx), dy: Math.sign(dy) }));
-          }
-        }
-        await sleep(300);
-      }
-      throw new Error(`${target} did not die`);
+  it("runs the field: passive creatures spawn, a kill awards xp, a respawn follows", async () => {
+    const content: AreaContent = {
+      creatures: [{ kind: "mossling", hp: 25, speed: 60, xp: 200 }],
+      spawns: [{ id: "c_1", kind: "mossling", x: 500, y: 500 }],
+      respawnTicks: 5,
     };
-    await kill("e_husk_1");
-    await kill("e_husk_2");
-    await kill("e_warden");
-    // Every enemy hp the clients were shown: the boss really lost hp, not just vanished.
-    const wardenHps = a.messages.flatMap((m) => (m.t === "snapshot" ? m.enemies.filter((e) => e.id === "e_warden").map((e) => e.hp) : []));
-    expect(wardenHps.length).toBeGreaterThan(0);
-    expect(Math.min(...wardenHps)).toBeLessThan(100);
+    server = await startServer({ port: 0, areaContent: content });
+    const a = await connect(server.port);
+    const me = a.welcome.session.playerId;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area");
+    await waitFor(() => (latest(a)?.enemies.length ?? 0) > 0, 5000);
+    expect(latest(a)!.enemies[0].behavior).toBe("passive");
 
-    await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 15000);
-    const resultA = a.messages.find((m) => m.t === "result")!;
-    const resultB = b.messages.find((m) => m.t === "result")!;
-    expect(resultA.won).toBe(true);
-    expect(resultB.won).toBe(true);
-    expect([resultA.xp, resultB.xp]).toEqual([100, 100]);
-    // One win banks 100 xp: below the 150 curve, so no level yet (content is
-    // not outgrown in a single run); the clear still drops loot.
-    expect(resultA.character.xp).toBe(100);
-    expect(resultA.character.level).toBe(1);
-    expect(resultA.character.stats.damage).toBe(25);
-    expect(resultA.character.items).toContain("warden-core");
-  }, 60000);
+    // Walk to the creature and hit it (it stands near the entry, but wanders).
+    let seq = 0;
+    for (let guard = 0; guard < 60; guard++) {
+      const snap = latest(a);
+      const enemy = snap?.enemies.find((e) => e.id === "c_1");
+      if (!enemy) break;
+      const mine = snap?.players.find((p) => p.id === me);
+      if (mine) {
+        const dx = enemy.x - mine.x;
+        const dy = enemy.y - mine.y;
+        if (Math.hypot(dx, dy) <= 70) {
+          a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: 0, dy: 0 }));
+          a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target: "c_1" }));
+        } else {
+          a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: Math.sign(dx), dy: Math.sign(dy) }));
+        }
+      }
+      await sleep(150);
+    }
 
-  it("launches a group into an activity and returns to the hub with xp", async () => {
-    server = await startServer({ port: 0, activityTicks: 90 });
+    // 200 xp crosses the 150 curve: the message carries the new level.
+    await waitFor(() => a.messages.some((m) => m.t === "xp" && m.gained === 200), 5000);
+    const xp = a.messages.find((m) => m.t === "xp" && m.gained === 200)!;
+    if (xp.t !== "xp") throw new Error("no xp message");
+    expect(xp.xp).toBe(200);
+    expect(xp.level).toBe(2);
+
+    // The kill is audited and the respawn is recorded for replay.
+    const log = server.commandLog("area-1")!;
+    expect(log.log.events.some((e) => e.type === "kill" && e.player === me && e.xp === 200)).toBe(true);
+    await waitFor(() => server!.commandLog("area-1")!.log.events.some((e) => e.type === "spawn"), 5000);
+  }, 30000);
+
+  it("enters the field with a group and returns to the hub", async () => {
+    server = await startServer({ port: 0 });
     const a = await connect(server.port);
     const b = await connect(server.port);
+    const aId = a.welcome.session.playerId;
+    const bId = b.welcome.session.playerId;
 
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: b.welcome.session.playerId }));
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: bId }));
     await waitFor(() => (lastRoom(b)?.room.invites.length ?? 0) === 1);
-    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: a.welcome.session.playerId }));
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: aId }));
     await waitFor(() => (lastRoom(a)?.room.groups.length ?? 0) === 1);
 
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
-    await waitFor(() => lastRoom(a)?.room.kind === "activity" && lastRoom(b)?.room.kind === "activity");
-    expect(lastRoom(a)!.room.players.length).toBe(2);
-    expect(server.commandLog(lastRoom(a)!.room.id)).toBeDefined();
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area" && lastRoom(b)?.room.kind === "area");
+    expect([...lastRoom(a)!.room.players].sort()).toEqual([aId, bId].sort());
+    expect(server.commandLog("area-1")).toBeDefined();
 
-    await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 5000);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
     await waitFor(() => lastRoom(a)?.room.kind === "hub");
-    const result = a.messages.find((m) => m.t === "result");
-    expect(result).toBeDefined();
-    if (result && result.t === "result") {
-      expect(result.xp).toBeGreaterThan(0);
-      // The HUD gets the leveled character from the result, without a reconnect.
-      expect(result.character.xp).toBeGreaterThan(0);
-      expect(result.character.level).toBeGreaterThanOrEqual(1);
-    }
+    expect(lastRoom(b)?.room.kind).toBe("area"); // returning is per player, not the group
   });
 
   it("does not move an invited player until they accept", async () => {
-    server = await startServer({ port: 0, activityTicks: 90 });
+    server = await startServer({ port: 0 });
     const a = await connect(server.port);
     const b = await connect(server.port);
     const aId = a.welcome.session.playerId;
@@ -719,8 +647,8 @@ describe("mmorpg room prototype", () => {
     a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: bId }));
     await waitFor(() => (lastRoom(b)?.room.invites.length ?? 0) === 1);
 
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
-    await waitFor(() => lastRoom(a)?.room.kind === "activity");
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area");
     expect(lastRoom(b)?.room.kind).toBe("hub");
     expect(lastRoom(a)!.room.players).toContain(aId);
     expect(lastRoom(a)!.room.players).not.toContain(bId);
@@ -736,30 +664,35 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => lastRoom(a)!.room.players.length === 2);
   });
 
-  it("keeps the hub at capacity and admits a returning player when a slot frees", async () => {
-    server = await startServer({ port: 0, maxPlayers: 2, activityTicks: 60 });
+  it("keeps the hub at capacity: a return is refused until a slot frees", async () => {
+    server = await startServer({ port: 0, maxPlayers: 2 });
     const a = await connect(server.port);
     const b = await connect(server.port);
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
-    await waitFor(() => lastRoom(a)?.room.kind === "activity");
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" })); // one hub slot frees
+    await waitFor(() => lastRoom(a)?.room.kind === "area");
     const c = await connect(server.port); // the hub is full again: b and c
     await waitFor(() => lastRoom(c)?.room.players.length === 2);
 
-    await waitFor(() => a.messages.some((m) => m.t === "result"), 5000);
-    // The hub is full: the finished room holds A instead of overflowing the hub.
-    expect(lastRoom(a)!.room.kind).toBe("activity");
-    expect(lastRoom(c)!.room.players.length).toBe(2);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
+    await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "room_full"));
+    expect(lastRoom(a)?.room.kind).toBe("area"); // stays in the field
 
     b.ws.close();
+    await waitFor(() => lastRoom(c)?.room.players.length === 1);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
     await waitFor(() => lastRoom(a)?.room.kind === "hub");
-    expect(lastRoom(c)!.room.players.length).toBe(2);
   });
 
-  it("rejects an activity it does not run", async () => {
+  it("rejects enter from the field and return from the hub", async () => {
     server = await startServer({ port: 0 });
     const a = await connect(server.port);
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "unknown" }));
-    await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "bad_input"));
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
+    await waitFor(() => a.messages.filter((m) => m.t === "error" && m.code === "bad_input").length === 1);
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area");
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => a.messages.filter((m) => m.t === "error" && m.code === "bad_input").length === 2);
   });
 
   it("drops an invite when the target declines", async () => {
@@ -780,117 +713,21 @@ describe("mmorpg room prototype", () => {
     expect(lastRoom(b)!.room.groups.length).toBe(0);
   });
 
-  it("never launches into a finished activity", async () => {
-    server = await startServer({ port: 0, maxPlayers: 1, activityTicks: 60 });
-    const a = await connect(server.port);
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
-    await waitFor(() => lastRoom(a)?.room.kind === "activity");
-
-    const b = await connect(server.port); // the hub is free again
-    await waitFor(() => a.messages.some((m) => m.t === "result"), 5000);
-    expect(lastRoom(a)!.room.kind).toBe("activity"); // finished, waiting for the hub
-    const waitingRoom = lastRoom(a)!.room.id;
-
-    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
-    await waitFor(() => lastRoom(b)?.room.kind === "activity");
-    expect(lastRoom(b)!.room.id).not.toBe(waitingRoom);
-  });
-
-  it("still launches when two finished rooms hold players waiting for the hub", async () => {
-    server = await startServer({ port: 0, maxPlayers: 2, activityCapacity: 1, activityTicks: 120 });
-    const a = await connect(server.port);
-    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
-    await waitFor(() => lastRoom(a)?.room.kind === "activity");
-
-    const b = await connect(server.port);
-    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
-    await waitFor(() => lastRoom(b)?.room.kind === "activity");
-    expect(lastRoom(b)!.room.id).not.toBe(lastRoom(a)!.room.id);
-
-    const c = await connect(server.port);
-    const d = await connect(server.port); // the hub is full
-    await waitFor(() => lastRoom(d)?.room.players.length === 2);
-    await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 5000);
-    expect(lastRoom(a)!.room.kind).toBe("activity");
-    expect(lastRoom(b)!.room.kind).toBe("activity");
-
-    // The two finished rooms must not count as live activities: without this
-    // launch nobody can ever free a hub slot again.
-    c.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
-    await waitFor(() => lastRoom(c)?.room.kind === "activity");
-    await waitFor(() => lastRoom(a)?.room.kind === "hub" || lastRoom(b)?.room.kind === "hub");
-  });
-
-  it("keeps an activity score across a disconnect", () => {
-    const room = createActivity("act-1", 600);
-    joinRoom(room, "p_1");
-    room.activity!.scores.set("p_1", 7);
-    leaveRoom(room, "p_1");
-    joinRoom(room, "p_1");
-    expect(room.activity!.scores.get("p_1")).toBe(7);
-  });
-
-  it("awards the win to a scorer who disconnected without rejoining", () => {
-    const room = createActivity("act-1", 600);
-    joinRoom(room, "p_1");
-    joinRoom(room, "p_2");
-    room.activity!.scores.set("p_1", 7);
-    room.activity!.scores.set("p_2", 3);
-    leaveRoom(room, "p_1");
-    expect(activityWinner(room)).toBe("p_1");
-  });
-
-  it("an idle player at spawn does not score the spar beacon", () => {
-    const room = createActivity("act-s", 600);
-    joinRoom(room, "p_1");
-    const p = room.world.players.get("p_1")!;
-    // Spawns sit outside the beacon on purpose: standing still must not win.
-    expect(Math.hypot(p.x - ARENA_CENTER, p.y - ARENA_CENTER)).toBeGreaterThan(BEACON_RADIUS);
-    scoreActivity(room);
-    expect(room.activity!.scores.get("p_1")).toBe(0);
-
-    p.x = ARENA_CENTER;
-    p.y = ARENA_CENTER;
-    scoreActivity(room);
-    expect(room.activity!.scores.get("p_1")).toBe(1);
-  });
-
-  it("the production dungeon uses the tuned encounter numbers", () => {
-    const dungeon = createActivity("act-c", 600, "dungeon");
-    const byId = new Map(snapshot(dungeon.world).enemies.map((e) => [e.id, e.hp]));
-    expect(byId.get("e_warden")).toBe(DUNGEON_CONTENT.wardenHp);
-    expect(byId.get("e_husk_1")).toBe(DUNGEON_CONTENT.huskHp);
-    expect(byId.get("e_husk_2")).toBe(DUNGEON_CONTENT.huskHp);
-  });
-
-  it("a dungeon finishes when cleared or when its timer ends", () => {
-    const dungeon = createActivity("act-d", 600, "dungeon");
-    expect(dungeon.world.enemies.size).toBeGreaterThan(0);
-    expect(activityFinished(dungeon)).toBe(false);
-    dungeon.world.enemies.clear();
-    expect(activityFinished(dungeon)).toBe(true);
-
-    const timed = createActivity("act-t", 60, "dungeon");
-    expect(activityFinished(timed)).toBe(false);
-    timed.world.tick = 60;
-    expect(activityFinished(timed)).toBe(true);
-  });
-
-  it("steps three rooms with sixteen players under the 8 ms p99 budget", () => {
-    const rooms = [createHub(), createActivity("act-1", 600), createActivity("act-2", 600)];
-    let n = 0;
-    for (const room of rooms) {
-      const count = room.kind === "hub" ? 8 : 4;
-      for (let i = 0; i < count; i++) joinRoom(room, `p_${n++}`);
-    }
+  it("steps the hub and the field with sixteen players under the 8 ms p99 budget", () => {
+    const hub = createHub();
+    const field = createArea("area-1", AREA_CONTENT);
+    for (let i = 0; i < 8; i++) joinRoom(hub, `p_${i}`);
+    for (let i = 8; i < 16; i++) joinRoom(field, `p_${i}`);
+    // CPU time, not wall time: on a loaded machine wall time measures
+    // descheduling (the bench reports both for the same reason).
     const samples: number[] = [];
     for (let t = 0; t < 600; t++) {
-      const t0 = performance.now();
-      for (const room of rooms) {
-        stepRoom(room.world);
-        scoreActivity(room);
-      }
-      samples.push(performance.now() - t0);
+      const cpu0 = process.cpuUsage();
+      stepRoom(hub.world);
+      stepRoom(field.world);
+      stepArea(field);
+      const cpu = process.cpuUsage(cpu0);
+      samples.push((cpu.user + cpu.system) / 1000);
     }
     samples.sort((x, y) => x - y);
     const p99 = samples[Math.floor(samples.length * 0.99)];
