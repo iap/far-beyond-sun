@@ -119,6 +119,10 @@ playtest has been run for this report.
   existed server-side but was never shown, so testers could not tell they were
   grouped before a launch. `groupLabel` is unit-tested, and the browser
   session saw the chip appear with a companion.
+- **Player tokens read as figures** (`apps/client/src/renderer.ts`): a player
+  is a two-tone pawn (identity-coloured disc, pale head) with a ground ring on
+  your own token, and enemies are faceted crystals instead of smooth spheres -
+  from the top-down camera, single spheres read as dots.
 - **First browser session of the slice** (a check, not a code change): a
   headless Chromium (software WebGL) drove the real client against the real
   server through the title press, the hub, a companion's greeting and chat
