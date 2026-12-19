@@ -95,7 +95,8 @@ export class ArenaRenderer {
   /** Framing half-width: the whole arena for the hub, the fight area for the field. */
   private sceneHalf = ARENA / 2;
   private readonly floorMesh: THREE.Mesh;
-  private readonly grid: THREE.GridHelper;
+  /** Hub decoration (plaza, gate ring, pillars): shown only in the hub. */
+  private readonly hubProps: THREE.Group;
   /** Field decoration (trees, rocks): shown only on the area map. */
   private readonly props: THREE.Group;
   private readonly upright = new THREE.Quaternion();
@@ -121,9 +122,9 @@ export class ArenaRenderer {
     this.floorMesh.rotation.x = -Math.PI / 2;
     this.scene.add(this.floorMesh);
 
-    this.grid = new THREE.GridHelper(ARENA, 20, 0x1e3a5f, 0x122640);
-    this.grid.position.y = 0.5;
-    this.scene.add(this.grid);
+    this.hubProps = new THREE.Group();
+    this.buildHubProps();
+    this.scene.add(this.hubProps);
 
     this.props = new THREE.Group();
     this.buildProps();
@@ -307,14 +308,47 @@ export class ArenaRenderer {
       this.sceneHalf = half;
       this.fitCamera();
     }
-    // The field is a place: green ground, no technical grid, trees and rocks.
-    (this.floorMesh.material as THREE.MeshStandardMaterial).color.set(isArea ? 0x12301f : 0x0a1626);
-    this.grid.visible = !isArea;
+    // Each room is a place: green field with trees, or a plaza with a gate.
+    (this.floorMesh.material as THREE.MeshStandardMaterial).color.set(isArea ? 0x12301f : 0x0c1a2e);
     this.props.visible = isArea;
+    this.hubProps.visible = !isArea;
     if (room.id !== this.roomId) {
       this.roomId = room.id;
       this.snapshots.length = 0; // a new room has a new entity set and tick base
     }
+  }
+
+  /** The hub plaza: a raised disc, the gate ring to the field, and lamp pillars. */
+  private buildHubProps(): void {
+    const plaza = new THREE.Mesh(new THREE.CircleGeometry(150, 48), new THREE.MeshStandardMaterial({ color: 0x122741, roughness: 0.9 }));
+    plaza.rotation.x = -Math.PI / 2;
+    plaza.position.y = 0.6;
+    this.hubProps.add(plaza);
+    const gate = new THREE.Mesh(
+      new THREE.RingGeometry(120, 128, 48),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    gate.rotation.x = -Math.PI / 2;
+    gate.position.y = 0.9;
+    this.hubProps.add(gate);
+
+    const count = 8;
+    const pillars = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(5, 7, 56, 8),
+      new THREE.MeshStandardMaterial({ color: 0x1b3550, roughness: 0.8 }),
+      count,
+    );
+    const lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(6, 10, 8), new THREE.MeshBasicMaterial({ color: 0x7dd3fc }), count);
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2;
+      const x = Math.cos(angle) * 210;
+      const z = Math.sin(angle) * 210;
+      this.matrix.makeTranslation(x, 28, z);
+      pillars.setMatrixAt(i, this.matrix);
+      this.matrix.makeTranslation(x, 60, z);
+      lamps.setMatrixAt(i, this.matrix);
+    }
+    this.hubProps.add(pillars, lamps);
   }
 
   /** Static field decoration, instanced: three draw calls for the whole map. */
