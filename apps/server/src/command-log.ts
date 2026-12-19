@@ -1,6 +1,11 @@
-import { SIM_VERSION, TICK_HZ, type PlayerId, type RoomId, type RoomState } from "@far-beyond-the-sun/engine";
+import { SIM_VERSION, TICK_HZ, type EnemyState, type PlayerId, type RoomId, type RoomState } from "@far-beyond-the-sun/engine";
 
-export const LOG_VERSION = 2;
+/**
+ * v2: rotated checkpoint segments (`base`).
+ * v3: `activity_created` carries the enemies the activity spawned, so replay
+ *     rebuilds an activity room instead of only its outcome.
+ */
+export const LOG_VERSION = 3;
 /** Tag of the simulation that produced a log; replay refuses anything else. */
 export const SIM_TAG = `mmorpg-room-sim-${SIM_VERSION}`;
 export const DEFAULT_MAX_EVENTS = 1_000_000;
@@ -25,7 +30,7 @@ export type LogInput =
   | { tick: number; type: "leave"; player: PlayerId }
   | { tick: number; type: "input"; player: PlayerId; seq: number; dx: number; dy: number }
   | { tick: number; type: "attack"; player: PlayerId; target: string }
-  | { tick: number; type: "activity_created"; activity: string; endsAtTick: number }
+  | { tick: number; type: "activity_created"; activity: string; endsAtTick: number; enemies?: LogBaseEnemy[] }
   | {
       tick: number;
       type: "activity_result";
@@ -115,6 +120,27 @@ export function createCommandLog(
   return { v: LOG_VERSION, simVersion, tickHz, events: [], base: { tick: 0, nextSlot: 0, players: [] }, rotations: 0, maxEvents, maxBytes, bytes: 0 };
 }
 
+/** One enemy's full state as the log stores it (checkpoint or activity spawn). */
+export function logEnemy(e: EnemyState): LogBaseEnemy {
+  return {
+    id: e.id,
+    kind: e.kind,
+    x: e.x,
+    y: e.y,
+    hp: e.hp,
+    maxHp: e.maxHp,
+    speed: e.speed,
+    damage: e.damage,
+    aggroRadius: e.aggroRadius,
+    attackRange: e.attackRange,
+    attackCooldownTicks: e.attackCooldownTicks,
+    lastAttackTick: e.lastAttackTick,
+    ...(e.strikeAtTick !== undefined ? { strikeAtTick: e.strikeAtTick } : {}),
+    ...(e.strikeX !== undefined ? { strikeX: e.strikeX } : {}),
+    ...(e.strikeY !== undefined ? { strikeY: e.strikeY } : {}),
+  };
+}
+
 /**
  * Approximate serialized size of one event: a fixed overhead for the field
  * names and punctuation, plus each string's length (the dominant cost) and a
@@ -174,25 +200,7 @@ export function rotateCommandLog(log: CommandLog, world: RoomState): boolean {
       ...(p.respawnAtTick !== undefined ? { respawnAtTick: p.respawnAtTick } : {}),
     }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const enemies: LogBaseEnemy[] = [...world.enemies.values()]
-    .map((e) => ({
-      id: e.id,
-      kind: e.kind,
-      x: e.x,
-      y: e.y,
-      hp: e.hp,
-      maxHp: e.maxHp,
-      speed: e.speed,
-      damage: e.damage,
-      aggroRadius: e.aggroRadius,
-      attackRange: e.attackRange,
-      attackCooldownTicks: e.attackCooldownTicks,
-      lastAttackTick: e.lastAttackTick,
-      ...(e.strikeAtTick !== undefined ? { strikeAtTick: e.strikeAtTick } : {}),
-      ...(e.strikeX !== undefined ? { strikeX: e.strikeX } : {}),
-      ...(e.strikeY !== undefined ? { strikeY: e.strikeY } : {}),
-    }))
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const enemies: LogBaseEnemy[] = [...world.enemies.values()].map(logEnemy).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   log.base = { tick: world.tick, nextSlot: world.nextSlot, players, enemies };
   log.events = log.events.filter((e) => e.tick >= world.tick).map((e, index) => ({ ...e, index }));
   // Recompute exactly from what is kept: the running estimate is approximate.

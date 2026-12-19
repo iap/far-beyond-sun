@@ -32,7 +32,6 @@ function exerciseStore(make: () => Store): void {
     expect(store.nextId("player")).toBe(2);
     expect(store.nextId("character")).toBe(1);
     expect(store.nextId("activity")).toBe(1);
-    expect(store.nextId("group")).toBe(1);
     store.close();
   });
 

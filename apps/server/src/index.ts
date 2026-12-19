@@ -27,6 +27,19 @@ import {
   type Snapshot,
 } from "@far-beyond-the-sun/engine";
 import { record, type CommandLog } from "./command-log";
+import {
+  BOT_DECISION_TICKS,
+  BOT_IDS,
+  activityBotAction,
+  botAttack,
+  botInput,
+  botReply,
+  botSays,
+  botWelcome,
+  createBotWalk,
+  hubBotDirection,
+  type BotWalk,
+} from "./bots";
 import { InMemoryStore, SqliteStore, hashToken, type Store } from "./store";
 import {
   ACTIVITY_CAPACITY,
@@ -43,6 +56,7 @@ import {
   activityCleared,
   activityFinished,
   activityWinner,
+  cooperativeActivity,
   createActivity,
   createHub,
   groupOf,
@@ -84,6 +98,13 @@ export interface StartOptions {
   port?: number;
   /** Players in the hub. Each activity caps at `activityCapacity`. */
   maxPlayers?: number;
+  /**
+   * Companion bots spawned in the hub (at most `BOT_IDS.length`). They are
+   * room members without sockets, characters or sessions: they do not count
+   * against the hub's player capacity. The dev server enables two; the
+   * library default is none so tests and benches opt in explicitly.
+   */
+  botCount?: number;
   /** Exact allowed origins. Omitted: only this server's own localhost origins. */
   allowedOrigins?: string[];
   helloTimeoutMs?: number;
@@ -165,6 +186,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     throw new Error(`invalid port ${requestedPort}: set PORT to an integer between 0 and 65535`);
   }
   const maxPlayers = opts.maxPlayers ?? HUB_CAPACITY;
+  const botCount = Math.max(0, Math.min(Math.floor(opts.botCount ?? 0), BOT_IDS.length));
+  const bots = new Set<PlayerId>(BOT_IDS.slice(0, botCount));
+  const botWalks = new Map<PlayerId, BotWalk>();
+  /**
+   * Ephemeral group ids. Groups are room state that is never persisted, so
+   * the 60 Hz loop must not touch the store for them (ADR 0003) - and with
+   * companions, a group can now form inside the tick.
+   */
+  let nextGroupId = 0;
   const helloTimeoutMs = opts.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
   const sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
   const maxSessionAgeMs = opts.maxSessionAgeMs ?? DEFAULT_MAX_SESSION_AGE_MS;
@@ -181,6 +211,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const hub = createHub();
   const activities = new Map<RoomId, Room>();
   const rooms = new Map<RoomId, Room>([[hub.id, hub]]);
+  // Companions are ordinary hub members from tick 0: their joins are the first
+  // events in the hub log, so replay meets them exactly where the live room did.
+  for (const bot of bots) {
+    joinRoom(hub, bot);
+    botWalks.set(bot, createBotWalk());
+  }
   /** Frozen logs of deleted activity rooms, oldest pruned past the cap. */
   const finishedLogs = new Map<RoomId, FrozenLog>();
   /** Failed award-transaction attempts per activity room (bounded retry). */
@@ -208,6 +244,23 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
   function capacity(room: Room): number {
     return room.kind === "hub" ? maxPlayers : activityCapacity;
+  }
+
+  /**
+   * Members that count against a room's cap. Bots never shrink the hub's
+   * player capacity (they are company, not occupants), but they do take an
+   * activity slot when they launch: they fight there like anyone else.
+   */
+  function occupancy(room: Room): number {
+    if (room.kind !== "hub") return room.players.size;
+    let humans = 0;
+    for (const playerId of room.players) if (!bots.has(playerId)) humans++;
+    return humans;
+  }
+
+  /** Whether `playerId` may be in `room`: members are never refused, only newcomers. */
+  function hasSpace(room: Room, playerId: PlayerId): boolean {
+    return room.players.has(playerId) || occupancy(room) < capacity(room);
   }
 
   /** Lowercase and unmap IPv4-in-IPv6 (`::ffff:127.0.0.1`), so one client is one key. */
@@ -419,10 +472,29 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     broadcastRoomInfo(target);
   }
 
+  /** The room a bot is in (bots have no session to ask). */
+  function roomWithBot(bot: PlayerId): Room | undefined {
+    for (const room of rooms.values()) if (room.players.has(bot)) return room;
+    return undefined;
+  }
+
+  /**
+   * Move one bot between rooms. Its join/leave are recorded in both rooms'
+   * logs, so replay follows it exactly like a player; it has no session,
+   * socket or character to carry.
+   */
+  function moveBotTo(bot: PlayerId, target: Room): void {
+    const current = roomWithBot(bot);
+    if (current === target) return;
+    if (current) leaveRoom(current, bot);
+    joinRoom(target, bot);
+    if (current) broadcastRoomInfo(current);
+    broadcastRoomInfo(target);
+  }
+
   /** Put a session back in the hub if it has room; false leaves it where it is. */
   function tryEnterHub(rec: SessionRecord): boolean {
-    const playerId = rec.session.playerId;
-    if (hub.players.size >= capacity(hub) && !hub.players.has(playerId)) return false;
+    if (!hasSpace(hub, rec.session.playerId)) return false;
     moveTo(rec, hub);
     return true;
   }
@@ -432,7 +504,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     for (const room of [...activities.values()]) {
       if (!room.activity?.finished) continue;
       for (const playerId of [...room.players].sort()) {
-        if (hub.players.size >= capacity(hub)) return;
+        if (!hasSpace(hub, playerId)) return;
         const rec = sessionByPlayer.get(playerId);
         if (!rec || rec.ws === undefined) continue;
         tryEnterHub(rec);
@@ -441,25 +513,32 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
   }
 
-  function freezeRoomLog(room: Room): FrozenLog {
+  /** A log with its mutable payloads (scores, xp, spawns, checkpoint rows) copied. */
+  function copyLog(log: CommandLog): CommandLog {
     return {
-      log: {
-        ...room.log,
-        events: room.log.events.map((e) => (e.type === "activity_result" ? { ...e, scores: { ...e.scores }, xp: { ...e.xp } } : { ...e })),
-        base: { ...room.log.base, players: room.log.base.players.map((p) => ({ ...p })) },
+      ...log,
+      events: log.events.map((e) =>
+        e.type === "activity_result"
+          ? { ...e, scores: { ...e.scores }, xp: { ...e.xp } }
+          : e.type === "activity_created" && e.enemies
+            ? { ...e, enemies: e.enemies.map((enemy) => ({ ...enemy })) }
+            : { ...e },
+      ),
+      base: {
+        ...log.base,
+        players: log.base.players.map((p) => ({ ...p })),
+        enemies: log.base.enemies?.map((e) => ({ ...e })),
       },
-      finalTick: room.world.tick,
-      finalSnapshot: snapshot(room.world),
     };
+  }
+
+  function freezeRoomLog(room: Room): FrozenLog {
+    return { log: copyLog(room.log), finalTick: room.world.tick, finalSnapshot: snapshot(room.world) };
   }
 
   function copyFrozenLog(frozen: FrozenLog): FrozenLog {
     return {
-      log: {
-        ...frozen.log,
-        events: frozen.log.events.map((e) => (e.type === "activity_result" ? { ...e, scores: { ...e.scores }, xp: { ...e.xp } } : { ...e })),
-        base: { ...frozen.log.base, players: frozen.log.base.players.map((p) => ({ ...p })) },
-      },
+      log: copyLog(frozen.log),
       finalTick: frozen.finalTick,
       finalSnapshot: {
         tick: frozen.finalSnapshot.tick,
@@ -586,7 +665,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (inTick) deferredWrites.push(persistAwards);
     else persistAwards();
     // The hub may be full: players wait in the finished room until a slot frees.
+    // Companions always return - they hold no hub slot.
     for (const playerId of [...room.players].sort()) {
+      if (bots.has(playerId)) {
+        moveBotTo(playerId, hub);
+        continue;
+      }
       const rec = sessionByPlayer.get(playerId);
       if (rec) tryEnterHub(rec);
     }
@@ -602,6 +686,71 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
   }
 
+  /**
+   * One tick of companion behaviour, after the broadcast: every world command
+   * a bot issues is recorded at this tick and replayed after the same
+   * broadcast, which is what keeps live and replay hashes equal.
+   */
+  function stepBots(): void {
+    if (bots.size === 0) return;
+    for (const room of rooms.values()) {
+      if (room.kind === "hub") stepHubBots(room);
+      else if (room.activity && !room.activity.finished) stepActivityBots(room);
+    }
+  }
+
+  function stepHubBots(room: Room): void {
+    // A bot answers one pending invite per tick: grouping with a companion
+    // never waits for a second human.
+    for (const bot of bots) {
+      if (!room.players.has(bot)) continue;
+      const inviters = room.invites.get(bot);
+      if (!inviters || inviters.size === 0) continue;
+      const from = [...inviters].sort()[0];
+      if (acceptGroup(room, bot, from) === undefined) broadcastRoomInfo(room);
+      else {
+        inviters.delete(from);
+        if (inviters.size === 0) room.invites.delete(bot);
+      }
+    }
+    if (room.world.tick % BOT_DECISION_TICKS !== 0) return;
+    for (const bot of bots) {
+      if (!room.players.has(bot)) continue;
+      const walk = botWalks.get(bot);
+      if (!walk) continue;
+      const direction = hubBotDirection(room.world, bot, walk, room.world.tick);
+      if (!direction || (direction.dx === walk.lastDx && direction.dy === walk.lastDy)) continue;
+      if (botInput(room, bot, direction.dx, direction.dy)) {
+        walk.lastDx = direction.dx;
+        walk.lastDy = direction.dy;
+      }
+    }
+  }
+
+  function stepActivityBots(room: Room): void {
+    if (room.world.tick % BOT_DECISION_TICKS !== 0) return;
+    for (const bot of bots) {
+      if (!room.players.has(bot)) continue;
+      const action = activityBotAction(room, bot);
+      if (!action) continue;
+      if (action.direction) botInput(room, bot, action.direction.dx, action.direction.dy);
+      if (action.attack) botAttack(room, bot, action.attack);
+    }
+  }
+
+  /** Deliver one chat line to every connected member (bots have no socket and are skipped). */
+  function broadcastChat(room: Room, line: ChatLine): void {
+    for (const member of room.players) {
+      const memberWs = socketsByPlayer.get(member);
+      if (memberWs) send(memberWs, { v: PROTOCOL_VERSION, t: "chat", from: line.from, text: line.text, tick: line.tick });
+    }
+  }
+
+  /** The bots present in a room, sorted, so a speaker choice is deterministic. */
+  function botsIn(room: Room): PlayerId[] {
+    return [...bots].filter((bot) => room.players.has(bot)).sort();
+  }
+
   function handleChat(ws: WebSocket, playerId: PlayerId, text: string): void {
     const rec = sessionByPlayer.get(playerId);
     const room = rec ? rooms.get(rec.session.roomId) : undefined;
@@ -612,10 +761,14 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     room.chat.push(line);
     if (room.chat.length > CHAT_HISTORY) room.chat.shift();
     record(room.log, { tick: line.tick, type: "chat", player: playerId, text: line.text });
-    for (const member of room.players) {
-      const memberWs = socketsByPlayer.get(member);
-      if (memberWs) send(memberWs, { v: PROTOCOL_VERSION, t: "chat", from: line.from, text: line.text, tick: line.tick });
-    }
+    broadcastChat(room, line);
+    // Companions answer what they can act on in the hub; the speaker alternates by tick.
+    if (room.kind !== "hub") return;
+    const present = botsIn(room);
+    if (present.length === 0) return;
+    const speaker = present[line.tick % present.length];
+    const reply = botReply(line.text, speaker, playerId);
+    if (reply) broadcastChat(room, botSays(room, speaker, reply));
   }
 
   function handleGroup(ws: WebSocket, playerId: PlayerId, other: PlayerId): void {
@@ -643,26 +796,18 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     broadcastRoomInfo(room);
   }
 
-  /** A group only forms when the invited player accepts: nobody is moved without consent. */
-  function handleGroupAccept(ws: WebSocket, playerId: PlayerId, from: PlayerId): void {
-    const rec = sessionByPlayer.get(playerId);
-    const room = rec ? rooms.get(rec.session.roomId) : undefined;
-    if (!room || room.kind !== "hub") {
-      sendError(ws, "bad_input", "grouping only happens in the hub");
-      return;
-    }
+  /**
+   * Merge the accepting player into the inviter's group. Returns an error
+   * message with nothing changed, or undefined on success; the caller
+   * broadcasts the new room info.
+   */
+  function acceptGroup(room: Room, playerId: PlayerId, from: PlayerId): string | undefined {
     const inviters = room.invites.get(playerId);
-    if (!inviters || !inviters.has(from) || !room.players.has(from)) {
-      sendError(ws, "bad_input", "no such invite");
-      return;
-    }
+    if (!inviters || !inviters.has(from) || !room.players.has(from)) return "no such invite";
     const mine = groupOf(room, playerId);
     const theirs = groupOf(room, from);
     const merged = new Set([...(mine ?? [playerId]), ...(theirs ?? [from])]);
-    if (merged.size > activityCapacity) {
-      sendError(ws, "bad_input", `a group holds at most ${activityCapacity}`);
-      return;
-    }
+    if (merged.size > activityCapacity) return `a group holds at most ${activityCapacity}`;
     inviters.delete(from);
     if (inviters.size === 0) room.invites.delete(playerId);
 
@@ -675,7 +820,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     } else if (mine) {
       mine.add(from);
     } else {
-      room.groups.set(`g_${store.nextId("group")}`, new Set([playerId, from]));
+      room.groups.set(`g_${++nextGroupId}`, new Set([playerId, from]));
     }
     // The group is together now: drop invites inside it.
     const now = groupOf(room, playerId) ?? new Set([playerId, from]);
@@ -685,6 +830,22 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       if (froms.size === 0) room.invites.delete(target);
     }
     record(room.log, { tick: room.world.tick, type: "group_accept", player: playerId, from });
+    return undefined;
+  }
+
+  /** A group only forms when the invited player accepts: nobody is moved without consent. */
+  function handleGroupAccept(ws: WebSocket, playerId: PlayerId, from: PlayerId): void {
+    const rec = sessionByPlayer.get(playerId);
+    const room = rec ? rooms.get(rec.session.roomId) : undefined;
+    if (!room || room.kind !== "hub") {
+      sendError(ws, "bad_input", "grouping only happens in the hub");
+      return;
+    }
+    const error = acceptGroup(room, playerId, from);
+    if (error) {
+      sendError(ws, "bad_input", error);
+      return;
+    }
     broadcastRoomInfo(room);
   }
 
@@ -737,7 +898,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       rooms.set(id, target);
     }
     record(room.log, { tick: room.world.tick, type: "launch", player: playerId, activity, target: target.id });
+    // Companions follow into co-op kinds only: a versus round stays a contest
+    // between people, and a bot holding the beacon would decide it.
+    const coOp = cooperativeActivity(kind);
     for (const member of members) {
+      if (bots.has(member)) {
+        if (coOp) moveBotTo(member, target);
+        else broadcastChat(room, botSays(room, member, `I'll sit the ${kind} out - I only fight co-op. Good luck!`));
+        continue;
+      }
       const memberRec = sessionByPlayer.get(member);
       if (memberRec) moveTo(memberRec, target);
     }
@@ -749,7 +918,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     drainHub();
   }
 
-  function handleHello(ws: WebSocket, token: string | undefined): SessionRecord | undefined {
+  function handleHello(ws: WebSocket, token: string | undefined): { rec: SessionRecord; resumed: boolean } | undefined {
     let rec: SessionRecord | undefined;
     if (token === undefined) {
       // Character, counters and session are one identity: they commit
@@ -813,7 +982,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const room = rooms.get(rec.session.roomId)!;
     // An existing member is never refused: a room can be at capacity after
     // players return from an activity, and their own reconnect must still work.
-    if (!room.players.has(playerId) && room.players.size >= capacity(room)) {
+    if (!hasSpace(room, playerId)) {
       if (token === undefined) dropSession(rec); // do not leak a never-used identity
       fail(ws, "room_full", "room is full");
       return undefined;
@@ -874,7 +1043,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     lastSeq.set(playerId, 0);
     inputWindow.delete(playerId);
     socialWindow.delete(playerId);
-    return rec;
+    return { rec, resumed };
   }
 
   wss.on("connection", (ws, req) => {
@@ -964,15 +1133,16 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           sendError(ws, "already_authenticated", "hello was already accepted");
           return;
         }
-        let rec: SessionRecord | undefined;
+        let hello: { rec: SessionRecord; resumed: boolean } | undefined;
         try {
-          rec = handleHello(ws, parsed.token);
+          hello = handleHello(ws, parsed.token);
         } catch (error) {
           console.error(`hello failed: ${String(error)}`);
           fail(ws, "internal", "internal error");
           return;
         }
-        if (!rec) return; // the failure was already reported
+        if (!hello) return; // the failure was already reported
+        const rec = hello.rec;
         sessionRecord = rec;
         playerId = rec.session.playerId;
         clearTimeout(helloTimer);
@@ -1000,6 +1170,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         // The history was kept for joiners and reconnects, not only for live chat.
         for (const line of room.chat) send(ws, { v: PROTOCOL_VERSION, t: "chat", from: line.from, text: line.text, tick: line.tick });
         broadcastRoomInfo(room, playerId);
+        // Companions greet a newcomer once; a resumed session is not new. The
+        // greeting is broadcast after the history, so the joiner sees it once.
+        if (!hello.resumed && room.kind === "hub") {
+          const present = botsIn(room);
+          if (present.length > 0) {
+            const speaker = present[room.world.tick % present.length];
+            broadcastChat(room, botSays(room, speaker, botWelcome(speaker, playerId)));
+          }
+        }
         // A finished activity may still hold this player while the hub was full.
         if (room.kind === "activity" && room.activity?.finished) tryEnterHub(rec);
         return;
@@ -1142,6 +1321,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           // activity step or any message can record at this tick (see command-log).
           for (const room of rooms.values()) maybeRotateRoomLog(room);
           stepActivities();
+          stepBots();
         } finally {
           inTick = false;
         }
@@ -1259,6 +1439,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const server = await startServer({
     allowedOrigins: allowed.length > 0 ? allowed : undefined,
     dataFile,
+    // Companions are on in normal play; HUB_BOTS=0 turns them off.
+    botCount: numberEnv("HUB_BOTS", true) ?? 2,
     maxConnections: numberEnv("MAX_CONNECTIONS"),
     maxConnectionsPerIp: numberEnv("MAX_CONNECTIONS_PER_IP"),
     maxMessagesPerSecond: numberEnv("MAX_MESSAGES_PER_SECOND"),

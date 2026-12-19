@@ -124,6 +124,7 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     renderer?.push(snapshot);
     if (entered) ui.setScreen(next.kind === "activity" ? "activity" : "hub");
     ui.setTargets(next.players.filter((p) => p !== me));
+    ui.setGroup(next.groups, me);
     ui.setInvites(next.invites, me);
     ui.setHp(undefined); // the room message carries no ack; hp waits for a snapshot
     syncHud();

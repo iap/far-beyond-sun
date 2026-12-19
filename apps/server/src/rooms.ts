@@ -18,7 +18,7 @@ import {
 
 // The rules live in the engine now; these re-exports keep the server-facing names.
 export { ARENA_CENTER, BEACON_RADIUS, DUNGEON_CONTENT, type DungeonContent, type ActivityState };
-import { SIM_TAG, createCommandLog, record, rotateCommandLog, type CommandLog } from "./command-log";
+import { SIM_TAG, createCommandLog, logEnemy, record, rotateCommandLog, type CommandLog } from "./command-log";
 
 export const HUB_ID: RoomId = "hub-1";
 export type ActivityKind = "spar" | "dungeon";
@@ -68,10 +68,18 @@ export function createHub(): Room {
 
 export function createActivity(id: RoomId, ticks: number, kind: ActivityKind = ACTIVITY_KIND, content: DungeonContent = DUNGEON_CONTENT): Room {
   const log = createCommandLog(SIM_TAG, TICK_HZ);
-  record(log, { tick: 0, type: "activity_created", activity: kind, endsAtTick: ticks });
   const world = createWorld();
   // The kind's own rules build the state (spawns, scores); the room only hosts it.
   const activity = activityDefinition(kind)!.create(world, ticks, content);
+  // The created event carries what the content spawned: replay rebuilds the
+  // room from it, not just the outcome. Sorted ids keep the log canonical.
+  record(log, {
+    tick: 0,
+    type: "activity_created",
+    activity: kind,
+    endsAtTick: ticks,
+    enemies: [...world.enemies.values()].map(logEnemy).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+  });
   return {
     id,
     kind: "activity",
@@ -145,6 +153,11 @@ export function activityWinner(room: Room): PlayerId | undefined {
   const activity = room.activity;
   if (!activity) return undefined;
   return activityDefinition(activity.kind)?.winner(room.world, activity);
+}
+
+/** Co-op kinds decide together (they define `cleared`); versus kinds keep one winner. */
+export function cooperativeActivity(kind: string): boolean {
+  return activityDefinition(kind)?.cleared !== undefined;
 }
 
 /** True when everyone succeeds together (co-op kinds); undefined for versus kinds. */

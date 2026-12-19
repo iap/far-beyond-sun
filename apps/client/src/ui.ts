@@ -29,6 +29,17 @@ export function chatAuthor(from: PlayerId, me: PlayerId | undefined): string {
   return from === me ? "you" : from;
 }
 
+/** The group you are in, named by its other members; undefined when you are not grouped. */
+export function groupLabel(groups: PlayerId[][], me: PlayerId | undefined): string | undefined {
+  if (!me) return undefined;
+  for (const group of groups) {
+    if (!group.includes(me)) continue;
+    const others = group.filter((id) => id !== me).sort();
+    return others.length > 0 ? `Group: ${others.join(", ")}` : undefined;
+  }
+  return undefined;
+}
+
 const qs = <T extends Element>(selector: string): T => document.querySelector<T>(selector)!;
 
 const SETTINGS_KEY = "far-beyond-the-sun-settings";
@@ -76,6 +87,7 @@ export class Ui {
   private readonly invites = qs<HTMLOListElement>("#invites");
   private readonly target = qs<HTMLSelectElement>("#target");
   private readonly groupButton = qs<HTMLButtonElement>("#group");
+  private readonly groupInfo = qs<HTMLElement>("#group-info");
   private readonly result = qs<HTMLDialogElement>("#result");
   private readonly pause = qs<HTMLDialogElement>("#pause");
   private readonly debug = qs<HTMLElement>("#debug");
@@ -182,6 +194,13 @@ export class Ui {
     this.target.replaceChildren(...ids.map((id) => new Option(id, id)));
     if (ids.includes(selected)) this.target.value = selected;
     this.groupButton.disabled = ids.length === 0;
+  }
+
+  /** Who you are grouped with, so an accepted invite is visible before a launch. */
+  setGroup(groups: PlayerId[][], me: PlayerId | undefined): void {
+    const label = groupLabel(groups, me);
+    this.groupInfo.hidden = label === undefined;
+    this.groupInfo.textContent = label ?? "";
   }
 
   setInvites(invites: Array<{ from: PlayerId; to: PlayerId }>, me: PlayerId | undefined): void {

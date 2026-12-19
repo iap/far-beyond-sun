@@ -17,7 +17,7 @@ import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Character, CharacterId, Session } from "@far-beyond-the-sun/engine";
 
-export type IdKind = "player" | "character" | "activity" | "group";
+export type IdKind = "player" | "character" | "activity";
 
 /** A persisted session. `token` is always blank: the hash is the key. */
 export interface StoredSession {

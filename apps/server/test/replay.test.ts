@@ -5,7 +5,7 @@ import { PROTOCOL_VERSION, TICK_HZ, addPlayer, createRoom, setDirection, snapsho
 import { hashSnapshot } from "../src/canonical";
 import { createCommandLog, record, rotateCommandLog, SIM_TAG } from "../src/command-log";
 import { replay } from "../src/replay";
-import { createHub, joinRoom, maybeRotateRoomLog } from "../src/rooms";
+import { createActivity, createHub, joinRoom, maybeRotateRoomLog } from "../src/rooms";
 
 interface TestClient {
   ws: WebSocket;
@@ -227,6 +227,28 @@ describe("command-log replay", () => {
       expect(result.broadcastHashes.get(tick)).toBe(hash);
     }
     expect(result.broadcastHashes.has(1)).toBe(false); // segment starts at the checkpoint
+  });
+
+  it("rebuilds an activity room from its created event, spawned enemies included", () => {
+    const room = createActivity("act-1", 600, "dungeon");
+    joinRoom(room, "p_1");
+    const created = room.log.events[0];
+    if (created.type !== "activity_created" || !created.enemies) throw new Error("activity spawns were not recorded");
+    expect(created.enemies.map((e) => e.id)).toEqual(["e_husk_1", "e_husk_2", "e_warden"]);
+
+    setDirection(room.world, "p_1", 1, 0);
+    record(room.log, { tick: 0, type: "input", player: "p_1", seq: 1, dx: 1, dy: 0 });
+    for (let i = 0; i < 5; i++) stepRoom(room.world);
+    expect(replay(room.log, room.world.tick).finalHash).toBe(hashSnapshot(snapshot(room.world)));
+
+    // A malformed spawn in the event is refused, like a malformed checkpoint.
+    const bad = {
+      ...room.log,
+      events: [
+        { index: 0, tick: 0, type: "activity_created" as const, activity: "dungeon", endsAtTick: 600, enemies: [{ ...created.enemies[0], x: Number.NaN }] },
+      ],
+    };
+    expect(() => replay(bad, 1)).toThrow(/invalid enemy/);
   });
 
   it("rotates a live room log through the rooms helper", () => {

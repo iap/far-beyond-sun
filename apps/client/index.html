@@ -163,6 +163,17 @@
         flex: 1;
         min-width: 8em;
       }
+      #group-info {
+        align-self: center;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 6px 10px;
+        color: var(--accent);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
       #invites {
         position: fixed;
         left: calc(12px + env(safe-area-inset-left));
@@ -315,6 +326,7 @@
     <nav id="bar" hidden>
       <select id="target" aria-label="Player to invite"></select>
       <button id="group">Invite</button>
+      <span id="group-info" role="status" hidden></span>
       <button id="launch">Spar</button>
       <button id="launch-dungeon">Dungeon</button>
     </nav>
