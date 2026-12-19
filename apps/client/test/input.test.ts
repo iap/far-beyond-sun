@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GamepadInput, Keyboard, PointerStick, STICK_RADIUS, chaseStep, shouldSendInput, type PadState } from "../src/input";
+import { GamepadInput, Keyboard, PointerStick, STICK_RADIUS, shouldSendInput, type PadState } from "../src/input";
 
 describe("input send policy", () => {
   it("sends a direction change, including the release", () => {
@@ -98,25 +98,6 @@ function fakeStick() {
 }
 
 const pointer = (fields: Record<string, unknown>) => ({ preventDefault: () => {}, button: 0, pointerId: 1, ...fields });
-
-describe("chaseStep", () => {
-  it("heads straight for a distant target", () => {
-    const step = chaseStep({ x: 100, y: 100 }, { x: 400, y: 500 }, 70);
-    expect(step.inRange).toBe(false);
-    expect(Math.hypot(step.dx, step.dy)).toBeCloseTo(1);
-    expect(step.dx).toBeCloseTo(300 / 500);
-    expect(step.dy).toBeCloseTo(400 / 500);
-  });
-
-  it("stands still and strikes once in reach", () => {
-    expect(chaseStep({ x: 100, y: 100 }, { x: 140, y: 100 }, 70)).toEqual({ dx: 0, dy: 0, inRange: true });
-    expect(chaseStep({ x: 100, y: 100 }, { x: 100, y: 100 }, 70)).toEqual({ dx: 0, dy: 0, inRange: true });
-  });
-
-  it("never divides by zero at exactly zero distance outside reach", () => {
-    expect(chaseStep({ x: 5, y: 5 }, { x: 5, y: 5 }, -1)).toEqual({ dx: 0, dy: 0, inRange: false });
-  });
-});
 
 describe("PointerStick", () => {
   it("maps a drag to an analog direction, clamped at the stick radius", () => {

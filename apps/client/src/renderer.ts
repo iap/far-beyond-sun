@@ -14,8 +14,6 @@ const MAX_PLAYERS = 32;
 const MAX_ENEMIES = 16;
 /** Framing half-width for activities: the fight happens near the middle, not across the arena. */
 const ACTIVITY_VIEW_HALF = 320;
-/** How far from a click a creature still counts as clicked (its body plus slack). */
-const CLICK_PICK_RADIUS = 55;
 
 /** Soft interior with a crisp rim: the danger zone reads without hiding the floor. */
 function radialFadeTexture(): THREE.CanvasTexture {
@@ -102,8 +100,6 @@ export class ArenaRenderer {
   /** Field decoration (trees, rocks): shown only on the area map. */
   private readonly props: THREE.Group;
   private readonly upright = new THREE.Quaternion();
-  private readonly raycaster = new THREE.Raycaster();
-  private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private readonly matrix = new THREE.Matrix4();
   private readonly color = new THREE.Color();
   private readonly byId = new Map<PlayerId, PlayerSnapshot>();
@@ -300,34 +296,6 @@ export class ArenaRenderer {
     if (this.telegraphs.instanceColor) this.telegraphs.instanceColor.needsUpdate = true;
 
     this.renderer.render(this.scene, this.camera);
-  }
-
-  /**
-   * The creature nearest a canvas point, for click-to-attack: the click maps
-   * to the ground plane and the closest creature body within reach wins.
-   * Undefined on empty ground (or before the first snapshot).
-   */
-  enemyAt(clientX: number, clientY: number): string | undefined {
-    const canvas = this.renderer.domElement;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return undefined;
-    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
-    this.raycaster.setFromCamera(ndc, this.camera);
-    const hit = new THREE.Vector3();
-    if (!this.raycaster.ray.intersectPlane(this.groundPlane, hit)) return undefined;
-    const wx = hit.x + ARENA / 2;
-    const wy = hit.z + ARENA / 2;
-    const enemies = this.snapshots[this.snapshots.length - 1]?.enemies ?? [];
-    let best: string | undefined;
-    let bestDistance = CLICK_PICK_RADIUS;
-    for (const enemy of enemies) {
-      const distance = Math.hypot(enemy.x - wx, enemy.y - wy);
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        best = enemy.id;
-      }
-    }
-    return best;
   }
 
   /** One room at a time: its framing, palette and props follow its kind. */

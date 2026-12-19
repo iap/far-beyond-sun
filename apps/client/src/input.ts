@@ -55,20 +55,6 @@ export const STICK_RADIUS = 48;
 export const TAP_SLOP = 6;
 
 /**
- * One step of walking to a clicked creature: head straight for it until it is
- * in reach, then stand still and strike. Pure, so the chase is testable
- * without a browser.
- */
-export function chaseStep(mine: { x: number; y: number }, target: { x: number; y: number }, range: number): { dx: number; dy: number; inRange: boolean } {
-  const tx = target.x - mine.x;
-  const ty = target.y - mine.y;
-  const distance = Math.hypot(tx, ty);
-  if (distance <= range) return { dx: 0, dy: 0, inRange: true };
-  if (distance === 0) return { dx: 0, dy: 0, inRange: false };
-  return { dx: tx / distance, dy: ty / distance, inRange: false };
-}
-
-/**
  * On-screen virtual stick for touch and mouse (no hardware needed): press
  * anywhere on the target, drag, and the offset from the press point is the
  * direction, with its length (clamped to `STICK_RADIUS`) as the speed. The
