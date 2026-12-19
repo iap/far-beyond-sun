@@ -51,6 +51,22 @@ export class Keyboard {
 
 /** Drag distance that maps to full speed; shorter drags move proportionally. */
 export const STICK_RADIUS = 48;
+/** Pointer travel (px) below which a press-release is a tap (attack), not a drag (move). */
+export const TAP_SLOP = 6;
+
+/**
+ * One step of walking to a clicked creature: head straight for it until it is
+ * in reach, then stand still and strike. Pure, so the chase is testable
+ * without a browser.
+ */
+export function chaseStep(mine: { x: number; y: number }, target: { x: number; y: number }, range: number): { dx: number; dy: number; inRange: boolean } {
+  const tx = target.x - mine.x;
+  const ty = target.y - mine.y;
+  const distance = Math.hypot(tx, ty);
+  if (distance <= range) return { dx: 0, dy: 0, inRange: true };
+  if (distance === 0) return { dx: 0, dy: 0, inRange: false };
+  return { dx: tx / distance, dy: ty / distance, inRange: false };
+}
 
 /**
  * On-screen virtual stick for touch and mouse (no hardware needed): press
@@ -66,11 +82,15 @@ export class PointerStick {
   private pointerId: number | undefined;
   private origin = { x: 0, y: 0 };
   private dir = { dx: 0, dy: 0 };
+  /** Furthest the pointer went from the press point, to tell a tap from a drag. */
+  private moved = 0;
 
   constructor(
     private readonly target: HTMLElement,
     win: Window = window,
     doc: Pick<Document, "addEventListener" | "visibilityState"> = document,
+    /** Called on a tap (press and release without a drag), with the page point. */
+    private readonly onTap?: (x: number, y: number) => void,
   ) {
     target.addEventListener("pointerdown", (e) => {
       if (this.pointerId !== undefined) return; // the first pointer owns the stick
@@ -78,12 +98,14 @@ export class PointerStick {
       this.pointerId = e.pointerId;
       this.origin = { x: e.clientX, y: e.clientY };
       this.dir = { dx: 0, dy: 0 };
+      this.moved = 0;
       // Capture keeps move/up coming to the target even when the drag leaves it.
       (target as HTMLElement & { setPointerCapture?: (id: number) => void }).setPointerCapture?.(e.pointerId);
       e.preventDefault();
     });
     target.addEventListener("pointermove", (e) => {
       if (e.pointerId !== this.pointerId) return;
+      this.moved = Math.max(this.moved, Math.hypot(e.clientX - this.origin.x, e.clientY - this.origin.y));
       let dx = e.clientX - this.origin.x;
       let dy = e.clientY - this.origin.y;
       const len = Math.hypot(dx, dy);
@@ -94,7 +116,9 @@ export class PointerStick {
       this.dir = { dx: dx / STICK_RADIUS, dy: dy / STICK_RADIUS };
     });
     target.addEventListener("pointerup", (e) => {
-      if (e.pointerId === this.pointerId) this.release();
+      if (e.pointerId !== this.pointerId) return;
+      if (this.moved <= TAP_SLOP) this.onTap?.(e.clientX, e.clientY);
+      this.release();
     });
     target.addEventListener("pointercancel", (e) => {
       if (e.pointerId === this.pointerId) this.release();

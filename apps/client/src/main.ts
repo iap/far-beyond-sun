@@ -1,9 +1,9 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
-import { ATTACK_RANGE, type RoomInfo } from "@far-beyond-the-sun/engine";
+import { ATTACK_COOLDOWN_TICKS, ATTACK_RANGE, TICK_HZ, type RoomInfo } from "@far-beyond-the-sun/engine";
 import { RoomClient, type RoomSnapshot } from "./net";
 import { LocalPredictor } from "./predict";
 import { ArenaRenderer } from "./renderer";
-import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
+import { GamepadInput, Keyboard, PointerStick, chaseStep, shouldSendInput } from "./input";
 import { Ui } from "./ui";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
@@ -18,7 +18,13 @@ void platform.init();
 let renderer: ArenaRenderer | undefined;
 const keyboard = new Keyboard(window, document);
 // Virtual stick on the game view: touch or mouse drag, no hardware needed.
-const stick = new PointerStick(canvas, window, document);
+// A tap (no drag) picks the creature under the pointer to chase and strike.
+let chaseTarget: string | undefined;
+let nextChaseAttackAt = 0;
+const stick = new PointerStick(canvas, window, document, (x, y) => {
+  chaseTarget = renderer?.enemyAt(x, y);
+  nextChaseAttackAt = 0;
+});
 const gamepad = new GamepadInput();
 const predictor = new LocalPredictor();
 let predictorRoomId: string | undefined;
@@ -263,8 +269,25 @@ function frame(now: number): void {
     // Priority: a held pointer stick, then a deflected gamepad, then keys.
     const pad = gamepad.poll();
     const padActive = pad.dx !== 0 || pad.dy !== 0;
-    const dx = typing || paused ? 0 : stick.active() ? stick.dx() : padActive ? pad.dx : keyboard.dx();
-    const dy = typing || paused ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
+    let dx = typing || paused ? 0 : stick.active() ? stick.dx() : padActive ? pad.dx : keyboard.dx();
+    let dy = typing || paused ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
+    // A tapped creature is chased until it is in reach, then struck; any
+    // manual direction takes over and ends the chase.
+    if (dx !== 0 || dy !== 0) chaseTarget = undefined;
+    else if (chaseTarget !== undefined && !paused) {
+      const target = last?.enemies.find((e) => e.id === chaseTarget);
+      const mine = last?.players.find((p) => p.id === me);
+      if (!target || !mine) chaseTarget = undefined;
+      else {
+        const step = chaseStep(mine, target, ATTACK_RANGE * 0.9);
+        dx = step.dx;
+        dy = step.dy;
+        if (step.inRange && now >= nextChaseAttackAt) {
+          client.sendAttack(chaseTarget);
+          nextChaseAttackAt = now + (ATTACK_COOLDOWN_TICKS / TICK_HZ) * 1000;
+        }
+      }
+    }
     if (!paused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
       const seq = client.sendInput(dx, dy);
       if (seq !== undefined) {

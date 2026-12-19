@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GamepadInput, Keyboard, PointerStick, STICK_RADIUS, shouldSendInput, type PadState } from "../src/input";
+import { GamepadInput, Keyboard, PointerStick, STICK_RADIUS, chaseStep, shouldSendInput, type PadState } from "../src/input";
 
 describe("input send policy", () => {
   it("sends a direction change, including the release", () => {
@@ -99,6 +99,25 @@ function fakeStick() {
 
 const pointer = (fields: Record<string, unknown>) => ({ preventDefault: () => {}, button: 0, pointerId: 1, ...fields });
 
+describe("chaseStep", () => {
+  it("heads straight for a distant target", () => {
+    const step = chaseStep({ x: 100, y: 100 }, { x: 400, y: 500 }, 70);
+    expect(step.inRange).toBe(false);
+    expect(Math.hypot(step.dx, step.dy)).toBeCloseTo(1);
+    expect(step.dx).toBeCloseTo(300 / 500);
+    expect(step.dy).toBeCloseTo(400 / 500);
+  });
+
+  it("stands still and strikes once in reach", () => {
+    expect(chaseStep({ x: 100, y: 100 }, { x: 140, y: 100 }, 70)).toEqual({ dx: 0, dy: 0, inRange: true });
+    expect(chaseStep({ x: 100, y: 100 }, { x: 100, y: 100 }, 70)).toEqual({ dx: 0, dy: 0, inRange: true });
+  });
+
+  it("never divides by zero at exactly zero distance outside reach", () => {
+    expect(chaseStep({ x: 5, y: 5 }, { x: 5, y: 5 }, -1)).toEqual({ dx: 0, dy: 0, inRange: false });
+  });
+});
+
 describe("PointerStick", () => {
   it("maps a drag to an analog direction, clamped at the stick radius", () => {
     const { target, stick } = fakeStick();
@@ -138,6 +157,31 @@ describe("PointerStick", () => {
       expect(ctx.stick.active()).toBe(false);
       expect([ctx.stick.dx(), ctx.stick.dy()]).toEqual([0, 0]);
     }
+  });
+
+  it("reports a tap (no drag) but not a drag, with the release point", () => {
+    const taps: Array<[number, number]> = [];
+    const target = new FakeEventTarget();
+    const win = new FakeEventTarget();
+    const doc = new FakeDocument();
+    new PointerStick(
+      target as unknown as HTMLElement,
+      win as unknown as Window,
+      doc as unknown as Pick<Document, "addEventListener" | "visibilityState">,
+      (x, y) => taps.push([x, y]),
+    );
+    target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+    target.dispatch("pointerup", pointer({ clientX: 12, clientY: 11 }));
+    expect(taps).toEqual([[12, 11]]);
+
+    target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+    target.dispatch("pointermove", pointer({ clientX: 40, clientY: 10 }));
+    target.dispatch("pointerup", pointer({ clientX: 40, clientY: 10 }));
+    expect(taps).toHaveLength(1); // a drag is movement, not an attack
+
+    target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+    target.dispatch("pointercancel", pointer({ clientX: 10, clientY: 10 }));
+    expect(taps).toHaveLength(1); // a cancelled pointer never taps
   });
 
   it("keeps the first pointer and ignores a second one or a right-click", () => {
