@@ -102,7 +102,7 @@ people. No playtest has been run for this report.
   field and back to the hub, with no browser or page errors - and read the
   latency numbers recorded under criterion 2, which are not usable as evidence.
 
-Test suite: 213 tests pass (server 68, engine 36, client 59, opengame 12,
+Test suite: 214 tests pass (server 68, engine 36, client 60, opengame 12,
 timeline 16, character sheet 22), plus typecheck, format and build.
 
 ## Next moves
