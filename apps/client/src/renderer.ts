@@ -19,8 +19,6 @@ const MAX_PLAYERS = 32;
  * count against this cap so growing the field forces a bump here.
  */
 export const MAX_ENEMIES = 32;
-/** Framing half-width for activities: the fight happens near the middle, not across the arena. */
-const ACTIVITY_VIEW_HALF = 320;
 
 /** Soft interior with a crisp rim: the danger zone reads without hiding the floor. */
 function radialFadeTexture(): THREE.CanvasTexture {
@@ -99,7 +97,7 @@ export class ArenaRenderer {
   private readonly lastHp = new Map<string, number>();
   private readonly maxHp = new Map<string, number>();
   private readonly flashUntil = new Map<string, number>();
-  /** Framing half-width: the whole arena for the hub, the fight area for the field. */
+  /** Framing half-width: the whole arena in both rooms (see update()). */
   private sceneHalf = ARENA / 2;
   private readonly floorMesh: THREE.Mesh;
   /** Hub decoration (plaza, gate ring, pillars): shown only in the hub. */
@@ -325,9 +323,12 @@ export class ArenaRenderer {
     // The fight happens near the middle: frame it, do not render a 1000-unit
     // map around a small clearing. The hub keeps the wide view.
     const isArea = room.kind === "area";
-    const half = isArea ? ACTIVITY_VIEW_HALF : ARENA / 2;
-    if (half !== this.sceneHalf) {
-      this.sceneHalf = half;
+    // Both rooms frame the WHOLE 1000-unit map at default zoom: the field is
+    // roamed edge to edge, so the old activity framing (half=320, fight near
+    // the middle) let a player at the map edge walk off-screen in portrait
+    // aspects. Zoom (wheel/+/-) is the opt-in closer view.
+    if (this.sceneHalf !== ARENA / 2) {
+      this.sceneHalf = ARENA / 2;
       this.fitCamera();
     }
     // Each room is a place: green field with trees, or a plaza with a gate.

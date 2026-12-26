@@ -159,8 +159,9 @@ export class LocalPredictor {
     // gap since the last rendered frame is ordinary forward motion: comparing
     // against the frame-time position would count a perfect server as a
     // rollback (0.88u at a 4 ms gap, well past the threshold).
+    let expected: Position | undefined;
     if (before) {
-      const expected = this.advanceTo(receivedAt) ?? before;
+      expected = this.advanceTo(receivedAt) ?? before;
       const dx = pos.x - expected.x;
       const dy = pos.y - expected.y;
       // Only backward or lateral displacement is a visible rollback. A purely
@@ -178,9 +179,12 @@ export class LocalPredictor {
     }
     this.predicted = pos;
     this.lastAdvance = receivedAt;
-    if (before) {
-      // How far reconciliation moved the drawn hero: the rollback magnitude.
-      const correction = Math.hypot(pos.x - before.x, pos.y - before.y);
+    if (before && expected) {
+      // Same-time comparison (the `expected` position above): comparing to
+      // the last drawn frame would count ordinary forward motion since that
+      // frame as a correction -- at 220 u/s one 16 ms frame is already 3.5u,
+      // past VISIBLE_ROLLBACK, with zero prediction error.
+      const correction = Math.hypot(pos.x - expected.x, pos.y - expected.y);
       this.counters.reconciles++;
       this.counters.lastCorrection = correction;
       if (correction > VISIBLE_ROLLBACK) this.counters.corrections++;
@@ -215,8 +219,13 @@ export class LocalPredictor {
 
   /** Advance the prediction to `now`, integrating the latest sent direction. */
   advance(now: number): Position | undefined {
-    this.frames++;
-    this.counters.frames++; // rendered frames only: reconciliation catch-up is not a frame
+    // Frames count only with a prediction to advance: title/connecting
+    // frames before the first snapshot have no hero to roll back, and
+    // counting them would dilute the rollback share (kill criterion 2).
+    if (this.predicted !== undefined) {
+      this.frames++;
+      this.counters.frames++;
+    }
     return this.advanceTo(now);
   }
 

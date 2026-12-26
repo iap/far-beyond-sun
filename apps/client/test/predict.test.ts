@@ -100,7 +100,10 @@ describe("LocalPredictor", () => {
     expect(p.counters.reconciles).toBe(1);
     expect(p.counters.corrections).toBe(1);
     expect(p.counters.frames).toBe(2);
-    expect(p.counters.lastCorrection).toBeCloseTo(150 - (100 + SPEED * 0.11));
+    // Same-time comparison: expected at t=200 is 100 + SPEED*0.19 (the
+    // prediction advanced to the snapshot's arrival), so the correction is
+    // 150 - 141.8, not the distance from the last drawn frame.
+    expect(p.counters.lastCorrection).toBeCloseTo(150 - (100 + SPEED * 0.19));
     expect(p.counters.lastCorrection).toBeGreaterThan(VISIBLE_ROLLBACK);
 
     p.onSent(2, 0, 0, 200); // direction released after the correction
