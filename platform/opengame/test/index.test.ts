@@ -137,6 +137,24 @@ describe("createPlatform with a fake og", () => {
     expect(a.ready).toHaveBeenCalledTimes(0);
   });
 
+  it("rebinds lazily on ready()/player() when the runtime is injected after init", async () => {
+    // The shipped client calls init() once. A host injecting og afterwards
+    // must still be bound by the per-frame ready()/player() hot paths.
+    const a = fakeOg(GUEST);
+    (globalThis as { og?: unknown }).og = a;
+    const platform = createPlatform();
+    await platform.init();
+    expect(platform.player()).toEqual(GUEST);
+
+    const b = fakeOg(ADA);
+    (globalThis as { og?: unknown }).og = b;
+    // No second init() call: detection happens on the hot paths.
+    expect(platform.player()).toEqual(ADA);
+    platform.ready();
+    expect(b.ready).toHaveBeenCalledTimes(1);
+    expect(a.ready).toHaveBeenCalledTimes(0);
+  });
+
   it("ignores events from the previous runtime after a swap", async () => {
     const a = fakeOg(ADA);
     (globalThis as { og?: unknown }).og = a;

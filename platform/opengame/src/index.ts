@@ -210,19 +210,19 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
       };
     try {
       const off = rt.player?.onChange?.(guard((player) => setPlayer(player)));
-      if (typeof off === "function") boundUnsubscribes.push(off);
+      if (typeof off === "function") boundUnsubscribes.push(off as () => unknown);
     } catch {
       // Keep the snapshot path; a runtime without onChange still works.
     }
     try {
       const off = rt.onPause?.(guard((paused: boolean) => setPaused(paused === true)));
-      if (typeof off === "function") boundUnsubscribes.push(off);
+      if (typeof off === "function") boundUnsubscribes.push(off as () => unknown);
     } catch {
       // Pause stays unknown (false): rendering is never gated on it here.
     }
     try {
       const off = rt.audio?.onHostMute?.(guard((muted: boolean) => setMuted(muted === true)));
-      if (typeof off === "function") boundUnsubscribes.push(off);
+      if (typeof off === "function") boundUnsubscribes.push(off as () => unknown);
     } catch {
       // Mute stays at the snapshot value.
     }
@@ -244,6 +244,18 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
       // The SDK promises init never rejects; a fake or older runtime might.
     }
     syncSnapshots();
+  }
+
+  /**
+   * The shipped client calls init() once, so a host runtime injected after
+   * that init resolved would never be bound by a second init() call. The
+   * per-frame hot paths (ready/player) check identity cheaply and bind a
+   * swapped-in runtime on first sight (bindRuntime syncs subscriptions and
+   * snapshots synchronously; only the handshake await is async).
+   */
+  function ensureBound(): void {
+    const rt = current();
+    if (rt && rt !== boundRuntime) void rebindRuntime(rt);
   }
 
   /** Re-read the snapshot fields, for runtimes whose subscriptions have not fired yet. */
@@ -291,6 +303,7 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
     },
 
     ready() {
+      ensureBound();
       const rt = current();
       if (!rt || readyRuntime === rt) return;
       readyRuntime = rt;
@@ -302,6 +315,7 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
     },
 
     player() {
+      ensureBound();
       return { ...currentPlayer };
     },
 
