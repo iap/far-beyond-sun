@@ -150,7 +150,11 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
           // ?nopredict (the local hero is drawn from the snapshot there); with
           // prediction the hero already moved, so a sample would not be the
           // criterion's input-to-visual number.
-          if (noPredict) pendingVisualAt = sent;
+          // A snapshot that arrives while the tab is hidden must not arm a
+          // visual-latency sample: the next rendered frame would measure the
+          // hidden interval as input-to-visual latency. Leave it unarmed; a
+          // later visible snapshot arms a fresh sample.
+          if (noPredict && document.visibilityState === "visible") pendingVisualAt = sent;
           for (const seq of sentAt.keys()) if (seq <= snapshot.ack[me]) sentAt.delete(seq);
         }
       }
