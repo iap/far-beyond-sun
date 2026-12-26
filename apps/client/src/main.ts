@@ -239,6 +239,15 @@ window.addEventListener(
   },
   { signal: teardown.signal },
 );
+// A hidden tab renders no frames: a latency sample armed before hiding
+// would include background time on resume. Drop it like movement input.
+document.addEventListener(
+  "visibilitychange",
+  () => {
+    if (document.visibilityState === "hidden") pendingVisualAt = undefined;
+  },
+  { signal: teardown.signal },
+);
 canvas.addEventListener(
   "wheel",
   (event) => {

@@ -66,8 +66,10 @@ server log tail.
 - **Kill criterion 2:** from `?debug`, the rtt and the rollback share. Over
   2% of frames rolling back visibly (more than 2 world units) on a quiet,
   real-GPU machine means the browser/server shape needs reshaping.
-- **Metric 2** (authority) already runs in CI (`npm test`); nothing to do
-  here.
+- **Metric 2** (authority): replay equality runs in CI (`npm test`);
+  the p99 tick budget is the separate `bench` script and does **not**
+  run in CI -- re-run it by hand on a quiet machine if you need the
+  wall-clock number.
 
 ## Honest limits of this kit
 

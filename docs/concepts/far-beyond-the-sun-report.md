@@ -17,7 +17,7 @@ about fun - that needs players.
 
 ```bash
 npm test                                  # every suite, including replay equality
-npm run bench -w @far-beyond-the-sun/server  # 16 players, 3 rooms, p99 step time
+npm run bench -w @far-beyond-the-sun/server  # 16 players, 2 rooms (hub + field), p99 step time
 LOAD_MEASURE_MS=30000 npm run bench -w @far-beyond-the-sun/server
 ```
 
