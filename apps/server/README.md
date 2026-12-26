@@ -1,8 +1,8 @@
 # MMORPG room server
 
-The authoritative world server for Far Beyond the Sun: one hub plus instanced
-activity rooms. It owns sessions, the simulations and every result; clients
-send intent only.
+The authoritative world server for Far Beyond the Sun: one hub plus the
+shared field area. It owns sessions and the simulation; clients send intent
+only.
 
 ## What it does
 
@@ -11,19 +11,20 @@ send intent only.
   the previous token keeps a short, one-shot grace window (never extended by
   reuse), so a client that lost the `welcome` can recover within it, and a
   leaked token stops working once that window passes.
-- Keeps a character per player and awards xp when an activity ends, through
-  the world-layer `Store` (`src/store.ts`): in-memory by default, durable in
+- Keeps a character per player and awards xp per creature kill, through the
+  world-layer `Store` (`src/store.ts`): in-memory by default, durable in
   SQLite when `dataFile`/`DATA_FILE` is set (ADR 0003).
-- Runs a hub where players meet, group (an invite the other player accepts),
-  chat, and up to two activity rooms (`spar`: hold the beacon; `dungeon`:
-  clear the encounter) with launch and return. A player who returns to a
-  full hub waits in the finished room until a slot frees.
+- Runs a hub where players meet, group (an invite the other player accepts)
+  and chat, plus one persistent field area - a neutral map where passive
+  creatures spawn, wander and respawn - with `enter` and `return`. The hub
+  and the field each hold up to 8 players. Companion bots keep the hub alive
+  when nobody else is online (see below).
 - Runs the shared deterministic step from `@far-beyond-the-sun/engine` at
   60 Hz and broadcasts snapshots at 20 Hz.
 - Records applied commands per room: world commands
-  (`join`/`leave`/`input`/`power`/`attack`) replay exactly, activity outcomes
-  are reproduced from `activity_created`/`activity_result` events, and social
-  commands (`chat`, group, `launch`) are recorded for audit only (see Replay).
+  (`join`/`leave`/`input`/`attack`) replay exactly, the field's creatures are
+  rebuilt from `activity_created`/`spawn` events, and social commands (`chat`,
+  group, `enter`) and `kill` awards are recorded for audit only (see Replay).
 
 ## What it does not do
 
@@ -38,42 +39,52 @@ send intent only.
 - Absolute lifetime is capped (`MAX_SESSION_AGE_MS`, default 30 days) but
   enforced on resume and in the sweep: a continuously connected client is not
   cut mid-stream, it expires at its next hello.
-- Two activity kinds (`spar`, `dungeon`), and no delta compression or
-  interest management.
+- No delta compression or interest management (snapshots are full).
   (The client does predict its own player locally and reconciles on ack.)
 - No TLS: put it behind a proxy for `wss` in production.
 
+## Companion bots
+
+The dev server spawns two deterministic companions in the hub, `bot_1` and
+`bot_2` (`src/bots.ts`; `botCount` option, `HUB_BOTS` env). They are ordinary
+room members without sockets, characters or sessions: clients see them in
+snapshots and the player list, invite them to a group (they accept on the next
+tick), and enter the field with them, where they chase and attack the nearest
+creature. They greet joiners, answer chat, and come home when the last human
+leaves the field. They do not count
+against the hub's player capacity. Every world command a bot issues is recorded
+in the room log like a client's, so replay stays exact; their chat is
+audit-only. The library default is no bots - tests and benches opt in.
+
 ## Protocol
 
-The first client message is `{ v: 6, t: "hello", token? }`. The server answers
+The first client message is `{ v: 8, t: "hello", token? }`. The server answers
 with `welcome` carrying `session { token, playerId, characterId, roomId }` and
 the character, then a `room` message and the room's recent chat. Later client
-messages are `input { seq, dx, dy }`, `chat { text }`, `group { with }` (an
-invite), `group_accept { from }`, `group_decline { from }`, `launch { activity }`,
-`attack { target }` and `ping { ts }`; the server sends
-`room { room, tick, snapshot }` (RoomInfo carries players, groups, pending
-invites, and the activity's end tick and beacon -- the beacon is only the
-spar's), `snapshot { tick, players, enemies, ack }`,
-`chat { from, text, tick }`, `result { activity, won, xp, score, character }`,
-`pong` and `error { code, message }`.
+messages are `input { seq, dx, dy }`, `attack { target }`, `chat { text }`,
+`group { with }` (an invite), `group_accept { from }`, `group_decline { from }`,
+`enter`, `return` and `ping { ts }`; the server sends
+`room { room, tick, snapshot }` (RoomInfo carries players, groups and pending
+invites), `snapshot { tick, players, enemies, ack }`,
+`chat { from, text, tick }`, `xp { gained, xp, level }`, `pong` and
+`error { code }`.
 The token is a bearer secret: never log it, never put it in a URL.
 
 ## Replay
 
 The server records applied commands with the room tick in each room's log
-(`src/command-log.ts`): world commands (`join`, `leave`, `input`, `power`,
-`attack`) are re-executed by `src/replay.ts`, activity `created`/`result`
-events reproduce scores, winner and xp awards, and `chat`/group/`launch` events
-are audit-only (replay does not rebuild social state from them). Logs rotate at
-a tick checkpoint past their event or byte bound (`base`: tick, spawn slot,
-player and enemy states),
-so memory stays bounded and a rotated segment still replays exactly from its
-checkpoint; malformed segments (out-of-order or future events) are refused.
-`src/canonical.ts` hashes snapshots with sorted keys and sorted player ids,
-so a divergence cannot hide behind Map iteration order. Deleted activity
-rooms keep their frozen log in `commandLog(roomId)` (bounded to the most
-recent few). `test/replay.test.ts` asserts every broadcast snapshot, the
-final state, and activity outcomes match the replay.
+(`src/command-log.ts`): world commands (`join`, `leave`, `input`, `attack`)
+are re-executed by `src/replay.ts`, the `activity_created` event rebuilds the
+creatures the field spawned and `spawn` events rebuild each respawn (so a
+field replays, not just its final state), and `chat`/group/`enter`/`kill`
+events are audit-only (replay does not rebuild social state or xp from them).
+Logs rotate at a tick checkpoint past their event or byte bound (`base`:
+tick, spawn slot, player and enemy states), so memory stays bounded and a
+rotated segment still replays exactly from its checkpoint; malformed
+segments (out-of-order or future events) are refused. `src/canonical.ts`
+hashes snapshots with sorted keys, sorted player ids and sorted enemy ids (every broadcast field, enemy `maxHp` included), so a divergence
+cannot hide behind Map iteration order. `test/replay.test.ts` asserts every
+broadcast snapshot and the final state match the replay.
 
 ## Run
 
@@ -86,6 +97,7 @@ PORT=9000 npm run dev:server
 Environment: `PORT` (default 8787), `ALLOWED_ORIGINS` (comma-separated exact
 origins; defaults to this server's own localhost origins and Vite's dev origin),
 `DATA_FILE` (SQLite path for the durable store; unset means in-memory),
+`HUB_BOTS` (companion bots in the hub, default 2, 0 disables),
 `MAX_CONNECTIONS` (default 256), `MAX_CONNECTIONS_PER_IP` (default 8),
 `MAX_MESSAGES_PER_SECOND` (per socket, default 120, before parsing), and
 `TRUST_PROXY` (default 0: trusted reverse-proxy hops), and `MAX_SESSION_AGE_MS`
@@ -135,3 +147,12 @@ npm start --workspace @far-beyond-the-sun/server
 npm test -w @far-beyond-the-sun/server
 npm run test:replay -w @far-beyond-the-sun/server
 ```
+
+## Bench
+
+`npm run bench -w @far-beyond-the-sun/server` drives 16 real WebSocket players
+across the hub (8) and the field (8) and reports the p99 step time
+against the slice's 8 ms budget, as CPU time (the tick's own work) and wall time
+(which a loaded machine inflates). `LOAD_WARMUP_MS` and `LOAD_MEASURE_MS` tune
+the window. The recorded numbers live in
+[`docs/concepts/far-beyond-the-sun-report.md`](../../docs/concepts/far-beyond-the-sun-report.md).

@@ -1,12 +1,24 @@
 import * as THREE from "three";
-import { ARENA, TELEGRAPH_RADIUS, TELEGRAPH_WINDUP_TICKS, type EnemySnapshot, type PlayerId, type PlayerSnapshot } from "@far-beyond-the-sun/engine";
+import {
+  ARENA,
+  TELEGRAPH_RADIUS,
+  TELEGRAPH_WINDUP_TICKS,
+  type EnemyBehavior,
+  type EnemySnapshot,
+  type PlayerId,
+  type PlayerSnapshot,
+} from "@far-beyond-the-sun/engine";
 import { cameraDistance } from "./camera";
 import { clampZoom } from "./controls";
 
 const MAX_PLAYERS = 32;
-const MAX_ENEMIES = 16;
-/** Framing half-width for activities: the fight happens near the middle, not across the arena. */
-const ACTIVITY_VIEW_HALF = 320;
+/**
+ * Instanced-enemy capacity. The field spawns 21 creatures (AREA_CONTENT in
+ * the engine) that can be alive at once, so 16 silently dropped the last
+ * five from the picture; 32 leaves headroom. renderer.test pins the content
+ * count against this cap so growing the field forces a bump here.
+ */
+export const MAX_ENEMIES = 32;
 
 /** Soft interior with a crisp rim: the danger zone reads without hiding the floor. */
 function radialFadeTexture(): THREE.CanvasTexture {
@@ -68,6 +80,10 @@ export class ArenaRenderer {
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
   private readonly instances: THREE.InstancedMesh;
+  /** Heads over the bodies: one token reads as a figure, not a dot, from above. */
+  private readonly heads: THREE.InstancedMesh;
+  /** Ground ring under your own token, so "which one is me" needs no colour memory. */
+  private readonly meRing: THREE.Mesh;
   private readonly enemyInstances: THREE.InstancedMesh;
   private readonly enemyById = new Map<string, EnemySnapshot>();
   private readonly telegraphs: THREE.InstancedMesh;
@@ -81,9 +97,14 @@ export class ArenaRenderer {
   private readonly lastHp = new Map<string, number>();
   private readonly maxHp = new Map<string, number>();
   private readonly flashUntil = new Map<string, number>();
-  /** Framing half-width: the whole arena for the hub, the fight area for activities. */
+  /** Framing half-width: the whole arena in both rooms (see update()). */
   private sceneHalf = ARENA / 2;
-  private readonly beacon: THREE.Mesh;
+  private readonly floorMesh: THREE.Mesh;
+  /** Hub decoration (plaza, gate ring, pillars): shown only in the hub. */
+  private readonly hubProps: THREE.Group;
+  /** Field decoration (trees, rocks): shown only on the area map. */
+  private readonly props: THREE.Group;
+  private readonly upright = new THREE.Quaternion();
   private readonly matrix = new THREE.Matrix4();
   private readonly color = new THREE.Color();
   private readonly byId = new Map<PlayerId, PlayerSnapshot>();
@@ -104,33 +125,43 @@ export class ArenaRenderer {
     sun.position.set(200, 600, 300);
     this.scene.add(sun);
 
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(ARENA, ARENA), new THREE.MeshStandardMaterial({ color: 0x0a1626, roughness: 1 }));
-    floor.rotation.x = -Math.PI / 2;
-    this.scene.add(floor);
+    this.floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(ARENA, ARENA), new THREE.MeshStandardMaterial({ color: 0x0a1626, roughness: 1 }));
+    this.floorMesh.rotation.x = -Math.PI / 2;
+    this.scene.add(this.floorMesh);
 
-    const grid = new THREE.GridHelper(ARENA, 20, 0x1e3a5f, 0x122640);
-    grid.position.y = 0.5;
-    this.scene.add(grid);
+    this.hubProps = new THREE.Group();
+    this.buildHubProps();
+    this.scene.add(this.hubProps);
 
-    this.beacon = new THREE.Mesh(
-      new THREE.RingGeometry(1, 1.15, 48),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.45 }),
-    );
-    this.beacon.rotation.x = -Math.PI / 2;
-    this.beacon.position.y = 1;
-    this.beacon.visible = false;
-    this.scene.add(this.beacon);
+    this.props = new THREE.Group();
+    this.buildProps();
+    this.props.visible = false;
+    this.scene.add(this.props);
 
-    const geometry = new THREE.SphereGeometry(14, 12, 8);
+    // A player is a pawn, not a ball: a wide disc to spot from above plus a
+    // pale head, so the silhouette survives the camera's steep angle.
     const material = new THREE.MeshStandardMaterial({ roughness: 0.6 });
-    this.instances = new THREE.InstancedMesh(geometry, material, MAX_PLAYERS);
+    this.instances = new THREE.InstancedMesh(new THREE.CylinderGeometry(16, 16, 6, 20), material, MAX_PLAYERS);
     this.instances.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < MAX_PLAYERS; i++) this.instances.setColorAt(i, this.color.set(0x38bdf8));
     this.scene.add(this.instances);
 
-    const enemyGeometry = new THREE.SphereGeometry(18, 12, 8);
-    const enemyMaterial = new THREE.MeshStandardMaterial({ roughness: 0.6 });
-    this.enemyInstances = new THREE.InstancedMesh(enemyGeometry, enemyMaterial, MAX_ENEMIES);
+    this.heads = new THREE.InstancedMesh(new THREE.SphereGeometry(10, 12, 8), material, MAX_PLAYERS);
+    this.heads.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < MAX_PLAYERS; i++) this.heads.setColorAt(i, this.color.set(0xf1e3c5));
+    this.scene.add(this.heads);
+
+    this.meRing = new THREE.Mesh(
+      new THREE.RingGeometry(20, 24, 32),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.meRing.rotation.x = -Math.PI / 2;
+    this.meRing.position.y = 1.2;
+    this.meRing.visible = false;
+    this.scene.add(this.meRing);
+
+    const enemyMaterial = new THREE.MeshStandardMaterial({ roughness: 0.35, flatShading: true });
+    this.enemyInstances = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(18, 0), enemyMaterial, MAX_ENEMIES);
     this.enemyInstances.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < MAX_ENEMIES; i++) this.enemyInstances.setColorAt(i, this.color.set(0xef4444));
     this.scene.add(this.enemyInstances);
@@ -201,6 +232,7 @@ export class ArenaRenderer {
     const target = now - INTERPOLATION_MS;
     const { prev, next, alpha } = this.pick(target);
     this.trackHits(next, now);
+    this.meRing.visible = false;
     const byId = this.byId;
     byId.clear();
     for (const p of next.players) byId.set(p.id, p);
@@ -228,9 +260,14 @@ export class ArenaRenderer {
       }
     }
     this.matrix.makeScale(0, 0, 0);
-    for (; i < MAX_PLAYERS; i++) this.instances.setMatrixAt(i, this.matrix);
+    for (; i < MAX_PLAYERS; i++) {
+      this.instances.setMatrixAt(i, this.matrix);
+      this.heads.setMatrixAt(i, this.matrix);
+    }
     this.instances.instanceMatrix.needsUpdate = true;
+    this.heads.instanceMatrix.needsUpdate = true;
     if (this.instances.instanceColor) this.instances.instanceColor.needsUpdate = true;
+    if (this.heads.instanceColor) this.heads.instanceColor.needsUpdate = true;
 
     // Enemies interpolate exactly like players, keyed by id.
     const enemyById = this.enemyById;
@@ -239,13 +276,13 @@ export class ArenaRenderer {
     let ei = 0;
     for (const e of prev.enemies) {
       const n = enemyById.get(e.id);
-      this.placeEnemy(ei++, e.id, n ? e.x + (n.x - e.x) * alpha : e.x, n ? e.y + (n.y - e.y) * alpha : e.y, n?.hp ?? e.hp, now);
+      this.placeEnemy(ei++, e.id, n ? e.x + (n.x - e.x) * alpha : e.x, n ? e.y + (n.y - e.y) * alpha : e.y, n?.hp ?? e.hp, n?.behavior ?? e.behavior, now);
       enemyById.delete(e.id);
       if (ei >= MAX_ENEMIES) break;
     }
     if (ei < MAX_ENEMIES) {
       for (const n of enemyById.values()) {
-        this.placeEnemy(ei++, n.id, n.x, n.y, n.hp, now);
+        this.placeEnemy(ei++, n.id, n.x, n.y, n.hp, n.behavior, now);
         if (ei >= MAX_ENEMIES) break;
       }
     }
@@ -281,24 +318,112 @@ export class ArenaRenderer {
     this.renderer.render(this.scene, this.camera);
   }
 
-  /** Show the activity objective when the room has one; the server owns its position and radius. */
-  setRoom(room: { id: string; kind: string; beacon?: { x: number; y: number; radius: number } }): void {
+  /** One room at a time: its framing, palette and props follow its kind. */
+  setRoom(room: { id: string; kind: string }): void {
     // The fight happens near the middle: frame it, do not render a 1000-unit
-    // arena around a 40-unit beacon. The hub keeps the wide view.
-    const half = room.kind === "activity" ? ACTIVITY_VIEW_HALF : ARENA / 2;
-    if (half !== this.sceneHalf) {
-      this.sceneHalf = half;
+    // map around a small clearing. The hub keeps the wide view.
+    const isArea = room.kind === "area";
+    // Both rooms frame the WHOLE 1000-unit map at default zoom: the field is
+    // roamed edge to edge, so the old activity framing (half=320, fight near
+    // the middle) let a player at the map edge walk off-screen in portrait
+    // aspects. Zoom (wheel/+/-) is the opt-in closer view.
+    if (this.sceneHalf !== ARENA / 2) {
+      this.sceneHalf = ARENA / 2;
       this.fitCamera();
     }
-    this.beacon.visible = room.kind === "activity" && room.beacon !== undefined;
-    if (room.beacon) {
-      this.beacon.position.set(room.beacon.x - ARENA / 2, 1, room.beacon.y - ARENA / 2);
-      this.beacon.scale.set(room.beacon.radius, room.beacon.radius, room.beacon.radius);
-    }
+    // Each room is a place: green field with trees, or a plaza with a gate.
+    (this.floorMesh.material as THREE.MeshStandardMaterial).color.set(isArea ? 0x12301f : 0x0c1a2e);
+    this.props.visible = isArea;
+    this.hubProps.visible = !isArea;
     if (room.id !== this.roomId) {
       this.roomId = room.id;
       this.snapshots.length = 0; // a new room has a new entity set and tick base
     }
+  }
+
+  /** The hub plaza: a raised disc, the gate ring to the field, and lamp pillars. */
+  private buildHubProps(): void {
+    const plaza = new THREE.Mesh(new THREE.CircleGeometry(150, 48), new THREE.MeshStandardMaterial({ color: 0x122741, roughness: 0.9 }));
+    plaza.rotation.x = -Math.PI / 2;
+    plaza.position.y = 0.6;
+    this.hubProps.add(plaza);
+    const gate = new THREE.Mesh(
+      new THREE.RingGeometry(120, 128, 48),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    gate.rotation.x = -Math.PI / 2;
+    gate.position.y = 0.9;
+    this.hubProps.add(gate);
+
+    const count = 8;
+    const pillars = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(5, 7, 56, 8),
+      new THREE.MeshStandardMaterial({ color: 0x1b3550, roughness: 0.8 }),
+      count,
+    );
+    const lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(6, 10, 8), new THREE.MeshBasicMaterial({ color: 0x7dd3fc }), count);
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2;
+      const x = Math.cos(angle) * 210;
+      const z = Math.sin(angle) * 210;
+      this.matrix.makeTranslation(x, 28, z);
+      pillars.setMatrixAt(i, this.matrix);
+      this.matrix.makeTranslation(x, 60, z);
+      lamps.setMatrixAt(i, this.matrix);
+    }
+    this.hubProps.add(pillars, lamps);
+  }
+
+  /** Static field decoration, instanced: three draw calls for the whole map. */
+  private buildProps(): void {
+    const spots = [
+      { x: 170, y: 170, s: 1.2 },
+      { x: 820, y: 150, s: 0.9 },
+      { x: 860, y: 830, s: 1.1 },
+      { x: 140, y: 860, s: 1.0 },
+      { x: 500, y: 120, s: 0.8 },
+      { x: 120, y: 520, s: 1.05 },
+      { x: 880, y: 520, s: 0.95 },
+      { x: 520, y: 880, s: 1.15 },
+      { x: 340, y: 200, s: 0.85 },
+      { x: 700, y: 700, s: 1.0 },
+    ];
+    const trunk = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(3, 5, 24, 6),
+      new THREE.MeshStandardMaterial({ color: 0x5b4636, roughness: 1 }),
+      spots.length,
+    );
+    const canopy = new THREE.InstancedMesh(
+      new THREE.ConeGeometry(20, 40, 7),
+      new THREE.MeshStandardMaterial({ color: 0x1d5c3a, roughness: 0.9 }),
+      spots.length,
+    );
+    const rocks = new THREE.InstancedMesh(
+      new THREE.DodecahedronGeometry(12, 0),
+      new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 1, flatShading: true }),
+      8,
+    );
+    spots.forEach((spot, i) => {
+      this.matrix.compose(this.position.set(spot.x - ARENA / 2, 12 * spot.s, spot.y - ARENA / 2), this.upright, this.scale.setScalar(spot.s));
+      trunk.setMatrixAt(i, this.matrix);
+      this.matrix.compose(this.position.set(spot.x - ARENA / 2, 24 * spot.s + 20 * spot.s, spot.y - ARENA / 2), this.upright, this.scale.setScalar(spot.s));
+      canopy.setMatrixAt(i, this.matrix);
+    });
+    const rockSpots = [
+      { x: 240, y: 420 },
+      { x: 760, y: 380 },
+      { x: 300, y: 640 },
+      { x: 680, y: 620 },
+      { x: 420, y: 740 },
+      { x: 600, y: 300 },
+      { x: 460, y: 240 },
+      { x: 560, y: 700 },
+    ];
+    rockSpots.forEach((spot, i) => {
+      this.matrix.compose(this.position.set(spot.x - ARENA / 2, 10, spot.y - ARENA / 2), this.upright, this.scale.setScalar(1));
+      rocks.setMatrixAt(i, this.matrix);
+    });
+    this.props.add(trunk, canopy, rocks);
   }
 
   /**
@@ -309,7 +434,6 @@ export class ArenaRenderer {
   reset(): void {
     this.snapshots.length = 0;
     this.roomId = "";
-    this.beacon.visible = false;
   }
 
   private pick(target: number): { prev: RenderSnapshot; next: RenderSnapshot; alpha: number } {
@@ -333,12 +457,18 @@ export class ArenaRenderer {
     this.telegraphFill.setColorAt(index, this.telegraphColor.setHSL(0.12 * (1 - progress), 1, 0.32));
   }
 
-  private placeEnemy(index: number, id: string, x: number, y: number, hp: number, now: number): void {
+  private placeEnemy(index: number, id: string, x: number, y: number, hp: number, behavior: EnemyBehavior, now: number): void {
     if (index >= MAX_ENEMIES) return;
-    this.matrix.makeTranslation(x - ARENA / 2, 18, y - ARENA / 2);
+    // A passive creature is a squat pastel blob; a hostile one a tall crystal.
+    const passive = behavior === "passive";
+    this.matrix.compose(
+      this.position.set(x - ARENA / 2, passive ? 12 : 18, y - ARENA / 2),
+      this.upright,
+      this.scale.set(passive ? 1.15 : 1, passive ? 0.7 : 1, passive ? 1.15 : 1),
+    );
     this.enemyInstances.setMatrixAt(index, this.matrix);
     const flashing = (this.flashUntil.get(`e:${id}`) ?? 0) > now;
-    this.enemyInstances.setColorAt(index, this.color.set(flashing ? 0xffffff : 0xef4444));
+    this.enemyInstances.setColorAt(index, this.color.set(flashing ? 0xffffff : passive ? 0x86efac : 0xef4444));
 
     // Hp as a shrinking ground ring (a shape cue, not only a colour): the
     // ceiling is the largest hp ever seen for this id.
@@ -353,10 +483,20 @@ export class ArenaRenderer {
 
   private place(index: number, id: string, x: number, y: number, me: string | undefined, now: number): void {
     if (index >= MAX_PLAYERS) return; // beyond capacity: never write out of range
-    this.matrix.makeTranslation(x - ARENA / 2, 14, y - ARENA / 2);
+    const px = x - ARENA / 2;
+    const py = y - ARENA / 2;
+    this.matrix.makeTranslation(px, 3, py);
     this.instances.setMatrixAt(index, this.matrix);
+    this.matrix.makeTranslation(px, 15, py);
+    this.heads.setMatrixAt(index, this.matrix);
     const flashing = (this.flashUntil.get(`p:${id}`) ?? 0) > now;
     this.instances.setColorAt(index, this.color.set(flashing ? 0xffffff : id === me ? 0xfacc15 : 0x38bdf8));
+    // A pale head reads as a face at any distance; the body carries identity.
+    this.heads.setColorAt(index, this.color.set(flashing ? 0xffffff : 0xf1e3c5));
+    if (id === me) {
+      this.meRing.position.set(px, 1.2, py);
+      this.meRing.visible = true;
+    }
   }
 
   /**

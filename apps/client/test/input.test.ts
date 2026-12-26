@@ -150,6 +150,49 @@ describe("PointerStick", () => {
     }
   });
 
+  it("reports a tap (no drag) but not a drag, with the release point", () => {
+    const taps: Array<[number, number]> = [];
+    const target = new FakeEventTarget();
+    const win = new FakeEventTarget();
+    const doc = new FakeDocument();
+    new PointerStick(
+      target as unknown as HTMLElement,
+      win as unknown as Window,
+      doc as unknown as Pick<Document, "addEventListener" | "visibilityState">,
+      (x, y) => taps.push([x, y]),
+    );
+    target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+    target.dispatch("pointerup", pointer({ clientX: 12, clientY: 11 }));
+    expect(taps).toEqual([[12, 11]]);
+
+    target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+    target.dispatch("pointermove", pointer({ clientX: 40, clientY: 10 }));
+    target.dispatch("pointerup", pointer({ clientX: 40, clientY: 10 }));
+    expect(taps).toHaveLength(1); // a drag is movement, not an attack
+
+    target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+    target.dispatch("pointercancel", pointer({ clientX: 10, clientY: 10 }));
+    expect(taps).toHaveLength(1); // a cancelled pointer never taps
+  });
+
+  it("tells a hold (attack) from a drag (move)", () => {
+    const { target, stick } = fakeStick();
+    target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+    expect(stick.holding()).toBe(true);
+    expect(stick.dragged()).toBe(false);
+    target.dispatch("pointermove", pointer({ clientX: 14, clientY: 12 })); // inside the tap slop
+    expect(stick.holding()).toBe(true);
+    target.dispatch("pointermove", pointer({ clientX: 20, clientY: 10 })); // jitter: past the tap slop, inside the hold slop
+    expect(stick.holding()).toBe(true);
+    expect(stick.dragged()).toBe(false);
+    target.dispatch("pointermove", pointer({ clientX: 40, clientY: 10 })); // past the hold slop
+    expect(stick.dragged()).toBe(true);
+    expect(stick.holding()).toBe(false);
+    target.dispatch("pointerup", pointer({}));
+    expect(stick.holding()).toBe(false);
+    expect(stick.dragged()).toBe(false);
+  });
+
   it("keeps the first pointer and ignores a second one or a right-click", () => {
     const { target, stick } = fakeStick();
     target.dispatch("pointerdown", pointer({ pointerId: 7, clientX: 0, clientY: 0 }));
@@ -175,12 +218,15 @@ describe("PointerStick", () => {
     expect(stick.active()).toBe(false);
   });
 
-  it("leaves the mouse to the desktop controls", () => {
+  it("gives the mouse to the stick too: drag moves, a held press attacks (field model)", () => {
+    // Deliberate divergence from the activity line, which reserved the mouse
+    // for its desktop controls (Space attack + wheel zoom): the field line
+    // dropped Space and made the held left button the attack, so the mouse
+    // must own the stick on desktop as touch does on mobile.
     const { target, stick } = fakeStick();
     target.dispatch("pointerdown", pointer({ pointerType: "mouse", clientX: 10, clientY: 10 }));
-    expect(stick.active()).toBe(false);
-    target.dispatch("pointerdown", pointer({ pointerType: "touch", clientX: 10, clientY: 10 }));
-    expect(stick.active()).toBe(true); // touch still owns the stick
+    expect(stick.active()).toBe(true);
+    expect(stick.holding()).toBe(true); // a held press is an attack hold until dragged
   });
 });
 

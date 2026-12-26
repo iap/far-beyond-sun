@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { ATTACK_COOLDOWN_MS, ZOOM_MAX, ZOOM_MIN, clampZoom, intentFor, isTextEntry, nextZoom, ownsSpace, shouldAttack } from "../src/controls";
+import { ZOOM_MAX, ZOOM_MIN, clampZoom, intentFor, isTextEntry, nextZoom } from "../src/controls";
 
 describe("intent map", () => {
   it("maps the documented keys and nothing else", () => {
-    expect(intentFor(" ")).toBe("attack");
+    expect(intentFor(" ")).toBeUndefined(); // no Space attack: it activates focused buttons (see controls.ts)
     expect(intentFor("W")).toBeUndefined(); // movement is the Keyboard's, not an intent
     expect(intentFor("p")).toBe("pause");
     expect(intentFor("P")).toBe("pause");
@@ -41,24 +41,11 @@ describe("zoom", () => {
   });
 });
 
-describe("attack gating", () => {
-  it("only when held and past the cooldown", () => {
-    expect(shouldAttack(false, 1000, 0)).toBe(false);
-    expect(shouldAttack(true, 1000, 900)).toBe(false);
-    expect(shouldAttack(true, 1000, 1000 - ATTACK_COOLDOWN_MS)).toBe(true);
-    expect(shouldAttack(true, 1000, 0)).toBe(true);
-  });
-});
-
 describe("keyboard ownership", () => {
-  it("text entry owns movement keys, and Space also belongs to a focused button", () => {
-    for (const tag of ["INPUT", "SELECT", "TEXTAREA"]) {
-      expect(isTextEntry(tag)).toBe(true);
-      expect(ownsSpace(tag)).toBe(true);
-    }
+  it("text entry owns movement and game keys", () => {
+    for (const tag of ["INPUT", "SELECT", "TEXTAREA"]) expect(isTextEntry(tag)).toBe(true);
     expect(isTextEntry("BUTTON")).toBe(false); // still lets WASD move after a click
-    expect(ownsSpace("BUTTON")).toBe(true); // Space activates it
     expect(isTextEntry("CANVAS")).toBe(false);
-    expect(ownsSpace(undefined)).toBe(false);
+    expect(isTextEntry(undefined)).toBe(false);
   });
 });

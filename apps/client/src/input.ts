@@ -63,6 +63,14 @@ export class Keyboard {
 
 /** Drag distance that maps to full speed; shorter drags move proportionally. */
 export const STICK_RADIUS = 48;
+/** Pointer travel (px) below which a press-release is a tap (attack), not a drag (move). */
+export const TAP_SLOP = 6;
+/**
+ * Pointer travel (px) below which a held press is still an attack hold. Larger
+ * than the tap slop: a hand jitters a few pixels while holding, and that must
+ * not silently turn the hold into movement.
+ */
+export const HOLD_SLOP = 16;
 
 /**
  * On-screen virtual stick for touch and mouse (no hardware needed): press
@@ -78,12 +86,16 @@ export class PointerStick {
   private pointerId: number | undefined;
   private origin = { x: 0, y: 0 };
   private dir = { dx: 0, dy: 0 };
+  /** Furthest the pointer went from the press point, to tell a tap from a drag. */
+  private moved = 0;
   private readonly listeners = new AbortController();
 
   constructor(
     private readonly target: HTMLElement,
     win: Window = window,
     doc: Pick<Document, "addEventListener" | "visibilityState"> = document,
+    /** Called on a tap (press and release without a drag), with the page point. */
+    private readonly onTap?: (x: number, y: number) => void,
   ) {
     const { signal } = this.listeners;
     target.addEventListener(
@@ -91,12 +103,10 @@ export class PointerStick {
       (e) => {
         if (this.pointerId !== undefined) return; // the first pointer owns the stick
         if (e.button > 0) return; // right/middle mouse button is not a drag
-        // Mouse drags belong to the desktop controls (attack, zoom); the stick
-        // is the touch/pen affordance.
-        if (e.pointerType === "mouse") return;
         this.pointerId = e.pointerId;
         this.origin = { x: e.clientX, y: e.clientY };
         this.dir = { dx: 0, dy: 0 };
+        this.moved = 0;
         // Capture keeps move/up coming to the target even when the drag leaves it.
         (target as HTMLElement & { setPointerCapture?: (id: number) => void }).setPointerCapture?.(e.pointerId);
         e.preventDefault();
@@ -107,6 +117,7 @@ export class PointerStick {
       "pointermove",
       (e) => {
         if (e.pointerId !== this.pointerId) return;
+        this.moved = Math.max(this.moved, Math.hypot(e.clientX - this.origin.x, e.clientY - this.origin.y));
         let dx = e.clientX - this.origin.x;
         let dy = e.clientY - this.origin.y;
         const len = Math.hypot(dx, dy);
@@ -121,7 +132,9 @@ export class PointerStick {
     target.addEventListener(
       "pointerup",
       (e) => {
-        if (e.pointerId === this.pointerId) this.release();
+        if (e.pointerId !== this.pointerId) return;
+        if (this.moved <= TAP_SLOP) this.onTap?.(e.clientX, e.clientY);
+        this.release();
       },
       { signal },
     );
@@ -149,9 +162,19 @@ export class PointerStick {
     this.release();
   }
 
-  /** True while a pointer is held (even before it moves): the stick owns direction. */
+  /** True while a pointer is held (even before it moves). */
   active(): boolean {
     return this.pointerId !== undefined;
+  }
+
+  /** True once the held pointer has moved past the hold slop: it is a drag now. */
+  dragged(): boolean {
+    return this.pointerId !== undefined && this.moved > HOLD_SLOP;
+  }
+
+  /** True while the pointer is held without a real drag: an attack hold. */
+  holding(): boolean {
+    return this.pointerId !== undefined && this.moved <= HOLD_SLOP;
   }
 
   /** Forget the held pointer (release, host pause, caller reset). */

@@ -4,13 +4,18 @@
  *
  * Skills 1-4 are reserved. The engine has one melee ability today, so the
  * intents exist and are tested, but nothing consumes them until abilities do.
+ *
+ * There is deliberately no attack intent: the field line dropped the Space
+ * binding (Space activates a focused button, so an "attack" key steals clicks
+ * from the HUD), and attack is the held pointer button, polled by main.ts on
+ * the server's cooldown. This map owns the remaining discrete desktop
+ * actions: zoom and pause.
  */
 
-export type GameIntent = "attack" | "skill1" | "skill2" | "skill3" | "skill4" | "zoomIn" | "zoomOut" | "pause";
+export type GameIntent = "skill1" | "skill2" | "skill3" | "skill4" | "zoomIn" | "zoomOut" | "pause";
 
 /** Lower-case `KeyboardEvent.key` -> intent. */
 const KEYMAP: Readonly<Record<string, GameIntent>> = {
-  " ": "attack",
   "1": "skill1",
   "2": "skill2",
   "3": "skill3",
@@ -43,20 +48,7 @@ export function nextZoom(current: number, wheelDeltaY: number): number {
   return clampZoom(clampZoom(current) + (wheelDeltaY > 0 ? -ZOOM_STEP : ZOOM_STEP));
 }
 
-/** Mirrors the server's 30-tick melee cooldown at 60 Hz; the server still decides. */
-export const ATTACK_COOLDOWN_MS = 500;
-
-/** Whether a held attack may be sent now. The server enforces the real cooldown. */
-export function shouldAttack(held: boolean, now: number, lastAttackAt: number, cooldownMs: number = ATTACK_COOLDOWN_MS): boolean {
-  return held && now - lastAttackAt >= cooldownMs;
-}
-
 /** Text entry owns the keyboard: movement and game keys must stand down. */
 export function isTextEntry(tagName: string | undefined): boolean {
   return tagName === "INPUT" || tagName === "SELECT" || tagName === "TEXTAREA";
-}
-
-/** Space also activates a focused button, so an attack must not steal it. */
-export function ownsSpace(tagName: string | undefined): boolean {
-  return isTextEntry(tagName) || tagName === "BUTTON";
 }

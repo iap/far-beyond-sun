@@ -10,6 +10,11 @@ One file per slice, named `slice-N.md` (for example `slice-1.md`). A re-run of
 the same slice appends a dated section with the new numbers; it does not replace
 the earlier run, so the history of the evidence stays readable.
 
+The first slice's report currently lives with its concept at
+`docs/concepts/far-beyond-the-sun-report.md` (the measured field-line
+report); there is no separate `slice-1.md`. When a second slice starts,
+its report takes the `slice-N.md` name here.
+
 ## The honesty rule
 
 Every number in a report is either:

@@ -18,11 +18,18 @@
  * v6 exposes an enemy's telegraphed strike (locked point and landing tick) so
  * a client can draw the warning it must dodge.
  *
- * v7 adds the activity HUD fields: `RoomInfo.activity` names the running
- * activity kind, and enemy snapshots carry `maxHp` so an enemy bar can show a
- * fraction instead of a raw number.
+ * v7 (field line) reshapes the world around the field area: the room kind is
+ * `hub | area`, a player enters and returns (`enter`/`return`) instead of
+ * launching rounds, kills award xp (`xp` replaces the round `result`), the
+ * room info drops the round clock and beacon, and enemy snapshots carry their
+ * behaviour so the client can draw a passive creature differently.
+ *
+ * v8 (reconciled) merges the two divergent v7s: enemy snapshots carry BOTH
+ * `behavior` (field line) and `maxHp` (activity-HUD line, so a bar shows a
+ * fraction), and `PROTOCOL_VERSION` bumps to 8 because the field line's v7
+ * and the activity line's v7 were never wire-compatible.
  */
-export const PROTOCOL_VERSION = 7 as const;
+export const PROTOCOL_VERSION = 8 as const;
 
 /** Server-issued identifiers. Never key anything by a client-supplied string. */
 export type PlayerId = string;
@@ -40,10 +47,15 @@ export interface PlayerSnapshot {
   maxHp: number;
 }
 
+/** How a non-player actor behaves: `passive` creatures never attack on their own. */
+export type EnemyBehavior = "passive" | "hostile";
+
 /** One non-player actor; `kind` names the content (e.g. a boss), hp 0 never ships. */
 export interface EnemySnapshot {
   id: EnemyId;
   kind: string;
+  /** Drawn differently by the client: a passive creature is not a threat. */
+  behavior: EnemyBehavior;
   x: number;
   y: number;
   hp: number;
@@ -70,9 +82,9 @@ export interface Character {
   stats: { hp: number; damage: number; speed: number };
 }
 
-export type RoomKind = "hub" | "activity";
+export type RoomKind = "hub" | "area";
 
-/** Social state of a room, sent whenever it changes (join, leave, group, launch). */
+/** Social state of a room, sent whenever it changes (join, leave, group, enter). */
 export interface RoomInfo {
   id: RoomId;
   kind: RoomKind;
@@ -81,12 +93,6 @@ export interface RoomInfo {
   groups: PlayerId[][];
   /** Pending group invites; a player joins a group only by accepting one. */
   invites: { from: PlayerId; to: PlayerId }[];
-  /** Activities only: the activity kind (e.g. "spar", "dungeon"). */
-  activity?: string;
-  /** Activities only: the tick at which the activity ends. */
-  endsAtTick?: number;
-  /** Activities only: the objective area, so the client does not duplicate its radius. */
-  beacon?: { x: number; y: number; radius: number };
 }
 
 /** The server's answer to a successful hello. The token is a bearer secret. */
@@ -114,7 +120,7 @@ export type ErrorCode =
 
 /** 32 random bytes base64url is 43 characters; the cap leaves room for a future format. */
 export const MAX_TOKEN_LENGTH = 64;
-/** Cap for client-supplied ids in group/launch messages; they are validated against the server's own ids. */
+/** Cap for client-supplied ids in group/enter messages; they are validated against the server's own ids. */
 export const MAX_ID_LENGTH = 64;
 export const MAX_CHAT_LENGTH = 200;
 
@@ -125,7 +131,8 @@ export type ClientMessage =
   | { v: typeof PROTOCOL_VERSION; t: "group"; with: PlayerId }
   | { v: typeof PROTOCOL_VERSION; t: "group_accept"; from: PlayerId }
   | { v: typeof PROTOCOL_VERSION; t: "group_decline"; from: PlayerId }
-  | { v: typeof PROTOCOL_VERSION; t: "launch"; activity: string }
+  | { v: typeof PROTOCOL_VERSION; t: "enter" }
+  | { v: typeof PROTOCOL_VERSION; t: "return" }
   | { v: typeof PROTOCOL_VERSION; t: "attack"; target: string }
   | { v: typeof PROTOCOL_VERSION; t: "ping"; ts: number };
 
@@ -134,7 +141,7 @@ export type ServerMessage =
   | { v: typeof PROTOCOL_VERSION; t: "room"; room: RoomInfo; tick: number; snapshot: Snapshot }
   | { v: typeof PROTOCOL_VERSION; t: "snapshot"; tick: number; players: PlayerSnapshot[]; enemies: EnemySnapshot[]; ack: Record<PlayerId, number> }
   | { v: typeof PROTOCOL_VERSION; t: "chat"; from: PlayerId; text: string; tick: number }
-  | { v: typeof PROTOCOL_VERSION; t: "result"; activity: string; won: boolean; xp: number; score: number; character: Character }
+  | { v: typeof PROTOCOL_VERSION; t: "xp"; gained: number; xp: number; level: number }
   | { v: typeof PROTOCOL_VERSION; t: "pong"; ts: number }
   | { v: typeof PROTOCOL_VERSION; t: "error"; code: ErrorCode; message: string };
 
@@ -170,9 +177,7 @@ export function isClientMessage(value: unknown): value is ClientMessage {
   if (m.t === "group_decline") {
     return typeof m.from === "string" && m.from.length > 0 && m.from.length <= MAX_ID_LENGTH;
   }
-  if (m.t === "launch") {
-    return typeof m.activity === "string" && m.activity.length > 0 && m.activity.length <= MAX_ID_LENGTH;
-  }
+  if (m.t === "enter" || m.t === "return") return true;
   if (m.t === "attack") {
     return typeof m.target === "string" && m.target.length > 0 && m.target.length <= MAX_ID_LENGTH;
   }

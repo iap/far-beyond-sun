@@ -82,11 +82,33 @@ export function percentile(samples: readonly number[], p: number): number | unde
 /** Upper bound on one advance, so a backgrounded tab cannot teleport on return. */
 const MAX_ADVANCE_MS = 250;
 
+/**
+ * A correction smaller than this many world units is a fraction of a body
+ * (radius 16) and not a visible rollback. The kill criterion asks for the
+ * share of rendered frames with a visible rollback, so the counter divides
+ * corrections by frames advanced, not by snapshots reconciled.
+ */
+export const VISIBLE_ROLLBACK = 2;
+
+/** Cumulative prediction quality counters, kept for the session and shown in ?debug. */
+export interface PredictionCounters {
+  /** Rendered frames that advanced an existing prediction. */
+  frames: number;
+  /** Snapshots that reconciled an existing prediction. */
+  reconciles: number;
+  /** Of those, how many moved the drawn hero by more than VISIBLE_ROLLBACK. */
+  corrections: number;
+  /** |reconciled - predicted| of the most recent reconcile, in world units. */
+  lastCorrection: number;
+}
+
 export class LocalPredictor {
   private predicted: Position | undefined;
   private pending: SentInput[] = [];
   private dir = { dx: 0, dy: 0 };
   private lastAdvance: number | undefined;
+  /** Not cleared by reset(): the metric is for the whole session, not one room. */
+  readonly counters: PredictionCounters = { frames: 0, reconciles: 0, corrections: 0, lastCorrection: 0 };
   private reconciliations = 0;
   private rollbacks = 0;
   private frames = 0;
@@ -137,8 +159,9 @@ export class LocalPredictor {
     // gap since the last rendered frame is ordinary forward motion: comparing
     // against the frame-time position would count a perfect server as a
     // rollback (0.88u at a 4 ms gap, well past the threshold).
+    let expected: Position | undefined;
     if (before) {
-      const expected = this.advanceTo(receivedAt) ?? before;
+      expected = this.advanceTo(receivedAt) ?? before;
       const dx = pos.x - expected.x;
       const dy = pos.y - expected.y;
       // Only backward or lateral displacement is a visible rollback. A purely
@@ -156,6 +179,16 @@ export class LocalPredictor {
     }
     this.predicted = pos;
     this.lastAdvance = receivedAt;
+    if (before && expected) {
+      // Same-time comparison (the `expected` position above): comparing to
+      // the last drawn frame would count ordinary forward motion since that
+      // frame as a correction -- at 220 u/s one 16 ms frame is already 3.5u,
+      // past VISIBLE_ROLLBACK, with zero prediction error.
+      const correction = Math.hypot(pos.x - expected.x, pos.y - expected.y);
+      this.counters.reconciles++;
+      this.counters.lastCorrection = correction;
+      if (correction > VISIBLE_ROLLBACK) this.counters.corrections++;
+    }
   }
 
   /** Reconciliation counters for the ?debug HUD (kill criterion 2). */
@@ -186,7 +219,13 @@ export class LocalPredictor {
 
   /** Advance the prediction to `now`, integrating the latest sent direction. */
   advance(now: number): Position | undefined {
-    this.frames++;
+    // Frames count only with a prediction to advance: title/connecting
+    // frames before the first snapshot have no hero to roll back, and
+    // counting them would dilute the rollback share (kill criterion 2).
+    if (this.predicted !== undefined) {
+      this.frames++;
+      this.counters.frames++;
+    }
     return this.advanceTo(now);
   }
 

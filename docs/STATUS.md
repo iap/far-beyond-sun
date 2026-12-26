@@ -1,7 +1,8 @@
 # Status
 
 Where the project stands. This page carries stage facts and links only: every
-number lives in [reports/slice-1.md](reports/slice-1.md), the runtime shape in
+number lives in
+[concepts/far-beyond-the-sun-report.md](concepts/far-beyond-the-sun-report.md), the runtime shape in
 [architecture/MMORPG-RUNTIME.md](architecture/MMORPG-RUNTIME.md), and the gates
 in [concepts/README.md](concepts/README.md). Edit it at a gate transition or
 when a decision is accepted or blocked, nothing else.
@@ -29,10 +30,10 @@ evidence is still open.
 | Stage | Gate | Position | Evidence |
 |---|---|---|---|
 | Concept | Concept gate | **PASS** | [Concept document](concepts/far-beyond-the-sun.md) |
-| Prototype | Prototype gate | **not formally closed** | No `prototypes/` artifact; the slice build answered the prototype question in practice ([report](reports/slice-1.md)) |
-| Vertical slice | Slice gate | **CURRENT** | Build, rules tests and CI pass; performance on target hardware not recorded ([report](reports/slice-1.md)) |
-| Playtest evidence | Slice exit | **CURRENT, open** | 0 of 10 sessions logged ([report](reports/slice-1.md)) |
-| Decision | Promote / reshape / kill | **not started** | [Report decision](reports/slice-1.md) |
+| Prototype | Prototype gate | **not formally closed** | No `prototypes/` artifact; the slice build answered the prototype question in practice ([report](concepts/far-beyond-the-sun-report.md)) |
+| Vertical slice | Slice gate | **CURRENT** | Build, rules tests and CI pass; performance on target hardware not recorded ([report](concepts/far-beyond-the-sun-report.md)) |
+| Playtest evidence | Slice exit | **CURRENT, open** | 0 of 10 sessions logged ([report](concepts/far-beyond-the-sun-report.md)) |
+| Decision | Promote / reshape / kill | **not started** | [Report decision](concepts/far-beyond-the-sun-report.md) |
 | Production | Production gate | **not started** | [Concept](concepts/far-beyond-the-sun.md) |
 
 ## Open and blocked decisions
@@ -45,12 +46,12 @@ evidence is still open.
 | Accounts vs OpenGame packaging rules | Creator | [Runtime open decisions](architecture/MMORPG-RUNTIME.md) | **open** |
 | Prediction depth beyond the local player | Creator | [Runtime open decisions](architecture/MMORPG-RUNTIME.md) | **open** |
 | Canon: what players are, tone, the chip metaphor | Creator | [Concept open questions](concepts/far-beyond-the-sun.md) | **pending canon** |
-| Slice decision | Playtest evidence | [Report](reports/slice-1.md) | **blocked on evidence** |
+| Slice decision | Playtest evidence | [Report](concepts/far-beyond-the-sun-report.md) | **blocked on evidence** |
 
 ## Evidence map
 
 - Idea, metrics, kill criteria: [concepts/far-beyond-the-sun.md](concepts/far-beyond-the-sun.md)
-- Measured numbers and their method: [reports/slice-1.md](reports/slice-1.md)
+- Measured numbers and their method: [concepts/far-beyond-the-sun-report.md](concepts/far-beyond-the-sun-report.md)
 - Runtime shape and session flow: [architecture/MMORPG-RUNTIME.md](architecture/MMORPG-RUNTIME.md)
 - Accepted decisions: [decisions/README.md](decisions/README.md)
 - Workspaces and commands: [../README.md](../README.md)

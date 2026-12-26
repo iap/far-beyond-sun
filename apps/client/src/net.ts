@@ -95,7 +95,16 @@ function validEnemies(value: unknown): EnemySnapshot[] {
       isRecord(e.strike) && isFiniteNumber(e.strike.x) && isFiniteNumber(e.strike.y) && isFiniteNumber(e.strike.atTick)
         ? { x: e.strike.x, y: e.strike.y, atTick: e.strike.atTick }
         : undefined;
-    enemies.push({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp, maxHp, ...(strike ? { strike } : {}) });
+    enemies.push({
+      id: e.id,
+      kind: e.kind,
+      behavior: e.behavior === "passive" ? "passive" : "hostile",
+      x: e.x,
+      y: e.y,
+      hp: e.hp,
+      maxHp,
+      ...(strike ? { strike } : {}),
+    });
   }
   return enemies;
 }
@@ -124,28 +133,26 @@ export interface ChatMessage {
   tick: number;
 }
 
-export interface ActivityResult {
-  activity: string;
-  won: boolean;
+/** A kill's reward, so the HUD can show the new total and level without reconnecting. */
+export interface XpAward {
+  gained: number;
   xp: number;
-  score: number;
-  /** The character after the result, so the HUD can show a new level without reconnecting. */
-  character: Character;
+  level: number;
 }
 
 export interface RoomClientHandlers {
   onWelcome(session: Session, character: Character): void;
   onRoom(room: RoomInfo, snapshot: RoomSnapshot): void;
   onSnapshot(snapshot: RoomSnapshot): void;
-  /** Optional: with no chat UI there is nobody to deliver lines to. */
+  /** Optional: a headless client may have no chat surface to deliver lines to. */
   onChat?(message: ChatMessage): void;
-  onResult(result: ActivityResult): void;
+  onXp?(award: XpAward): void;
   onStatus(status: string): void;
 }
 
 /**
  * The client's half of the protocol. It sends intent only (hello, input, chat,
- * group, launch) and treats every snapshot as immutable authoritative state.
+ * group, enter, return) and treats every snapshot as immutable authoritative state.
  */
 export class RoomClient {
   private ws?: WebSocket;
@@ -246,9 +253,14 @@ export class RoomClient {
     this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target }));
   }
 
-  sendLaunch(activity: string): void {
+  sendEnter(): void {
     if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity }));
+    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+  }
+
+  sendReturn(): void {
+    if (!this.authed || this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
   }
 
   private badMessage(): void {
@@ -305,22 +317,15 @@ export class RoomClient {
         this.badMessage();
         return;
       }
-      // Sanitise instead of dereferencing: main.ts filters room.invites and
-      // the renderer reads kind/beacon unconditionally, so garbage there
-      // must degrade to empty defaults, not throw in the socket handler.
-      const beacon =
-        isRecord(msg.room.beacon) && isFiniteNumber(msg.room.beacon.x) && isFiniteNumber(msg.room.beacon.y) && isFiniteNumber(msg.room.beacon.radius)
-          ? { x: msg.room.beacon.x, y: msg.room.beacon.y, radius: msg.room.beacon.radius }
-          : undefined;
+      // Sanitise instead of dereferencing: main.ts filters room.invites, so
+      // garbage there must degrade to empty defaults, not throw in the socket
+      // handler.
       const room: RoomInfo = {
         id: msg.room.id,
-        kind: msg.room.kind === "activity" ? "activity" : "hub",
+        kind: msg.room.kind === "area" ? "area" : "hub",
         players: validIdList(msg.room.players),
         groups: validGroups(msg.room.groups),
         invites: validInvites(msg.room.invites),
-        ...(typeof msg.room.activity === "string" ? { activity: msg.room.activity } : {}),
-        ...(isFiniteNumber(msg.room.endsAtTick) ? { endsAtTick: msg.room.endsAtTick } : {}),
-        ...(beacon ? { beacon } : {}),
       };
       this.handlers.onRoom(room, {
         tick: msg.tick,
@@ -352,20 +357,12 @@ export class RoomClient {
         return;
       }
       this.handlers.onChat?.({ from: msg.from, text: msg.text, tick: msg.tick });
-    } else if (msg.t === "result") {
-      if (
-        typeof msg.activity !== "string" ||
-        typeof msg.won !== "boolean" ||
-        !isFiniteNumber(msg.xp) ||
-        !isFiniteNumber(msg.score) ||
-        !isRecord(msg.character) ||
-        typeof (msg.character as { name?: unknown }).name !== "string" ||
-        !isFiniteNumber((msg.character as { level?: unknown }).level)
-      ) {
+    } else if (msg.t === "xp") {
+      if (!isFiniteNumber(msg.gained) || !isFiniteNumber(msg.xp) || !isFiniteNumber(msg.level)) {
         this.badMessage();
         return;
       }
-      this.handlers.onResult({ activity: msg.activity, won: msg.won, xp: msg.xp, score: msg.score, character: msg.character });
+      this.handlers.onXp?.({ gained: msg.gained, xp: msg.xp, level: msg.level });
     } else if (msg.t === "error") {
       if (typeof msg.code !== "string") {
         this.badMessage();

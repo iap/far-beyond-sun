@@ -10,6 +10,7 @@
 | `world/characters/` | Character records and their rendered sheets |
 | `concepts/README.md` | Concept-first lifecycle, gates and template |
 | `concepts/far-beyond-the-sun.md` | The core MMORPG concept (slice in progress) |
+| `concepts/far-beyond-the-sun-report.md` | The slice's measurement report (what is measured, what is open) |
 | `concepts/backlog.md` | Candidate concepts, proposals only |
 | `architecture/MMORPG-RUNTIME.md` | Server-authoritative runtime for the MMORPG (implemented in part) |
 | `architecture/INTERACTIONS.md` | Interaction blueprint: the actor x actor matrix and its open cells |

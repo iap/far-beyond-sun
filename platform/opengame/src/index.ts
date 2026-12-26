@@ -122,11 +122,18 @@ function warnIfFailed(op: string, result: unknown): void {
   }
 }
 
-export function createPlatform(runtime: OpenGameRuntime | null = getRuntime()): Platform {
-  let currentPlayer: OpenGamePlayer = normalizePlayer(runtime?.player);
+export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
+  // An explicit runtime wins, `null` forces the offline path, and `undefined`
+  // resolves per call so a late-injected global is still seen - the promise
+  // `getRuntime` documents.
+  const forced = runtime;
+  const current = (): OpenGameRuntime | undefined => (forced === null ? undefined : (forced ?? getRuntime()));
+
+  let currentPlayer: OpenGamePlayer = normalizePlayer(current()?.player);
   let currentPaused = false;
-  let currentMuted = runtime?.audio?.muted === true;
-  let readySent = false;
+  let currentMuted = current()?.audio?.muted === true;
+  let readyRuntime: OpenGameRuntime | undefined;
+  let boundRuntime: OpenGameRuntime | undefined;
   let initPromise: Promise<void> | undefined;
 
   const playerListeners = new Set<(player: OpenGamePlayer) => void>();
@@ -174,64 +181,141 @@ export function createPlatform(runtime: OpenGameRuntime | null = getRuntime()): 
     };
   }
 
+  /**
+   * Subscribe to one runtime's identity/pause/mute streams. The host can
+   * inject `globalThis.og` after init() already bound the bundled SDK, so
+   * binding is re-runnable: init() rebinds when current() changes identity.
+   */
+  let boundUnsubscribes: Array<() => unknown> = [];
+
+  function bindRuntime(rt: OpenGameRuntime): void {
+    if (boundRuntime === rt) return;
+    // Detach the previous runtime first: its callbacks must not drive play
+    // after the switch (a stale identity/pause/mute event would win). The
+    // currency guard in each callback covers runtimes whose unsubscribe is
+    // missing or a no-op in practice.
+    for (const off of boundUnsubscribes) {
+      try {
+        off();
+      } catch {
+        // A throwing unsubscribe must not block the switch.
+      }
+    }
+    boundUnsubscribes = [];
+    boundRuntime = rt;
+    const guard =
+      <A extends unknown[]>(fn: (...args: A) => void) =>
+      (...args: A) => {
+        if (boundRuntime === rt) fn(...args);
+      };
+    try {
+      const off = rt.player?.onChange?.(guard((player) => setPlayer(player)));
+      if (typeof off === "function") boundUnsubscribes.push(off as () => unknown);
+    } catch {
+      // Keep the snapshot path; a runtime without onChange still works.
+    }
+    try {
+      const off = rt.onPause?.(guard((paused: boolean) => setPaused(paused === true)));
+      if (typeof off === "function") boundUnsubscribes.push(off as () => unknown);
+    } catch {
+      // Pause stays unknown (false): rendering is never gated on it here.
+    }
+    try {
+      const off = rt.audio?.onHostMute?.(guard((muted: boolean) => setMuted(muted === true)));
+      if (typeof off === "function") boundUnsubscribes.push(off as () => unknown);
+    } catch {
+      // Mute stays at the snapshot value.
+    }
+    syncSnapshots();
+  }
+
+  /** Bind a swapped-in runtime: subscribe, handshake, re-sync snapshots. */
+  async function rebindRuntime(rt: OpenGameRuntime): Promise<void> {
+    let started: Promise<Environment> | undefined;
+    try {
+      started = rt.init?.();
+    } catch {
+      started = undefined;
+    }
+    bindRuntime(rt);
+    try {
+      await started;
+    } catch {
+      // The SDK promises init never rejects; a fake or older runtime might.
+    }
+    syncSnapshots();
+  }
+
+  /**
+   * The shipped client calls init() once, so a host runtime injected after
+   * that init resolved would never be bound by a second init() call. The
+   * per-frame hot paths (ready/player) check identity cheaply and bind a
+   * swapped-in runtime on first sight (bindRuntime syncs subscriptions and
+   * snapshots synchronously; only the handshake await is async).
+   */
+  function ensureBound(): void {
+    const rt = current();
+    if (rt && rt !== boundRuntime) void rebindRuntime(rt);
+  }
+
   /** Re-read the snapshot fields, for runtimes whose subscriptions have not fired yet. */
   function syncSnapshots(): void {
-    if (!runtime) return;
-    setPlayer(runtime.player);
-    if (typeof runtime.audio?.muted === "boolean") setMuted(runtime.audio.muted);
+    const rt = current();
+    if (!rt) return;
+    setPlayer(rt.player);
+    if (typeof rt.audio?.muted === "boolean") setMuted(rt.audio.muted);
   }
 
   return {
-    available: runtime !== null,
+    get available() {
+      return current() !== undefined;
+    },
 
     init() {
+      const rt = current();
+      // Late host injection after a resolved init rebinding to the new runtime.
+      if (initPromise && rt && rt !== boundRuntime) {
+        initPromise = rebindRuntime(rt);
+        return initPromise;
+      }
       initPromise ??= (async () => {
-        if (!runtime) return;
+        const initial = current();
+        if (!initial) return;
         let started: Promise<Environment> | undefined;
         try {
-          started = runtime.init?.();
+          started = initial.init?.();
         } catch {
           started = undefined;
         }
         // Subscribe synchronously after calling init(), before awaiting it:
         // identity arrives during load, and only the await waits for it.
-        try {
-          runtime.player?.onChange?.((player) => setPlayer(player));
-        } catch {
-          // Keep the snapshot path; a runtime without onChange still works.
-        }
-        try {
-          runtime.onPause?.((paused) => setPaused(paused === true));
-        } catch {
-          // Pause stays unknown (false): rendering is never gated on it here.
-        }
-        try {
-          runtime.audio?.onHostMute?.((muted) => setMuted(muted === true));
-        } catch {
-          // Mute stays at the snapshot value.
-        }
-        syncSnapshots();
+        bindRuntime(initial);
         try {
           await started;
         } catch {
           // The SDK promises init never rejects; a fake or older runtime might.
         }
         syncSnapshots();
+        const swapped = current();
+        if (swapped && swapped !== boundRuntime) await rebindRuntime(swapped);
       })();
       return initPromise;
     },
 
     ready() {
-      if (!runtime || readySent) return;
-      readySent = true;
+      ensureBound();
+      const rt = current();
+      if (!rt || readyRuntime === rt) return;
+      readyRuntime = rt;
       try {
-        runtime.ready?.();
+        rt.ready?.();
       } catch {
         // Reporting readiness must never break the first frame.
       }
     },
 
     player() {
+      ensureBound();
       return { ...currentPlayer };
     },
 
@@ -240,32 +324,34 @@ export function createPlatform(runtime: OpenGameRuntime | null = getRuntime()): 
     },
 
     inviteCode() {
-      const code = runtime?.invite?.code;
+      const code = current()?.invite?.code;
       return typeof code === "string" && code.length > 0 ? code : undefined;
     },
 
     inviteLink(code) {
       if (!code) return undefined;
       try {
-        return runtime?.invite?.link?.(code) ?? undefined;
+        return current()?.invite?.link?.(code) ?? undefined;
       } catch {
         return undefined;
       }
     },
 
     async unlock(achievementId) {
-      if (!runtime) return;
+      const rt = current();
+      if (!rt) return;
       try {
-        warnIfFailed("achievement unlock", await runtime.achievements?.unlock?.(achievementId));
+        warnIfFailed("achievement unlock", await rt.achievements?.unlock?.(achievementId));
       } catch (error) {
         console.warn(`[opengame] achievement unlock failed: ${String(error)}`);
       }
     },
 
     async submitScore(key, score, metadata) {
-      if (!runtime) return;
+      const rt = current();
+      if (!rt) return;
       try {
-        const board = runtime.leaderboard?.(key);
+        const board = rt.leaderboard?.(key);
         warnIfFailed("leaderboard submit", await board?.submit?.(score, metadata));
       } catch (error) {
         console.warn(`[opengame] leaderboard submit failed: ${String(error)}`);

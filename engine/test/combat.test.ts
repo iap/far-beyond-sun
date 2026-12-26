@@ -151,6 +151,21 @@ describe("combat primitives", () => {
     expect(statsForLevel(2)).toEqual({ hp: MAX_HP + 10, damage: MELEE_DAMAGE + 3, speed: 220 });
   });
 
+  it("applies character damage to enemies, not only to players", () => {
+    // Enemies are the only target the server lets a client attack, so a level's
+    // damage must reach them; it used to be the constant melee damage.
+    const room = createRoom();
+    const a = addPlayer(room, "p_a");
+    const enemy = spawnEnemy(room, "e_1", "husk", { x: a.x + 10, y: a.y }, { hp: 100 });
+    expect(setPlayerPower(room, "p_a", { maxHp: 120, damage: 60 })).toBe(true);
+    expect(attack(room, "p_a", "e_1")).toBe(true);
+    expect(enemy.hp).toBe(40);
+    for (let i = 0; i < ATTACK_COOLDOWN_TICKS; i++) stepRoom(room);
+    expect(attack(room, "p_a", "e_1")).toBe(true);
+    expect(enemy.hp).toBe(0);
+    expect(room.enemies.has("e_1")).toBe(false); // a killed enemy leaves the room
+  });
+
   it("separates exactly stacked bodies deterministically", () => {
     const run = () => {
       const room = createRoom();
@@ -164,6 +179,35 @@ describe("combat primitives", () => {
     const one = run();
     expect(one).toEqual(run()); // same input, same split
     expect(Math.hypot(one.a.x - one.b.x, one.a.y - one.b.y)).toBeGreaterThanOrEqual(PLAYER_RADIUS * 2 - 1e-9);
+  });
+
+  it("separates a stack of four players, every pair", () => {
+    const room = createRoom();
+    const players = [addPlayer(room, "p_a"), addPlayer(room, "p_b"), addPlayer(room, "p_c"), addPlayer(room, "p_d")];
+    for (const p of players.slice(1)) {
+      p.x = players[0].x;
+      p.y = players[0].y;
+    }
+    stepRoom(room);
+    for (let i = 0; i < players.length; i++)
+      for (let j = i + 1; j < players.length; j++) {
+        const d = Math.hypot(players[i].x - players[j].x, players[i].y - players[j].y);
+        // Bounded passes converge geometrically: the residual is sub-pixel
+        // (here < 0.01 units), not exactly zero.
+        expect(d).toBeGreaterThanOrEqual(PLAYER_RADIUS * 2 - 0.01);
+      }
+  });
+
+  it("separates a coincident player and enemy at a wall by their own radii", () => {
+    const room = createRoom();
+    const p = addPlayer(room, "p_a");
+    const e = spawnEnemy(room, "e_1", "drone", { x: p.x, y: p.y });
+    p.x = PLAYER_RADIUS; // both pinned to the left wall
+    p.y = 500;
+    e.x = PLAYER_RADIUS;
+    e.y = 500;
+    stepRoom(room);
+    expect(Math.hypot(p.x - e.x, p.y - e.y)).toBeGreaterThanOrEqual(PLAYER_RADIUS + ENEMY_RADIUS - 1e-9);
   });
 
   it("keeps players out of enemies, and a down player is no obstacle", () => {

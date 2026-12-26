@@ -5,7 +5,7 @@
  * the same pure step runs on both sides, with no DOM, no wall clock and no
  * randomness. `stepRoom` is a pure function of the room state.
  */
-import type { EnemyId, EnemySnapshot, PlayerId, PlayerSnapshot, Snapshot } from "./protocol";
+import type { EnemyBehavior, EnemyId, EnemySnapshot, PlayerId, PlayerSnapshot, Snapshot } from "./protocol";
 
 export const TICK_HZ = 60;
 export const DT = 1 / TICK_HZ;
@@ -21,12 +21,21 @@ export const SPEED = 220;
  * v4: enemies (spawn, chase/attack AI, telegraphed strikes) in the shared step.
  * v5: character-driven combat power (maxHp, damage) on players.
  * v6: deterministic body separation (players and enemies no longer stack).
- * v7: melee damage against enemies comes from the attacker's character stats
- * (was the MELEE_DAMAGE constant).
- * v8: setPlayerPower ends a down state (a full heal used to leave the respawn
- * timer set, discarding it).
+ * v7: a player's attack damages enemies with their character's damage too,
+ *     not the constant melee damage (levels were dead against the only
+ *     reachable target).
+ * v8 (field line): passive creatures: a behaviour field, a home anchor and a
+ *     deterministic amble instead of the chaser AI.
+ * v9 (field line): a struck passive creature flees briefly.
+ * v10 (reconciled): setPlayerPower ends a down state; spawnEnemy refuses a
+ *     different kind under an existing id; enemy snapshots carry maxHp.
+ * v11: body separation and enemy movement clamp by the enemy radius (18),
+ *     not the player radius (16) that let a pushed enemy sit in the wall.
+ * v12: separation repeats bounded passes and carries wall-clipped pushes to
+ *     the other body, so stacks of 3+ bodies converge (ported from
+ *     origin/fix/merged-pr-findings; absorbs v11's clamp rule).
  */
-export const SIM_VERSION = 8;
+export const SIM_VERSION = 12;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -49,6 +58,14 @@ export const ENEMY_COOLDOWN_TICKS = 60;
 /** A telegraphed strike locks its point, then lands this many ticks later. */
 export const TELEGRAPH_WINDUP_TICKS = 45;
 export const TELEGRAPH_RADIUS = 60;
+
+/** How far a passive creature strays from home and how often it picks a new target. */
+export const WANDER_RADIUS = 120;
+export const WANDER_PERIOD_TICKS = 180;
+/** Passive creatures amble at a fraction of their listed speed. */
+export const WANDER_SPEED_FACTOR = 0.35;
+/** How long a struck passive creature runs from players before calming down. */
+export const FLEE_TICKS = 90;
 
 /**
  * Clamp a direction to at most unit length, or undefined when it holds a
@@ -91,6 +108,14 @@ export interface PlayerState {
 export interface EnemyState {
   id: EnemyId;
   kind: string;
+  /**
+   * `hostile` chases and strikes; `passive` amble around `home` and never
+   * attack (the field area's creatures - danger only if the player starts it).
+   */
+  behavior: EnemyBehavior;
+  /** The point a passive creature stays near; its wander circle's center. */
+  homeX: number;
+  homeY: number;
   x: number;
   y: number;
   hp: number;
@@ -101,6 +126,8 @@ export interface EnemyState {
   attackRange: number;
   attackCooldownTicks: number;
   lastAttackTick: number;
+  /** While set, a passive creature was struck recently and runs from players. */
+  fleeUntil?: number;
   /** While set, a strike is winding up: it lands at this tick, at the locked point. */
   strikeAtTick?: number;
   strikeX?: number;
@@ -130,6 +157,9 @@ export interface EnemyConfig {
   aggroRadius?: number;
   attackRange?: number;
   attackCooldownTicks?: number;
+  behavior?: EnemyBehavior;
+  /** Wander anchor for a passive creature; defaults to the spawn point. */
+  home?: { x: number; y: number };
 }
 
 /**
@@ -149,6 +179,9 @@ export function spawnEnemy(room: RoomState, id: EnemyId, kind: string, at: { x: 
   const enemy: EnemyState = {
     id,
     kind,
+    behavior: config.behavior ?? "hostile",
+    homeX: config.home?.x ?? at.x,
+    homeY: config.home?.y ?? at.y,
     x: at.x,
     y: at.y,
     hp,
@@ -237,6 +270,8 @@ export function attack(room: RoomState, attackerId: PlayerId, targetId: PlayerId
     const enemy = enemyTarget!;
     enemy.hp = Math.max(0, enemy.hp - attacker.damage);
     if (enemy.hp === 0) room.enemies.delete(enemy.id);
+    // A struck passive creature runs instead of shrugging: it is prey.
+    else if (enemy.behavior === "passive") enemy.fleeUntil = room.tick + FLEE_TICKS;
   }
   return true;
 }
@@ -293,12 +328,16 @@ export function stepRoom(room: RoomState): void {
 
 /**
  * Push overlapping bodies apart, deterministically: players and enemies are
- * one list sorted by id, every pair is resolved in that order with an equal
- * push, and the arena clamp keeps everyone inside. Without it, actors occupy
+ * one list sorted by id, every pair is resolved in that order, and the whole
+ * pass repeats a fixed number of times so a later push cannot leave an earlier
+ * pair overlapping. Each body is clamped with its OWN radius; a push that a
+ * wall clips is handed to the other body instead of being discarded. Without it, actors occupy
  * the same point exactly (the spawn slots do, and enemies chasing the same
  * player do), which makes the fight unreadable and would break any future
  * body-blocking or PvP. Down players are not obstacles.
  */
+const MAX_SEPARATION_PASSES = 8;
+
 function separateBodies(room: RoomState): void {
   const bodies: Array<{ body: { x: number; y: number }; radius: number }> = [
     ...[...room.players.values()]
@@ -307,25 +346,40 @@ function separateBodies(room: RoomState): void {
       .map((p) => ({ body: p, radius: PLAYER_RADIUS })),
     ...[...room.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((e) => ({ body: e, radius: ENEMY_RADIUS })),
   ];
-  for (let i = 0; i < bodies.length; i++) {
-    for (let j = i + 1; j < bodies.length; j++) {
-      const a = bodies[i].body;
-      const b = bodies[j].body;
-      const min = bodies[i].radius + bodies[j].radius;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const distSq = dx * dx + dy * dy;
-      if (distSq >= min * min) continue;
-      // Exactly stacked: split along +x, a deterministic axis independent of Map order.
-      const dist = Math.sqrt(distSq);
-      const ux = dist > 0 ? dx / dist : 1;
-      const uy = dist > 0 ? dy / dist : 0;
-      const half = (min - dist) / 2;
-      a.x = clamp(a.x - ux * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      a.y = clamp(a.y - uy * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      b.x = clamp(b.x + ux * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      b.y = clamp(b.y + uy * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+  // Repeated bounded passes: one pass leaves three-or-more stacks (and a pair
+  // re-overlapped by a later push) still intersecting. Each body clamps by its
+  // OWN radius; a push a wall clips is carried to the other body, so a
+  // coincident pair at the edge ends a full diameter apart, not one radius.
+  for (let pass = 0; pass < MAX_SEPARATION_PASSES; pass++) {
+    let moved = false;
+    for (let i = 0; i < bodies.length; i++) {
+      for (let j = i + 1; j < bodies.length; j++) {
+        const a = bodies[i].body;
+        const b = bodies[j].body;
+        const ra = bodies[i].radius;
+        const rb = bodies[j].radius;
+        const min = ra + rb;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= min * min) continue;
+        moved = true;
+        // Exactly stacked: split along +x, a deterministic axis independent of Map order.
+        const dist = Math.sqrt(distSq);
+        const ux = dist > 0 ? dx / dist : 1;
+        const uy = dist > 0 ? dy / dist : 0;
+        const half = (min - dist) / 2;
+        const aWantX = a.x - ux * half;
+        const aWantY = a.y - uy * half;
+        a.x = clamp(aWantX, ra, ARENA - ra);
+        a.y = clamp(aWantY, ra, ARENA - ra);
+        const carryX = a.x - aWantX;
+        const carryY = a.y - aWantY;
+        b.x = clamp(b.x + ux * half + carryX, rb, ARENA - rb);
+        b.y = clamp(b.y + uy * half + carryY, rb, ARENA - rb);
+      }
     }
+    if (!moved) break;
   }
 }
 
@@ -333,11 +387,19 @@ function separateBodies(room: RoomState): void {
  * Enemy AI, deterministic: sorted ids, nearest up player with an id tie-break.
  * A chaser walks toward its target; in range it locks a telegraph and strikes
  * after the wind-up, hitting whoever is still inside the radius at the locked
- * point (so leaving the circle dodges it).
+ * point (so leaving the circle dodges it). A passive creature only ambles.
  */
 function stepEnemies(room: RoomState): void {
   const enemies = [...room.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const enemy of enemies) {
+    if (enemy.behavior === "passive") {
+      if (enemy.fleeUntil !== undefined && room.tick < enemy.fleeUntil) flee(enemy, room);
+      else {
+        enemy.fleeUntil = undefined;
+        wander(enemy, room.tick);
+      }
+      continue;
+    }
     if (enemy.strikeAtTick !== undefined) {
       if (room.tick >= enemy.strikeAtTick) {
         const strikeX = enemy.strikeX ?? enemy.x;
@@ -376,10 +438,64 @@ function stepEnemies(room: RoomState): void {
     }
     const dir = normalizeDirection(target.x - enemy.x, target.y - enemy.y);
     if (dir) {
-      enemy.x = clamp(enemy.x + dir.x * enemy.speed * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      enemy.y = clamp(enemy.y + dir.y * enemy.speed * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+      enemy.x = clamp(enemy.x + dir.x * enemy.speed * DT, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+      enemy.y = clamp(enemy.y + dir.y * enemy.speed * DT, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
     }
   }
+}
+
+/** Deterministic [0, 1) from a string key: FNV-1a, no state, no randomness. */
+function hash01(key: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h / 4294967296;
+}
+
+/**
+ * Run from the nearest up player: a struck creature is prey, not scenery.
+ * The direction is recomputed each tick, so a second attacker turns it
+ * without any stored target.
+ */
+function flee(enemy: EnemyState, room: RoomState): void {
+  let nearest: PlayerState | undefined;
+  let distance = Number.POSITIVE_INFINITY;
+  for (const p of [...room.players.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    if (isDown(p, room.tick)) continue;
+    const d = Math.hypot(p.x - enemy.x, p.y - enemy.y);
+    if (d < distance) {
+      distance = d;
+      nearest = p;
+    }
+  }
+  if (!nearest || distance === 0) return;
+  const dx = (enemy.x - nearest.x) / distance;
+  const dy = (enemy.y - nearest.y) / distance;
+  enemy.x = clamp(enemy.x + dx * enemy.speed * DT, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+  enemy.y = clamp(enemy.y + dy * enemy.speed * DT, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+}
+
+/**
+ * A passive creature's amble: every few seconds it picks a point inside its
+ * home circle (sometimes dwelling instead) and walks there. Pure in
+ * (id, home, tick), so live and replay agree without any stored wander state.
+ */
+function wander(enemy: EnemyState, tick: number): void {
+  const bucket = Math.floor(tick / WANDER_PERIOD_TICKS);
+  if (hash01(`${enemy.id}:${bucket}:dwell`) < 0.3) return;
+  const angle = hash01(`${enemy.id}:${bucket}:angle`) * Math.PI * 2;
+  const reach = 0.3 + 0.7 * hash01(`${enemy.id}:${bucket}:reach`);
+  const targetX = clamp(enemy.homeX + Math.cos(angle) * WANDER_RADIUS * reach, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+  const targetY = clamp(enemy.homeY + Math.sin(angle) * WANDER_RADIUS * reach, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+  const dx = targetX - enemy.x;
+  const dy = targetY - enemy.y;
+  const distance = Math.hypot(dx, dy);
+  if (distance < 2) return;
+  const move = Math.min(enemy.speed * WANDER_SPEED_FACTOR * DT, distance);
+  enemy.x = clamp(enemy.x + (dx / distance) * move, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+  enemy.y = clamp(enemy.y + (dy / distance) * move, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
 }
 
 export function snapshot(room: RoomState): Snapshot {
@@ -390,6 +506,7 @@ export function snapshot(room: RoomState): Snapshot {
     enemies.push({
       id: e.id,
       kind: e.kind,
+      behavior: e.behavior,
       x: e.x,
       y: e.y,
       hp: e.hp,

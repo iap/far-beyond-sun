@@ -1,22 +1,17 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
-import { ATTACK_RANGE, TICK_HZ, type RoomInfo } from "@far-beyond-the-sun/engine";
+import { ATTACK_COOLDOWN_TICKS, ATTACK_RANGE, TICK_HZ, type RoomInfo } from "@far-beyond-the-sun/engine";
 import { RoomClient, type RoomSnapshot } from "./net";
 import { LocalPredictor, percentile } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
 import { Ui } from "./ui";
-import { objectiveFor, inBeacon } from "./objective";
-import { intentFor, isTextEntry, nextZoom, ownsSpace, shouldAttack } from "./controls";
+import { intentFor, isTextEntry, nextZoom } from "./controls";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
-const params = new URLSearchParams(location.search);
-const debugEnabled = params.has("debug");
-/** Without prediction the local hero renders from the snapshot: measure the real latency. */
-const noPredict = params.has("nopredict");
-/** Every window listener this module adds; hot reload aborts them all. */
-const teardown = new AbortController();
 
 const platform = createPlatform();
+/** Every window/canvas listener this module adds; hot reload aborts them all. */
+const teardown = new AbortController();
 // Start the handshake now (identity arrives during load) but never block the
 // first frame on it: the adapter subscribes synchronously, then resolves.
 void platform.init();
@@ -26,21 +21,22 @@ void platform.init();
 let renderer: ArenaRenderer | undefined;
 const keyboard = new Keyboard(window, document);
 // Virtual stick on the game view: touch or mouse drag, no hardware needed.
-const stick = new PointerStick(canvas, window, document);
+// A click or a held button (no drag) swings; a drag is movement instead.
+const stick = new PointerStick(canvas, window, document, () => swing(performance.now()));
 const gamepad = new GamepadInput();
 const predictor = new LocalPredictor();
+/** ?nopredict draws the local hero from snapshots only: the input-to-visual measurement mode (kill criterion 2). */
+const noPredict = new URLSearchParams(location.search).has("nopredict");
 let predictorRoomId: string | undefined;
 let me: string | undefined;
 let characterName = "";
+let characterBaseName = "";
+let characterLevel = 0;
 let status = "";
 let room: RoomInfo | undefined;
 let entered = false;
 /** The newest authoritative snapshot: attack targeting and the hp readout. */
 let last: RoomSnapshot | undefined;
-/** Input-to-visual samples (ms): send time of an acked input to the frame that renders it. */
-const latencySamples: number[] = [];
-/** Sent time of the newest acknowledged input, consumed by the next frame. */
-let pendingVisualAt: number | undefined;
 
 // WebGL has no fallback in three (r187 is WebGL2-only): a construction
 // failure must degrade to a readable note with the network alive, never
@@ -74,12 +70,13 @@ const ui = new Ui({
   play: () => {
     entered = true;
     ui.enterGame();
-    ui.setScreen(room?.kind === "activity" ? "activity" : "hub");
+    ui.setScreen(room?.kind === "area" ? "area" : "hub");
     syncHud();
   },
   retry: () => location.reload(),
   invite: (target) => client.sendGroup(target),
-  launch: (activity) => client.sendLaunch(activity),
+  enter: () => client.sendEnter(),
+  returnToHub: () => client.sendReturn(),
   accept: (from) => client.sendGroupAccept(from),
   decline: (from) => client.sendGroupDecline(from),
   chat: (text) => client.sendChat(text),
@@ -90,40 +87,27 @@ const ui = new Ui({
     lastSent = 0;
   },
   toggleHud: () => ui.toggleHud(),
-  dismissResult: () => {
-    // The server already returned the players to the hub; nothing to undo.
-  },
 });
 
-/**
- * Recompute the HUD from state; cheap no-ops when nothing changed. The clock
- * lives in the objective strip (top centre), not in the room label.
- */
+/** Recompute the two HUD fields from state; cheap no-ops when nothing changed. */
 function syncHud(): void {
-  const place = room?.kind === "activity" ? (room.activity ?? "Activity") : room ? "The Hub" : "connecting…";
+  const place = room?.kind === "area" ? "The Field" : room ? "The Hub" : "connecting…";
   ui.setIdentity(characterName || me || "", status ? `${place} · ${status}` : place);
-  const mine = last?.players.find((p) => p.id === me);
-  // Client-side only: whether the local hero stands in the beacon (spar).
-  const beaconState = inBeacon(mine, room?.beacon);
-  ui.setObjective(
-    objectiveFor({
-      activity: room?.activity,
-      endsAtTick: room?.endsAtTick,
-      tick: last?.tick,
-      hz: TICK_HZ,
-      inBeacon: beaconState,
-      enemies: last?.enemies ?? [],
-    }),
-  );
 }
 
 const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
   onWelcome(session, character) {
     me = session.playerId;
+    characterBaseName = character.name;
+    characterLevel = character.level;
     characterName = `${character.name} lv${character.level}`;
     status = "";
     predictor.reset();
     predictorRoomId = undefined;
+    // A new connection: the previous socket's latency sample describes a
+    // socket that no longer exists, and its send times can never be acked.
+    lastRtt = undefined;
+    sentAt.clear();
     renderer?.reset(); // never interpolate across a reconnect gap, same room or not
     const player = platform.player();
     ui.setTitleStatus(player.signedIn ? `@${player.handle ?? player.id ?? "player"}` : "connected", true);
@@ -135,21 +119,17 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     if (next.id !== predictorRoomId) {
       predictor.reset();
       predictorRoomId = next.id;
-      // A status belongs to the room that raised it: a transient 'error:
-      // bad_input' from a dungeon must not follow the player back to the hub.
-      // Fatal ones (protocol mismatch, a replaced session) end the socket, so
-      // no room change can arrive afterwards to clear them.
+      // A status belongs to the room that raised it: a transient error from
+      // the field must not follow the player back to the hub.
       status = "";
-      // The server resends this room's chat history on join; the last room's
-      // lines would otherwise sit above it.
-      ui.clearChat();
+      ui.clearChat(); // the server sends the new room's history on (re)join
     }
     renderer?.setRoom(next);
     renderer?.push(snapshot);
-    if (entered) ui.setScreen(next.kind === "activity" ? "activity" : "hub");
+    if (entered) ui.setScreen(next.kind === "area" ? "area" : "hub");
     ui.setTargets(next.players.filter((p) => p !== me));
-    ui.setInvites(next.invites, me);
     ui.setGroup(next.groups, me);
+    ui.setInvites(next.invites, me);
     ui.setHp(undefined); // the room message carries no ack; hp waits for a snapshot
     syncHud();
   },
@@ -170,7 +150,11 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
           // ?nopredict (the local hero is drawn from the snapshot there); with
           // prediction the hero already moved, so a sample would not be the
           // criterion's input-to-visual number.
-          if (noPredict) pendingVisualAt = sent;
+          // A snapshot that arrives while the tab is hidden must not arm a
+          // visual-latency sample: the next rendered frame would measure the
+          // hidden interval as input-to-visual latency. Leave it unarmed; a
+          // later visible snapshot arms a fresh sample.
+          if (noPredict && document.visibilityState === "visible") pendingVisualAt = sent;
           for (const seq of sentAt.keys()) if (seq <= snapshot.ack[me]) sentAt.delete(seq);
         }
       }
@@ -180,9 +164,12 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
   onChat(message) {
     ui.addChat(message, me);
   },
-  onResult(result) {
-    characterName = `${result.character.name} lv${result.character.level}`;
-    ui.showResult(result);
+  onXp(award) {
+    // The name carries the level, so a kill that levels up updates the HUD too.
+    const leveled = award.level > characterLevel;
+    characterLevel = award.level;
+    characterName = `${characterBaseName} lv${award.level}`;
+    ui.showXp(leveled ? `Level ${award.level}!` : `+${award.gained} xp`);
     syncHud();
   },
   onStatus(next) {
@@ -194,15 +181,22 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
 if (url) client.connect();
 ui.setTitleStatus(status || "connecting…", false);
 
-/** Attack, zoom and pause share one intent map (controls.ts). */
-let attackHeld = false;
-let lastAttackAt = Number.NEGATIVE_INFINITY;
+/** At most one swing per server cooldown, however fast the clicks or the hold. */
+let nextAttackAt = 0;
 
-/** One melee swing at the nearest enemy in range; the server decides if it lands. */
-function tryAttack(now: number): void {
-  if (!shouldAttack(attackHeld, now, lastAttackAt)) return;
+/** Swing if the cooldown allows and something is in range; a miss costs nothing. */
+function swing(now: number): void {
+  if (now < nextAttackAt) return;
+  if (strikeNearest()) nextAttackAt = now + (ATTACK_COOLDOWN_TICKS / TICK_HZ) * 1000;
+}
+
+/**
+ * One melee swing at the nearest enemy in range (a click, a held button, or
+ * moving): the server decides whether it lands. Returns whether it was sent.
+ */
+function strikeNearest(): boolean {
   const mine = last?.players.find((p) => p.id === me);
-  if (!mine) return;
+  if (!mine) return false;
   let target: string | undefined;
   let nearest = Number.POSITIVE_INFINITY;
   for (const enemy of last?.enemies ?? []) {
@@ -212,63 +206,52 @@ function tryAttack(now: number): void {
       target = enemy.id;
     }
   }
-  if (target === undefined || nearest > ATTACK_RANGE) return;
+  if (target === undefined || nearest > ATTACK_RANGE) return false;
   client.sendAttack(target);
-  lastAttackAt = now;
+  return true;
 }
 
+/** P toggles the pause dialog (Escape closes it natively through the dialog). */
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key.toLowerCase() !== "p" || event.repeat) return;
+    const focus = document.activeElement;
+    if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement) return;
+    event.preventDefault();
+    if (ui.isPauseOpen()) ui.closePause();
+    else {
+      ui.openPause();
+      releaseInput();
+    }
+  },
+  { signal: teardown.signal },
+);
+
+/** Wheel and +/- zoom the fitted camera (controls.ts clamps the factor). */
 function zoomBy(wheelDeltaY: number): void {
   renderer?.setZoom(nextZoom(renderer.zoomLevel(), wheelDeltaY));
 }
-
 window.addEventListener(
   "keydown",
   (event) => {
     const intent = intentFor(event.key);
-    if (!intent) return;
-    if (intent === "attack") {
-      if (ownsSpace(document.activeElement?.tagName)) return;
-      attackHeld = true; // held, not repeated: the frame loop polls it on the cooldown
-      event.preventDefault();
-      return;
-    }
-    if (event.repeat) return; // discrete intents fire once per press
-    if (intent === "zoomIn" || intent === "zoomOut") {
-      if (isTextEntry(document.activeElement?.tagName)) return;
-      zoomBy(intent === "zoomIn" ? -1 : 1);
-      event.preventDefault();
-    } else if (intent === "pause") {
-      if (isTextEntry(document.activeElement?.tagName)) return;
-      event.preventDefault();
-      if (ui.isPauseOpen()) ui.closePause();
-      else {
-        ui.openPause();
-        releaseInput();
-      }
-    }
-    // skill1-4 are reserved: the engine has one ability today.
+    if ((intent !== "zoomIn" && intent !== "zoomOut") || event.repeat) return;
+    if (isTextEntry(document.activeElement?.tagName)) return;
+    event.preventDefault();
+    zoomBy(intent === "zoomIn" ? -1 : 1);
   },
   { signal: teardown.signal },
 );
-window.addEventListener(
-  "keyup",
-  (event) => {
-    if (intentFor(event.key) === "attack") attackHeld = false;
+// A hidden tab renders no frames: a latency sample armed before hiding
+// would include background time on resume. Drop it like movement input.
+document.addEventListener(
+  "visibilitychange",
+  () => {
+    if (document.visibilityState === "hidden") pendingVisualAt = undefined;
   },
   { signal: teardown.signal },
 );
-// Mouse: hold left to attack, wheel to zoom. The stick is touch/pen only.
-canvas.addEventListener(
-  "pointerdown",
-  (event) => {
-    if (event.pointerType !== "mouse" || event.button !== 0) return;
-    attackHeld = true;
-  },
-  { signal: teardown.signal },
-);
-for (const type of ["pointerup", "pointercancel", "pointerleave"] as const) {
-  canvas.addEventListener(type, () => (attackHeld = false), { signal: teardown.signal });
-}
 canvas.addEventListener(
   "wheel",
   (event) => {
@@ -278,7 +261,25 @@ canvas.addEventListener(
   },
   { passive: false, signal: teardown.signal },
 );
-window.addEventListener("blur", () => (attackHeld = false), { signal: teardown.signal });
+
+/** Enter opens chat from play; a focused control or modal keeps the key. */
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key !== "Enter" || event.repeat) return;
+    // Already handled (chat's Enter-send preventDefaults and blurs): without
+    // this, the blur makes body the active element and focusChat() below
+    // would immediately re-focus the input the player just sent from.
+    if (event.defaultPrevented) return;
+    const focus = document.activeElement;
+    if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement || focus instanceof HTMLButtonElement) {
+      return;
+    }
+    if (ui.isModalOpen()) return;
+    if (ui.focusChat()) event.preventDefault();
+  },
+  { signal: teardown.signal },
+);
 
 let lastSent = 0;
 let lastDx = 0;
@@ -286,13 +287,16 @@ let lastDy = 0;
 /** Send time per input seq, to read the round-trip in ?debug (bounded). */
 const sentAt = new Map<number, number>();
 let lastRtt: number | undefined;
+/** ?nopredict input-to-visual samples (ms), and the send time awaiting its first drawn frame. */
+const latencySamples: number[] = [];
+let pendingVisualAt: number | undefined;
 
 /**
  * Stop at the source. The server keeps the last direction while we are paused
  * (tab-hidden is a pause), so without an explicit release the character walks
- * on unattended — scoring beacon ticks AFK. Send (0,0) and feed it to the
- * predictor like any other sent input; when it cannot be sent (reconnecting)
- * the predictor is still stopped locally.
+ * on unattended. Send (0,0) and feed it to the predictor like any other sent
+ * input; when it cannot be sent (reconnecting) the predictor is still
+ * stopped locally.
  */
 function releaseInput(): void {
   const now = performance.now();
@@ -301,7 +305,6 @@ function releaseInput(): void {
   if (!noPredict) predictor.stop(now);
   keyboard.clear();
   stick.release();
-  attackHeld = false;
   // On resume a still-held key resends once, cleanly.
   lastDx = 0;
   lastDy = 0;
@@ -324,6 +327,8 @@ const offMute = platform.onMute((muted) => {
   if (muted) syncHud();
 });
 
+const debugEnabled = new URLSearchParams(location.search).has("debug");
+
 let frameHandle = 0;
 let disposed = false;
 
@@ -337,13 +342,16 @@ function frame(now: number): void {
     // Any focused form control owns the keyboard: arrows in the target select
     // must not also move the character.
     const focus = document.activeElement;
-    const typing = isTextEntry(focus?.tagName);
-    // Priority: a held pointer stick, then a deflected gamepad, then keys.
+    const typing = focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement;
+    // A held attack button keeps swinging; it only becomes the movement stick
+    // once it is dragged, so holding it never freezes keyboard movement.
+    if (!paused && stick.holding()) swing(now);
+    const stickMoving = stick.active() && stick.dragged();
     const pad = gamepad.poll();
     const padActive = pad.dx !== 0 || pad.dy !== 0;
-    const dx = typing || paused ? 0 : stick.active() ? stick.dx() : padActive ? pad.dx : keyboard.dx();
-    const dy = typing || paused ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
-    const mineNow = last?.players.find((p) => p.id === me);
+    // Priority: a dragged pointer stick, then a deflected gamepad, then keys.
+    const dx = typing || paused ? 0 : stickMoving ? stick.dx() : padActive ? pad.dx : keyboard.dx();
+    const dy = typing || paused ? 0 : stickMoving ? stick.dy() : padActive ? pad.dy : keyboard.dy();
     if (!paused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
       const seq = client.sendInput(dx, dy);
       if (seq !== undefined) {
@@ -355,10 +363,10 @@ function frame(now: number): void {
       lastDx = dx;
       lastDy = dy;
     }
-    if (!paused) tryAttack(now);
     // In ?nopredict the local hero is drawn from the latest snapshot, not the
     // 100 ms interpolation target, so an acknowledged input is visible on the
     // next frame and the latency sample matches what the player saw.
+    const mineNow = last?.players.find((pl) => pl.id === me);
     renderer?.update(now, me, noPredict ? (mineNow ? { x: mineNow.x, y: mineNow.y } : undefined) : predictor.advance(now));
     if (pendingVisualAt !== undefined) {
       // A sample spanning a backgrounded tab is not a rendered wait.
@@ -374,13 +382,15 @@ function frame(now: number): void {
       const hp = mine ? ` · hp ${mine.hp}/${mine.maxHp}` : "";
       const player = platform.player();
       const who = player.signedIn ? (player.handle ?? player.id ?? "player") : "guest";
-      // Kill criterion 2: the rollback share is over FRAMES (20 Hz snapshots
-      // against rAF), and the latency p95 is the no-prediction branch.
-      const rb = predictor.stats();
-      const rbPct = rb.frames === 0 ? "0.0" : ((rb.rollbacks / rb.frames) * 100).toFixed(1);
+      const counts = predictor.counters;
+      const rollback =
+        counts.frames > 0
+          ? ` · rollback ${Math.round((counts.corrections / counts.frames) * 100)}% (${counts.corrections}/${counts.frames} frames, ${counts.reconciles} reconciles)`
+          : "";
       const latP95 = percentile(latencySamples, 0.95);
+      const latency = noPredict ? ` · lat p95 ${latP95 === undefined ? "--" : `${latP95.toFixed(0)}ms (${latencySamples.length})`}` : "";
       ui.setDebug(
-        `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view" : ""}${hostPaused ? " · host-paused" : ""}${lastRtt !== undefined ? ` · rtt ${lastRtt}ms` : ""}${noPredict ? " · nopredict" : ""} · rb ${rb.rollbacks}/${rb.frames} frames (${rbPct}%) · max rb ${rb.maxCorrection.toFixed(1)}u · lat p95 ${latP95 === undefined ? "--" : `${latP95.toFixed(0)}ms (${latencySamples.length})`}`,
+        `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view" : ""}${hostPaused ? " · host-paused" : ""}${lastRtt !== undefined ? ` · rtt ${lastRtt}ms` : ""}${rollback}${latency}`,
       );
     }
   } catch (error) {
@@ -392,8 +402,8 @@ frameHandle = requestAnimationFrame(frame);
 const onResize = (): void => renderer?.resize(canvas);
 window.addEventListener("resize", onResize, { signal: teardown.signal });
 
-// Hot reload replaces this module: stop the loop and release every listener,
-// socket and GPU resource instead of leaking one set per reload.
+// Hot reload replaces this module: release the socket and GPU resources
+// instead of leaking one set per reload.
 import.meta.hot?.dispose(() => {
   disposed = true;
   cancelAnimationFrame(frameHandle);

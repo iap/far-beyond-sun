@@ -110,6 +110,73 @@ describe("createPlatform with a fake og", () => {
     expect(og.ready).toHaveBeenCalledTimes(1);
   });
 
+  it("rebinds subscriptions when the host injects a runtime after init", async () => {
+    // Regression: init() bound the first runtime once; a late-injected
+    // globalThis.og was read by per-call methods but its identity/pause/mute
+    // subscriptions were never bound, leaving the client a guest.
+    const a = fakeOg(GUEST);
+    (globalThis as { og?: unknown }).og = a;
+    const platform = createPlatform();
+    await platform.init();
+    expect(platform.player()).toEqual(GUEST);
+
+    const b = fakeOg(ADA);
+    (globalThis as { og?: unknown }).og = b;
+    await platform.init(); // second init sees the swapped runtime and rebinds
+    expect(b.init).toHaveBeenCalledTimes(1);
+    expect(platform.player()).toEqual(ADA);
+
+    const seen: OpenGamePlayer[] = [];
+    platform.onPlayerChange((player) => seen.push(player));
+    b.emitPlayer({ ...ADA, handle: "ada2" });
+    expect(seen.at(-1)?.handle).toBe("ada2");
+
+    platform.ready();
+    platform.ready();
+    expect(b.ready).toHaveBeenCalledTimes(1); // forwarded once, to the live runtime
+    expect(a.ready).toHaveBeenCalledTimes(0);
+  });
+
+  it("rebinds lazily on ready()/player() when the runtime is injected after init", async () => {
+    // The shipped client calls init() once. A host injecting og afterwards
+    // must still be bound by the per-frame ready()/player() hot paths.
+    const a = fakeOg(GUEST);
+    (globalThis as { og?: unknown }).og = a;
+    const platform = createPlatform();
+    await platform.init();
+    expect(platform.player()).toEqual(GUEST);
+
+    const b = fakeOg(ADA);
+    (globalThis as { og?: unknown }).og = b;
+    // No second init() call: detection happens on the hot paths.
+    expect(platform.player()).toEqual(ADA);
+    platform.ready();
+    expect(b.ready).toHaveBeenCalledTimes(1);
+    expect(a.ready).toHaveBeenCalledTimes(0);
+  });
+
+  it("ignores events from the previous runtime after a swap", async () => {
+    const a = fakeOg(ADA);
+    (globalThis as { og?: unknown }).og = a;
+    const platform = createPlatform();
+    await platform.init();
+    expect(platform.player()).toEqual(ADA);
+
+    const b = fakeOg(GUEST);
+    (globalThis as { og?: unknown }).og = b;
+    await platform.init();
+    expect(platform.player()).toEqual(GUEST);
+
+    // The old runtime's listeners were unsubscribed AND guarded: its events
+    // can no longer replace identity, pause, or mute after the switch.
+    a.emitPlayer({ ...ADA, handle: "stale" });
+    a.emitPause(true);
+    a.emitMute(true);
+    expect(platform.player()).toEqual(GUEST);
+    expect(platform.paused()).toBe(false);
+    expect(platform.muted()).toBe(false);
+  });
+
   it("tracks player changes, including a signed-in account with no handle", async () => {
     const og = fakeOg();
     const platform = createPlatform(og as unknown as OpenGameRuntime);
@@ -207,6 +274,23 @@ describe("createPlatform with a fake og", () => {
       throw new Error("no page");
     });
     expect(platform.inviteLink("ABCD12")).toBeUndefined();
+  });
+});
+
+describe("late runtime injection", () => {
+  it("resolves the runtime per call, so a global injected after createPlatform is seen", async () => {
+    const platform = createPlatform(); // no global yet: the bundled SDK answers
+    (globalThis as { og?: unknown }).og = fakeOg(); // injected afterwards
+    await platform.init();
+    expect(platform.player().handle).toBe("ada");
+  });
+
+  it("createPlatform(null) stays offline even when a global exists", async () => {
+    (globalThis as { og?: unknown }).og = fakeOg();
+    const offline = createPlatform(null);
+    expect(offline.available).toBe(false);
+    await offline.init();
+    expect(offline.player()).toEqual(GUEST);
   });
 });
 

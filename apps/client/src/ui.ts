@@ -4,23 +4,41 @@
  * intents below are the only things UI events can ask for.
  */
 import type { PlayerId } from "@far-beyond-the-sun/engine";
-import type { ActivityResult, ChatMessage } from "./net";
-import type { ObjectiveLine } from "./objective";
+import type { ChatMessage } from "./net";
 
 export interface UiIntents {
   play(): void;
   retry(): void;
   invite(target: string): void;
-  launch(activity: "spar" | "dungeon"): void;
+  enter(): void;
+  returnToHub(): void;
   accept(from: PlayerId): void;
   decline(from: PlayerId): void;
   chat(text: string): void;
   resume(): void;
   toggleHud(): void;
-  dismissResult(): void;
 }
 
-export type Screen = "title" | "hub" | "activity";
+export type Screen = "title" | "hub" | "area";
+
+/** Bound the scrollback: the server keeps 50 lines, the UI a few more for live traffic. */
+export const CHAT_LOG_LINES = 80;
+
+/** Who to print before a chat line: your own messages read as "you". */
+export function chatAuthor(from: PlayerId, me: PlayerId | undefined): string {
+  return from === me ? "you" : from;
+}
+
+/** The group you are in, named by its other members; undefined when you are not grouped. */
+export function groupLabel(groups: PlayerId[][], me: PlayerId | undefined): string | undefined {
+  if (!me) return undefined;
+  for (const group of groups) {
+    if (!group.includes(me)) continue;
+    const others = group.filter((id) => id !== me).sort();
+    return others.length > 0 ? `Group: ${others.join(", ")}` : undefined;
+  }
+  return undefined;
+}
 
 const qs = <T extends Element>(selector: string): T => document.querySelector<T>(selector)!;
 
@@ -48,12 +66,6 @@ function saveHudSetting(hud: boolean): void {
   }
 }
 
-/** m:ss, fixed width so the HUD never shifts. */
-export function formatClock(seconds: number): string {
-  const whole = Math.max(0, Math.ceil(seconds));
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-}
-
 /**
  * Failures a retry could fix and Play must never bypass: the server dead-ends
  * the connection on these, so "the world answered" is not permission to enter.
@@ -61,9 +73,6 @@ export function formatClock(seconds: number): string {
 export function isFatalStatus(text: string): boolean {
   return text === "protocol mismatch" || text.startsWith("error:") || text.startsWith("misconfigured");
 }
-
-/** Lines kept in the log; the server's history it resends on join is 50 lines. */
-const CHAT_LINES = 50;
 
 export class Ui {
   private readonly title = qs<HTMLElement>("#title");
@@ -77,27 +86,25 @@ export class Ui {
   private readonly hpFill = qs<HTMLElement>("#hp-fill");
   private readonly hpText = qs<HTMLElement>("#hp-text");
   private readonly bar = qs<HTMLElement>("#bar");
+  private readonly areaBar = qs<HTMLElement>("#area-bar");
+  private readonly xpToast = qs<HTMLElement>("#xp-toast");
   private readonly invites = qs<HTMLOListElement>("#invites");
   private readonly target = qs<HTMLSelectElement>("#target");
   private readonly groupButton = qs<HTMLButtonElement>("#group");
   private readonly groupInfo = qs<HTMLElement>("#group-info");
-  private readonly objective = qs<HTMLElement>("#hud-objective");
-  private readonly objectiveMode = qs<HTMLElement>("#objective-mode");
-  private readonly objectiveClock = qs<HTMLElement>("#objective-clock");
-  private readonly objectiveDetail = qs<HTMLElement>("#objective-detail");
+  private readonly pause = qs<HTMLDialogElement>("#pause");
+  private readonly debug = qs<HTMLElement>("#debug");
   private readonly chat = qs<HTMLElement>("#chat");
   private readonly chatLog = qs<HTMLOListElement>("#chat-log");
   private readonly chatForm = qs<HTMLFormElement>("#chat-form");
   private readonly chatInput = qs<HTMLInputElement>("#chat-input");
-  private readonly result = qs<HTMLDialogElement>("#result");
-  private readonly pause = qs<HTMLDialogElement>("#pause");
-  private readonly debug = qs<HTMLElement>("#debug");
 
   private screen: Screen = "title";
   private hudVisible = loadHudSetting();
   private lastTitle = "";
   private lastWhere = "";
-  private groupText = "";
+  private xpTimer?: ReturnType<typeof setTimeout>;
+
   /** Every DOM listener this Ui owns; dispose aborts them all at once. */
   private readonly listeners = new AbortController();
 
@@ -112,53 +119,53 @@ export class Ui {
       },
       { signal },
     );
-    qs<HTMLButtonElement>("#launch").addEventListener("click", () => this.intents.launch("spar"), { signal });
-    qs<HTMLButtonElement>("#launch-dungeon").addEventListener("click", () => this.intents.launch("dungeon"), { signal });
-    // Enter in the chat field sends; the form submit covers browsers that do
-    // implicit submission without a submit button.
+    qs<HTMLButtonElement>("#enter-area").addEventListener("click", () => this.intents.enter(), { signal });
+    qs<HTMLButtonElement>("#leave-area").addEventListener("click", () => this.intents.returnToHub(), { signal });
+    qs<HTMLButtonElement>("#resume").addEventListener("click", () => this.intents.resume(), { signal });
+    qs<HTMLButtonElement>("#hud-toggle").addEventListener("click", () => this.intents.toggleHud(), { signal });
     this.chatForm.addEventListener(
       "submit",
       (event) => {
         event.preventDefault();
-        this.sendChat();
+        const text = this.chatInput.value.trim();
+        if (!text) return;
+        this.intents.chat(text);
+        this.chatInput.value = "";
+        this.chatInput.blur(); // hand the keyboard back to movement
       },
       { signal },
     );
     this.chatInput.addEventListener(
       "keydown",
       (event) => {
-        if (event.key !== "Enter") return;
-        event.preventDefault();
-        this.sendChat();
+        if (event.key === "Escape") this.chatInput.blur();
+        // Enter sends here too (the fake-DOM form never submits, and some
+        // browsers fire keydown without a submit): preventDefault stops the
+        // form's own submit from sending the same line twice.
+        if (event.key === "Enter") {
+          event.preventDefault();
+          this.sendChat();
+        }
       },
       { signal },
     );
-    qs<HTMLButtonElement>("#continue").addEventListener(
-      "click",
-      () => {
-        this.result.close();
-        this.intents.dismissResult();
-      },
-      { signal },
-    );
-    qs<HTMLButtonElement>("#resume").addEventListener("click", () => this.intents.resume(), { signal });
-    qs<HTMLButtonElement>("#hud-toggle").addEventListener("click", () => this.intents.toggleHud(), { signal });
     // Escape closes a dialog natively; route the consequences through the intents.
     this.pause.addEventListener("close", () => this.intents.resume(), { signal });
-    this.result.addEventListener("close", () => this.intents.dismissResult(), { signal });
     this.applyHud();
   }
 
-  /** Hot reload / teardown: removing every listener this instance added. */
+  /** Stop listening (hot reload, teardown): an aborted listener is removed by the browser. */
   dispose(): void {
     this.listeners.abort();
   }
 
+  /** One chat line from the field: trimmed, cleared, and keyboard handed back. */
   private sendChat(): void {
     const text = this.chatInput.value.trim();
     if (!text) return;
     this.intents.chat(text);
     this.chatInput.value = "";
+    this.chatInput.blur(); // hand the keyboard back to movement
   }
 
   /** Connection status under the title; Play lights up once the world answers. */
@@ -177,7 +184,6 @@ export class Ui {
     // state must not steal focus back from wherever the player put it.
     if (wasBlocked && !blocked) this.playButton.focus();
   }
-
   /** Leave the title; the world underneath becomes interactive (caller sets the screen). */
   enterGame(): void {
     this.title.hidden = true;
@@ -188,12 +194,12 @@ export class Ui {
     this.screen = screen;
     this.title.hidden = screen !== "title";
     this.bar.hidden = screen !== "hub" || !this.hudVisible;
+    this.areaBar.hidden = screen !== "area" || !this.hudVisible;
     this.invites.hidden = screen !== "hub" || !this.hudVisible || this.invites.childElementCount === 0;
     this.hud.hidden = screen === "title" || !this.hudVisible;
-    // Chat is the hub's (and the activity's) voice; the title has none.
     this.chat.hidden = screen === "title" || !this.hudVisible;
-    this.applyGroup();
-    if (screen !== "activity") this.hp.hidden = true;
+    if (screen !== "area") this.hp.hidden = true;
+    else if (this.hudVisible) this.setHpText(this.hpText.textContent ?? "");
   }
 
   setIdentity(who: string, place: string): void {
@@ -206,7 +212,7 @@ export class Ui {
 
   /** Fraction read at a glance: meter fill, colour band, and the number. */
   setHp(hp: { hp: number; maxHp: number } | undefined): void {
-    if (!hp || this.screen !== "activity" || !this.hudVisible) {
+    if (!hp || this.screen !== "area" || !this.hudVisible) {
       this.hp.hidden = true;
       return;
     }
@@ -233,6 +239,13 @@ export class Ui {
     this.groupButton.disabled = ids.length === 0;
   }
 
+  /** Who you are grouped with, so an accepted invite is visible before entering. */
+  setGroup(groups: PlayerId[][], me: PlayerId | undefined): void {
+    const label = groupLabel(groups, me);
+    this.groupInfo.hidden = label === undefined;
+    this.groupInfo.textContent = label ?? "";
+  }
+
   setInvites(invites: Array<{ from: PlayerId; to: PlayerId }>, me: PlayerId | undefined): void {
     const mine = invites.filter((invite) => invite.to === me);
     this.invites.replaceChildren(
@@ -255,58 +268,51 @@ export class Ui {
     this.invites.hidden = this.screen !== "hub" || !this.hudVisible || mine.length === 0;
   }
 
-  /**
-   * The group the local player is in, from RoomInfo.groups (member id lists).
-   * Empty or a group of one hides the field: there is nothing to show.
-   */
-  setGroup(groups: PlayerId[][], me: PlayerId | undefined): void {
-    const mine = me === undefined ? undefined : groups.find((group) => group.includes(me));
-    this.groupText = mine && mine.length > 1 ? `Group: ${mine.join(", ")}` : "";
-    this.groupInfo.textContent = this.groupText;
-    this.applyGroup();
+  /** Append one chat line, keeping a bounded scrollback and the view pinned if it was at the bottom. */
+  addChat(message: ChatMessage, me: PlayerId | undefined): void {
+    const atBottom = this.chatLog.scrollHeight - this.chatLog.scrollTop - this.chatLog.clientHeight < 24;
+    const row = document.createElement("li");
+    if (message.from === me) row.dataset.self = "true";
+    const author = document.createElement("span");
+    author.className = "from";
+    author.textContent = chatAuthor(message.from, me);
+    const text = document.createElement("span");
+    text.textContent = message.text; // never innerHTML: chat is untrusted input
+    row.append(author, text);
+    this.chatLog.append(row);
+    while (this.chatLog.childElementCount > CHAT_LOG_LINES) this.chatLog.firstElementChild?.remove();
+    if (atBottom) this.chatLog.scrollTop = this.chatLog.scrollHeight;
   }
 
-  private applyGroup(): void {
-    this.groupInfo.hidden = this.groupText === "" || this.screen !== "hub" || !this.hudVisible;
-  }
-
-  /**
-   * The activity objective strip (top centre): mode, clock and detail from the
-   * pure formatter. Writes are guarded so the polite detail region stays quiet
-   * except on real changes; the clock is a timer, not a live region.
-   */
-  setObjective(line: ObjectiveLine | undefined): void {
-    this.objective.hidden = line === undefined;
-    if (!line) return;
-    if (this.objectiveMode.textContent !== line.mode) this.objectiveMode.textContent = line.mode;
-    if (this.objectiveClock.textContent !== line.clock) this.objectiveClock.textContent = line.clock;
-    if (this.objectiveDetail.textContent !== line.detail) this.objectiveDetail.textContent = line.detail;
-  }
-
-  /** Append one line of server chat. The text is untrusted: textContent, never markup. */
-  addChat(message: ChatMessage, me?: PlayerId): void {
-    const line = document.createElement("li");
-    line.textContent = `${message.from}: ${message.text}`;
-    if (message.from === me) line.dataset.self = "true";
-    this.chatLog.append(line);
-    while (this.chatLog.childElementCount > CHAT_LINES) this.chatLog.firstElementChild?.remove();
-    this.chatLog.scrollTop = this.chatLog.scrollHeight;
-  }
-
-  /** A new room resends its own history; lines from the last one would be a lie. */
   clearChat(): void {
     this.chatLog.replaceChildren();
   }
 
-  showResult(result: ActivityResult): void {
-    this.result.dataset.won = String(result.won);
-    qs<HTMLElement>("#result-title").textContent = result.won ? "Victory" : "Defeat";
-    qs<HTMLElement>("#result-detail").textContent = `${result.activity} · score ${result.score} · +${result.xp} xp · level ${result.character.level}`;
-    if (!this.result.open) this.result.showModal();
+  /** True while a modal owns the keyboard, so global shortcuts stay out of it. */
+  isModalOpen(): boolean {
+    return this.pause.open;
+  }
+
+  /** Focus the chat field if it is on screen; false lets the caller leave the key alone. */
+  focusChat(): boolean {
+    if (this.chat.hidden) return false;
+    this.chatInput.focus();
+    return true;
+  }
+
+  /** A short xp note above the hp bar; the next award replaces it. */
+  showXp(text: string): void {
+    this.xpToast.textContent = text;
+    // Rewards respect the saved HUD setting, like every other HUD element.
+    this.xpToast.hidden = !this.hudVisible;
+    if (this.xpTimer !== undefined) clearTimeout(this.xpTimer);
+    this.xpTimer = setTimeout(() => {
+      this.xpToast.hidden = true;
+    }, 1500);
   }
 
   openPause(): void {
-    if (this.result.open || this.pause.open) return;
+    if (this.pause.open) return;
     this.pause.showModal();
   }
 
@@ -327,6 +333,7 @@ export class Ui {
 
   private applyHud(): void {
     qs<HTMLButtonElement>("#hud-toggle").textContent = `HUD: ${this.hudVisible ? "on" : "off"}`;
+    if (!this.hudVisible) this.xpToast.hidden = true; // toggling HUD off hides a visible toast too
     this.setScreen(this.screen);
   }
 

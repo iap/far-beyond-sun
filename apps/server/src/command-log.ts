@@ -1,6 +1,15 @@
-import { SIM_VERSION, TICK_HZ, type PlayerId, type RoomId, type RoomState } from "@far-beyond-the-sun/engine";
+import { SIM_VERSION, TICK_HZ, type EnemyState, type PlayerId, type RoomId, type RoomState } from "@far-beyond-the-sun/engine";
 
-export const LOG_VERSION = 2;
+/**
+ * v2: rotated checkpoint segments (`base`).
+ * v3: `activity_created` carries the enemies the activity spawned, so replay
+ *     rebuilds an activity room instead of only its outcome.
+ * v4: the field area: `spawn` (a creature returned) replays, `kill` (xp award)
+ *     and `enter` (hub -> area) are audit-only, and the round events
+ *     (`activity_result`, `launch`) are gone.
+ * v5: enemies carry their pending flee (the struck-creature reaction).
+ */
+export const LOG_VERSION = 6; // v6: power events (reconciled)
 /** Tag of the simulation that produced a log; replay refuses anything else. */
 export const SIM_TAG = `mmorpg-room-sim-${SIM_VERSION}`;
 export const DEFAULT_MAX_EVENTS = 1_000_000;
@@ -14,32 +23,26 @@ export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 /**
  * One applied command in a room. Rejected input is not recorded.
  *
- * `join`/`leave`/`input`/`power` are the world commands replay re-executes.
- * `activity_created`/`activity_result` make activity outcomes (scores,
- * winner, xp awards) reproducible from the log. `chat`/`group`/`launch`
- * and friends are recorded for audit only — replay does not rebuild social
- * state from them, and the docs must not claim otherwise.
+ * `join`/`leave`/`input`/`attack` are the world commands replay re-executes;
+ * `activity_created` and `spawn` add enemies to the world, so replay rebuilds
+ * the field from them. `chat`/`group`/`enter`/`kill` are recorded for audit
+ * only - replay does not rebuild social state or xp from them, and the docs
+ * must not claim otherwise.
  */
 export type LogInput =
   | { tick: number; type: "join"; player: PlayerId }
   | { tick: number; type: "leave"; player: PlayerId }
   | { tick: number; type: "input"; player: PlayerId; seq: number; dx: number; dy: number }
-  | { tick: number; type: "power"; player: PlayerId; maxHp: number; damage: number }
   | { tick: number; type: "attack"; player: PlayerId; target: string }
-  | { tick: number; type: "activity_created"; activity: string; endsAtTick: number }
-  | {
-      tick: number;
-      type: "activity_result";
-      activity: string;
-      winner: PlayerId | null;
-      scores: Record<PlayerId, number>;
-      xp: Record<PlayerId, number>;
-    }
+  | { tick: number; type: "power"; player: PlayerId; maxHp: number; damage: number }
+  | { tick: number; type: "activity_created"; activity: string; enemies?: LogBaseEnemy[] }
+  | { tick: number; type: "spawn"; enemy: LogBaseEnemy }
+  | { tick: number; type: "kill"; player: PlayerId; enemy: string; xp: number }
   | { tick: number; type: "chat"; player: PlayerId; text: string }
   | { tick: number; type: "group"; player: PlayerId; with: PlayerId }
   | { tick: number; type: "group_accept"; player: PlayerId; from: PlayerId }
   | { tick: number; type: "group_decline"; player: PlayerId; from: PlayerId }
-  | { tick: number; type: "launch"; player: PlayerId; activity: string; target: RoomId };
+  | { tick: number; type: "enter"; player: PlayerId; target: RoomId };
 
 export type LogEvent = LogInput & { index: number };
 
@@ -62,6 +65,9 @@ export interface LogBasePlayer {
 export interface LogBaseEnemy {
   id: string;
   kind: string;
+  behavior: "passive" | "hostile";
+  homeX: number;
+  homeY: number;
   x: number;
   y: number;
   hp: number;
@@ -72,6 +78,7 @@ export interface LogBaseEnemy {
   attackRange: number;
   attackCooldownTicks: number;
   lastAttackTick: number;
+  fleeUntil?: number;
   strikeAtTick?: number;
   strikeX?: number;
   strikeY?: number;
@@ -116,6 +123,31 @@ export function createCommandLog(
   return { v: LOG_VERSION, simVersion, tickHz, events: [], base: { tick: 0, nextSlot: 0, players: [] }, rotations: 0, maxEvents, maxBytes, bytes: 0 };
 }
 
+/** One enemy's full state as the log stores it (checkpoint or field spawn). */
+export function logEnemy(e: EnemyState): LogBaseEnemy {
+  return {
+    id: e.id,
+    kind: e.kind,
+    behavior: e.behavior,
+    homeX: e.homeX,
+    homeY: e.homeY,
+    x: e.x,
+    y: e.y,
+    hp: e.hp,
+    maxHp: e.maxHp,
+    speed: e.speed,
+    damage: e.damage,
+    aggroRadius: e.aggroRadius,
+    attackRange: e.attackRange,
+    attackCooldownTicks: e.attackCooldownTicks,
+    lastAttackTick: e.lastAttackTick,
+    ...(e.fleeUntil !== undefined ? { fleeUntil: e.fleeUntil } : {}),
+    ...(e.strikeAtTick !== undefined ? { strikeAtTick: e.strikeAtTick } : {}),
+    ...(e.strikeX !== undefined ? { strikeX: e.strikeX } : {}),
+    ...(e.strikeY !== undefined ? { strikeY: e.strikeY } : {}),
+  };
+}
+
 /**
  * Approximate serialized size of one event: a fixed overhead for the field
  * names and punctuation, plus each string's length (the dominant cost) and a
@@ -149,12 +181,17 @@ export function record(log: CommandLog, input: LogInput): void {
 }
 
 /**
- * The checkpoint describing `world` right now: every player and enemy with the
- * fields replay rebuilds them from, plus the tick and next spawn slot. Genesis
- * logs and rotated logs both seed their base through this one function so the
- * two shapes cannot drift.
+ * Fold everything up to the world's current tick into the checkpoint and drop
+ * those events, keeping only events at or after the checkpoint tick (events
+ * recorded at tick T apply after tick T's broadcast, so they belong to the
+ * new segment). Callers must invoke this at a tick boundary — after the
+ * broadcast for `world.tick`, before anything else records at that tick —
+ * which is where the server's tick loop calls it.
+ *
+ * Returns false (and changes nothing) while the log is below its bound.
  */
-export function checkpointOf(world: RoomState): LogBase {
+export function rotateCommandLog(log: CommandLog, world: RoomState): boolean {
+  if (log.events.length < log.maxEvents && log.bytes < log.maxBytes) return false;
   const players: LogBasePlayer[] = [...world.players.values()]
     .map((p) => ({
       id: p.id,
@@ -170,41 +207,8 @@ export function checkpointOf(world: RoomState): LogBase {
       ...(p.respawnAtTick !== undefined ? { respawnAtTick: p.respawnAtTick } : {}),
     }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const enemies: LogBaseEnemy[] = [...world.enemies.values()]
-    .map((e) => ({
-      id: e.id,
-      kind: e.kind,
-      x: e.x,
-      y: e.y,
-      hp: e.hp,
-      maxHp: e.maxHp,
-      speed: e.speed,
-      damage: e.damage,
-      aggroRadius: e.aggroRadius,
-      attackRange: e.attackRange,
-      attackCooldownTicks: e.attackCooldownTicks,
-      lastAttackTick: e.lastAttackTick,
-      ...(e.strikeAtTick !== undefined ? { strikeAtTick: e.strikeAtTick } : {}),
-      ...(e.strikeX !== undefined ? { strikeX: e.strikeX } : {}),
-      ...(e.strikeY !== undefined ? { strikeY: e.strikeY } : {}),
-    }))
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { tick: world.tick, nextSlot: world.nextSlot, players, enemies };
-}
-
-/**
- * Fold everything up to the world's current tick into the checkpoint and drop
- * those events, keeping only events at or after the checkpoint tick (events
- * recorded at tick T apply after tick T's broadcast, so they belong to the
- * new segment). Callers must invoke this at a tick boundary — after the
- * broadcast for `world.tick`, before anything else records at that tick —
- * which is where the server's tick loop calls it.
- *
- * Returns false (and changes nothing) while the log is below its bound.
- */
-export function rotateCommandLog(log: CommandLog, world: RoomState): boolean {
-  if (log.events.length < log.maxEvents && log.bytes < log.maxBytes) return false;
-  log.base = checkpointOf(world);
+  const enemies: LogBaseEnemy[] = [...world.enemies.values()].map(logEnemy).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  log.base = { tick: world.tick, nextSlot: world.nextSlot, players, enemies };
   log.events = log.events.filter((e) => e.tick >= world.tick).map((e, index) => ({ ...e, index }));
   // Recompute exactly from what is kept: the running estimate is approximate.
   log.bytes = log.events.reduce((sum, e) => sum + eventWeight(e), 0);

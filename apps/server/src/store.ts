@@ -13,11 +13,11 @@
  * the caller saves it back.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Character, CharacterId, Session } from "@far-beyond-the-sun/engine";
 
-export type IdKind = "player" | "character" | "activity" | "group";
+export type IdKind = "player" | "character";
 
 /** A persisted session. `token` is always blank: the hash is the key. */
 export interface StoredSession {
@@ -253,7 +253,161 @@ function createLockFile(lockPath: string): void {
   }
 }
 
+/** Whether the process named in a lock file still exists (EPERM means it does, we just cannot signal it). */
+function isLockOwnerAlive(content: string | undefined): boolean {
+  // First line only: the takeover pid file carries a second ownership-token line.
+  const pid = Number((content ?? "").split("\n")[0].trim());
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (probe) {
+    return (probe as { code?: string }).code === "EPERM";
+  }
+}
+
+/**
+ * Takeover mutex: stale-lock takeover renames the lock path away, which
+ * briefly leaves it vacant -- a fresh writer could claim the vacancy while
+ * the original (just-refreshed, live) owner's lock sits in our claim file,
+ * giving two writers. Serializing every acquisition (fresh create AND
+ * takeover) under an mkdir mutex closes that window: mkdir is the atomic
+ * test-and-set, and no contender can be inside the rename window at once.
+ * A mutex left by a crashed holder is taken over when its pid is dead.
+ */
+interface TakeoverMutex {
+  dir: string;
+  /** Inode captured at mkdir: detects our directory being renamed away and recreated by a takeover. */
+  ino: number;
+  /** Random ownership token written beside the pid: detects another holder's recreated directory. */
+  token: string;
+}
+
+function ownsMutex(mutex: TakeoverMutex): boolean {
+  try {
+    if (statSync(mutex.dir).ino !== mutex.ino) return false;
+  } catch {
+    return false;
+  }
+  const content = readLock(`${mutex.dir}/pid`);
+  return content !== undefined && content.split("\n")[1]?.trim() === mutex.token;
+}
+
+function acquireTakeoverMutex(lockPath: string): TakeoverMutex {
+  const mutex = `${lockPath}.takeover`;
+  const pidPath = `${mutex}/pid`;
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try {
+      mkdirSync(mutex);
+    } catch (error) {
+      if ((error as { code?: string }).code !== "EEXIST") throw error;
+      const holder = readLock(pidPath);
+      // A pidless mutex is a crashed holder ONLY once it is old: a live
+      // contender mkdirs and writes its pid in the next statement, so a
+      // fresh empty dir is in-flight, not abandoned. Older than the grace
+      // with still no pid means the writer died (or failed) mid-create.
+      let abandoned = false;
+      if (holder !== undefined) {
+        abandoned = !isLockOwnerAlive(holder);
+      } else {
+        try {
+          abandoned = Date.now() - statSync(mutex).mtimeMs > 1000;
+        } catch (statError) {
+          // The holder released the mutex between our mkdir failure and the
+          // stat: nothing is abandoned, just retry the acquisition.
+          if ((statError as { code?: string }).code !== "ENOENT") throw statError;
+          continue;
+        }
+      }
+      if (abandoned) {
+        // Stale mutex from a crashed holder: claim it by renaming away
+        // (exactly one contender wins the rename), then retry mkdir.
+        const claim = `${mutex}.stale.${process.pid}.${randomUUID()}`;
+        try {
+          renameSync(mutex, claim);
+          rmSync(claim, { recursive: true, force: true });
+        } catch (renameError) {
+          if ((renameError as { code?: string }).code !== "ENOENT") throw renameError;
+        }
+        continue;
+      }
+      if (Date.now() > deadline) throw new Error(`timed out waiting for the store lock takeover mutex ${mutex}`);
+      // Brief sync-tool wait: acquisition is startup-only and synchronous.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      continue;
+    }
+    const mine: TakeoverMutex = { dir: mutex, ino: statSync(mutex).ino, token: randomUUID() };
+    try {
+      // Exclusive create: if a contender recreated this directory and already
+      // published its pid, we must not overwrite theirs.
+      writeFileSync(pidPath, `${process.pid}\n${mine.token}\n`, { flag: "wx" });
+    } catch (error) {
+      if (!ownsMutexDir(mutex, mine.ino)) {
+        // Our directory was taken over mid-creation: theirs now, not ours to remove.
+        throw new Error(`store lock takeover mutex ${mutex} ownership lost during creation; refusing to continue`);
+      }
+      // A failed exclusive write can leave a partial pid file behind. Remove
+      // it before rmdir: a parseable pid would make later starters treat the
+      // failed creator as a live owner and block on a mutex nobody holds.
+      try {
+        unlinkSync(pidPath);
+      } catch {
+        // Already gone.
+      }
+      try {
+        rmdirSync(mutex);
+      } catch {
+        // Already gone.
+      }
+      throw error;
+    }
+    // Verify ownership before entering the locked section: if we were paused
+    // after mkdir and a contender took the directory over (rename + recreate),
+    // our inode/token no longer match and we must fail closed, not proceed
+    // as a second holder inside the other contender's mutex.
+    if (!ownsMutex(mine)) {
+      throw new Error(`store lock takeover mutex ${mutex} ownership lost during creation; refusing to continue`);
+    }
+    return mine;
+  }
+}
+
+function ownsMutexDir(dir: string, ino: number): boolean {
+  try {
+    return statSync(dir).ino === ino;
+  } catch {
+    return false;
+  }
+}
+
+function releaseTakeoverMutex(mutex: TakeoverMutex): void {
+  // Release only a mutex that is still ours: a recreated directory belongs
+  // to its new holder, and removing it would defeat the single-writer lock.
+  if (!ownsMutex(mutex)) return;
+  try {
+    unlinkSync(`${mutex.dir}/pid`);
+  } catch {
+    // Already gone.
+  }
+  try {
+    rmdirSync(mutex.dir);
+  } catch {
+    // Already gone.
+  }
+}
+
 function acquireStoreLock(path: string): string | undefined {
+  if (path === ":memory:") return undefined;
+  const mutex = acquireTakeoverMutex(`${path}.lock`);
+  try {
+    return acquireStoreLockLocked(path);
+  } finally {
+    releaseTakeoverMutex(mutex);
+  }
+}
+
+function acquireStoreLockLocked(path: string): string | undefined {
   if (path === ":memory:") return undefined;
   const lockPath = `${path}.lock`;
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -266,16 +420,7 @@ function acquireStoreLock(path: string): string | undefined {
     const content = readLock(lockPath);
     if (content === undefined) continue; // released between our attempts: retry
     const pid = Number(content.trim());
-    let alive = false;
-    if (Number.isInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, 0);
-        alive = true;
-      } catch (probe) {
-        alive = (probe as { code?: string }).code === "EPERM";
-      }
-    }
-    if (alive) throw new Error(`store file ${path} is already in use by process ${pid} (one writer only, ADR 0003)`);
+    if (isLockOwnerAlive(content)) throw new Error(`store file ${path} is already in use by process ${pid} (one writer only, ADR 0003)`);
     // Stale lock from a dead process. Claim it by renaming it away: only one
     // competitor's rename can succeed, the losers see ENOENT and retry.
     const claim = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
@@ -289,10 +434,18 @@ function acquireStoreLock(path: string): string | undefined {
     if (claimed !== content) {
       // The lock changed between our read and the rename: we did not claim
       // what we judged stale, so put it back best-effort and retry.
+      let restored = true;
       try {
         linkSync(claim, lockPath);
-      } catch {
-        // Another lock already took the path; dropping ours cannot leak one.
+      } catch (error) {
+        if ((error as { code?: string }).code !== "EEXIST") throw error;
+        restored = false;
+      }
+      if (!restored && isLockOwnerAlive(claimed)) {
+        // A competitor holds the path and the lock we renamed away belongs to
+        // a live process: unlinking the claim would destroy that owner's only
+        // lock while it keeps writing. Fail closed and keep the claim.
+        throw new Error(`store lock ${lockPath} changed hands during takeover; refusing to continue`);
       }
     }
     try {

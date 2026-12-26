@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ARENA, PLAYER_RADIUS, SPEED } from "@far-beyond-the-sun/engine";
-import { LocalPredictor, ROLLBACK_EPSILON, integrate, percentile } from "../src/predict";
+import { LocalPredictor, ROLLBACK_EPSILON, VISIBLE_ROLLBACK, integrate, percentile } from "../src/predict";
 
 describe("integrate", () => {
   it("moves at engine speed and clamps inside the arena", () => {
@@ -86,6 +86,37 @@ describe("LocalPredictor", () => {
     expect(p.advance(100)).toBeUndefined();
     p.onSnapshot(500, 500, 0, 200);
     expect(p.advance(300)).toEqual({ x: 500, y: 500 }); // direction was cleared too
+  });
+
+  it("counts visible corrections against advanced frames, not snapshots", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0); // no prediction yet: not counted
+    expect(p.counters.frames).toBe(0);
+    p.onSent(1, 1, 0, 10);
+    p.advance(110); // predicted 100 + 22 (100 ms at engine speed)
+    p.advance(120); // two rendered frames so far
+    expect(p.counters.frames).toBe(2);
+    p.onSnapshot(150, 100, 1, 200); // everything acked: snaps forward, a visible correction
+    expect(p.counters.reconciles).toBe(1);
+    expect(p.counters.corrections).toBe(1);
+    expect(p.counters.frames).toBe(2);
+    // Same-time comparison: expected at t=200 is 100 + SPEED*0.19 (the
+    // prediction advanced to the snapshot's arrival), so the correction is
+    // 150 - 141.8, not the distance from the last drawn frame.
+    expect(p.counters.lastCorrection).toBeCloseTo(150 - (100 + SPEED * 0.19));
+    expect(p.counters.lastCorrection).toBeGreaterThan(VISIBLE_ROLLBACK);
+
+    p.onSent(2, 0, 0, 200); // direction released after the correction
+    p.advance(300); // the correction frame and after are new frames too
+    p.onSnapshot(150, 100, 1, 300); // direction was released: no correction
+    expect(p.counters.frames).toBe(3);
+    expect(p.counters.reconciles).toBe(2);
+    expect(p.counters.corrections).toBe(1);
+    expect(p.counters.lastCorrection).toBe(0);
+
+    p.reset(); // the counters are for the session, not one room
+    expect(p.counters.frames).toBe(3);
+    expect(p.counters.reconciles).toBe(2);
   });
 
   it("counts one reconciliation and no rollback when the snapshot matches the prediction", () => {

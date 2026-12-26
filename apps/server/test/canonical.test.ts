@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { EnemySnapshot, Snapshot } from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "../src/canonical";
 
-const enemy = (maxHp: number): EnemySnapshot => ({ id: "e_1", kind: "husk", x: 10, y: 20, hp: 30, maxHp });
+const enemy = (maxHp: number): EnemySnapshot => ({ id: "e_1", kind: "husk", behavior: "hostile", x: 10, y: 20, hp: 30, maxHp });
 const snap = (enemies: EnemySnapshot[]): Snapshot => ({ tick: 1, players: [], enemies });
 
 describe("hashSnapshot", () => {

@@ -8,28 +8,16 @@ import {
   setPlayerPower,
   snapshot,
   stepRoom,
-  type PlayerId,
+  type EnemyState,
 } from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "./canonical";
-import { LOG_VERSION, SIM_TAG, type CommandLog, type LogEvent } from "./command-log";
-
-/** One completed activity, as recorded by its created/result event pair. */
-export interface ActivityOutcome {
-  activity: string;
-  /** Absent when rotation dropped the created event before the result. */
-  endsAtTick?: number;
-  winner: PlayerId | null;
-  scores: Record<PlayerId, number>;
-  xp: Record<PlayerId, number>;
-}
+import { LOG_VERSION, SIM_TAG, type CommandLog, type LogBaseEnemy, type LogEvent } from "./command-log";
 
 export interface ReplayResult {
   /** Hash of the state right after each step, i.e. exactly what the server broadcast at that tick. */
   broadcastHashes: Map<number, string>;
   /** Hash of the final state, including commands applied at the final tick. */
   finalHash: string;
-  /** Completed activities in the retained segment, in result-event order. */
-  activities: ActivityOutcome[];
 }
 
 /**
@@ -38,9 +26,9 @@ export interface ReplayResult {
  *
  * Events recorded at tick T were applied after the broadcast for T and before
  * the step to T+1, so replay applies them in that same order. World commands
- * (`join`/`leave`/`input`/`power`) are re-executed; `activity_result` outcomes are
- * reproduced from the recorded created/result pair; `chat`/group/`launch`
- * events are audit-only and do not affect world state. The log is
+ * (`join`/`leave`/`input`/`attack`) are re-executed, and the field's enemies
+ * are rebuilt from `activity_created` and `spawn` events; `chat`/group/`enter`/
+ * `kill` events are audit-only and do not affect world state. The log is
  * tick-indexed: wall-clock pacing and catch-up steps are deliberately not
  * reproduced. Broadcast hashes cover the ticks after the checkpoint, which
  * for a rotated log is the segment the server still holds.
@@ -85,35 +73,7 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
     if (baseIds.has(p.id)) throw new Error(`command log base has a duplicate player id ${p.id}`);
     baseIds.add(p.id);
   }
-  const baseEnemies = log.base.enemies ?? [];
-  const enemyIds = new Set<string>();
-  for (const e of baseEnemies) {
-    if (
-      !e ||
-      typeof e.id !== "string" ||
-      e.id.length === 0 ||
-      typeof e.kind !== "string" ||
-      ![
-        e.x,
-        e.y,
-        e.hp,
-        e.maxHp,
-        e.speed,
-        e.damage,
-        e.aggroRadius,
-        e.attackRange,
-        e.attackCooldownTicks,
-        e.lastAttackTick,
-        e.strikeAtTick ?? 0,
-        e.strikeX ?? 0,
-        e.strikeY ?? 0,
-      ].every((n) => typeof n === "number" && Number.isFinite(n))
-    ) {
-      throw new Error(`command log base has an invalid enemy ${JSON.stringify(e)}`);
-    }
-    if (enemyIds.has(e.id)) throw new Error(`command log base has a duplicate enemy id ${e.id}`);
-    enemyIds.add(e.id);
-  }
+  const baseEnemies = checkEnemies(log.base.enemies ?? [], "command log base");
   if (log.events.some((e) => e.tick < log.base.tick)) throw new Error("command log segment starts before its checkpoint");
   let previousTick = log.base.tick;
   for (const event of log.events) {
@@ -124,6 +84,8 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
     if (event.tick > finalTick) {
       throw new Error(`command log event at tick ${event.tick} is beyond final tick ${finalTick}`);
     }
+    if (event.type === "activity_created" && event.enemies) checkEnemies(event.enemies, `command log activity_created event at tick ${event.tick}`);
+    if (event.type === "spawn") checkEnemies([event.enemy], `command log spawn event at tick ${event.tick}`);
     previousTick = event.tick;
   }
 
@@ -146,25 +108,7 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
     });
     room.nextSlot = Math.max(room.nextSlot, p.slot + 1); // a respawn after the checkpoint keeps its spawn point
   }
-  for (const e of baseEnemies) {
-    room.enemies.set(e.id, {
-      id: e.id,
-      kind: e.kind,
-      x: e.x,
-      y: e.y,
-      hp: e.hp,
-      maxHp: e.maxHp,
-      speed: e.speed,
-      damage: e.damage,
-      aggroRadius: e.aggroRadius,
-      attackRange: e.attackRange,
-      attackCooldownTicks: e.attackCooldownTicks,
-      lastAttackTick: e.lastAttackTick,
-      ...(e.strikeAtTick !== undefined ? { strikeAtTick: e.strikeAtTick } : {}),
-      ...(e.strikeX !== undefined ? { strikeX: e.strikeX } : {}),
-      ...(e.strikeY !== undefined ? { strikeY: e.strikeY } : {}),
-    });
-  }
+  for (const e of baseEnemies) room.enemies.set(e.id, enemyState(e));
   const broadcastHashes = new Map<number, string>();
   let cursor = 0;
 
@@ -182,29 +126,7 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
   }
   applyAt(finalTick);
 
-  return { broadcastHashes, finalHash: hashSnapshot(snapshot(room)), activities: activityOutcomes(log) };
-}
-
-/** Pair each result event with the earliest unmatched created event of the same activity. */
-function activityOutcomes(log: CommandLog): ActivityOutcome[] {
-  const pending: Array<{ activity: string; endsAtTick: number }> = [];
-  const outcomes: ActivityOutcome[] = [];
-  for (const event of log.events) {
-    if (event.type === "activity_created") {
-      pending.push({ activity: event.activity, endsAtTick: event.endsAtTick });
-    } else if (event.type === "activity_result") {
-      const index = pending.findIndex((c) => c.activity === event.activity);
-      const created = index >= 0 ? pending.splice(index, 1)[0] : undefined;
-      outcomes.push({
-        activity: event.activity,
-        ...(created ? { endsAtTick: created.endsAtTick } : {}),
-        winner: event.winner,
-        scores: { ...event.scores },
-        xp: { ...event.xp },
-      });
-    }
-  }
-  return outcomes;
+  return { broadcastHashes, finalHash: hashSnapshot(snapshot(room)) };
 }
 
 function apply(room: ReturnType<typeof createRoom>, event: LogEvent): void {
@@ -213,5 +135,79 @@ function apply(room: ReturnType<typeof createRoom>, event: LogEvent): void {
   else if (event.type === "input") setDirection(room, event.player, event.dx, event.dy);
   else if (event.type === "power") setPlayerPower(room, event.player, { maxHp: event.maxHp, damage: event.damage });
   else if (event.type === "attack") attack(room, event.player, event.target);
-  // activity_*, chat, group*, launch: audit-only, no world effect to replay.
+  else if (event.type === "activity_created") {
+    // Rebuild what the content spawned (idempotent, like spawnEnemy): the
+    // enemies then live through the same deterministic step as live ones.
+    for (const e of event.enemies ?? []) if (!room.enemies.has(e.id)) room.enemies.set(e.id, enemyState(e));
+  } else if (event.type === "spawn") {
+    // A respawned creature returns at its spawn point, exactly as recorded.
+    if (!room.enemies.has(event.enemy.id)) room.enemies.set(event.enemy.id, enemyState(event.enemy));
+  }
+  // kill, chat, group*, enter: audit-only, no world effect to replay.
+}
+
+/** The full enemy state a log stores, back in the engine's shape. */
+function enemyState(e: LogBaseEnemy): EnemyState {
+  return {
+    id: e.id,
+    kind: e.kind,
+    behavior: e.behavior,
+    homeX: e.homeX,
+    homeY: e.homeY,
+    x: e.x,
+    y: e.y,
+    hp: e.hp,
+    maxHp: e.maxHp,
+    speed: e.speed,
+    damage: e.damage,
+    aggroRadius: e.aggroRadius,
+    attackRange: e.attackRange,
+    attackCooldownTicks: e.attackCooldownTicks,
+    lastAttackTick: e.lastAttackTick,
+    ...(e.fleeUntil !== undefined ? { fleeUntil: e.fleeUntil } : {}),
+    ...(e.strikeAtTick !== undefined ? { strikeAtTick: e.strikeAtTick } : {}),
+    ...(e.strikeX !== undefined ? { strikeX: e.strikeX } : {}),
+    ...(e.strikeY !== undefined ? { strikeY: e.strikeY } : {}),
+  };
+}
+
+/**
+ * Validate one logged enemy list (a checkpoint's, an area's spawns, or one
+ * respawn) before any of it is replayed: a malformed enemy must fail loudly,
+ * never poison the room with NaN positions.
+ */
+function checkEnemies(enemies: LogBaseEnemy[], where: string): LogBaseEnemy[] {
+  const ids = new Set<string>();
+  for (const e of enemies) {
+    if (
+      !e ||
+      typeof e.id !== "string" ||
+      e.id.length === 0 ||
+      typeof e.kind !== "string" ||
+      (e.behavior !== "passive" && e.behavior !== "hostile") ||
+      ![
+        e.homeX,
+        e.homeY,
+        e.x,
+        e.y,
+        e.hp,
+        e.maxHp,
+        e.speed,
+        e.damage,
+        e.aggroRadius,
+        e.attackRange,
+        e.attackCooldownTicks,
+        e.lastAttackTick,
+        e.fleeUntil ?? 0,
+        e.strikeAtTick ?? 0,
+        e.strikeX ?? 0,
+        e.strikeY ?? 0,
+      ].every((n) => typeof n === "number" && Number.isFinite(n))
+    ) {
+      throw new Error(`${where} has an invalid enemy ${JSON.stringify(e)}`);
+    }
+    if (ids.has(e.id)) throw new Error(`${where} has a duplicate enemy id ${e.id}`);
+    ids.add(e.id);
+  }
+  return enemies;
 }

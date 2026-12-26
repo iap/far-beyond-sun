@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, utimesSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import { CHARACTER_VERSION, InMemoryStore, SqliteStore, hashToken, type Store } 
  * the store's first claim-rename, so a test can act as the competitor that
  * refreshed the lock between this process's stale read and its takeover.
  */
-const lockHooks: { beforeRename?: () => void } = {};
+const lockHooks: { beforeRename?: () => void; beforeLink?: (to: string) => void; beforePidWrite?: (pidPath: string) => void } = {};
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -21,6 +21,14 @@ vi.mock("node:fs", async (importOriginal) => {
       lockHooks.beforeRename?.();
       lockHooks.beforeRename = undefined;
       return actual.renameSync(from, to);
+    },
+    linkSync: (from: string, to: string) => {
+      lockHooks.beforeLink?.(to);
+      return actual.linkSync(from, to);
+    },
+    writeFileSync: (path: unknown, data: unknown, options?: unknown) => {
+      if (typeof path === "string" && path.endsWith(".takeover/pid")) lockHooks.beforePidWrite?.(path);
+      return (actual.writeFileSync as (p: unknown, d: unknown, o?: unknown) => void)(path, data, options);
     },
   };
 });
@@ -50,8 +58,6 @@ function exerciseStore(make: () => Store): void {
     expect(store.nextId("player")).toBe(1);
     expect(store.nextId("player")).toBe(2);
     expect(store.nextId("character")).toBe(1);
-    expect(store.nextId("activity")).toBe(1);
-    expect(store.nextId("group")).toBe(1);
     store.close();
   });
 
@@ -353,5 +359,104 @@ describe("SqliteStore", () => {
     // The loser never unlinked the competitor's live lock.
     expect(readFileSync(lockPath, "utf8").trim()).toBe(String(process.pid));
     unlinkSync(lockPath);
+  });
+
+  it("fails closed instead of deleting a live lock when a third writer takes the path during restore", () => {
+    const file = path();
+    const lockPath = `${file}.lock`;
+    writeFileSync(lockPath, "999999\n"); // stale: no such process
+    // Interleaving: the lock is refreshed by a live competitor before the
+    // claim-rename, and a third writer acquires the vacant path before the
+    // restore link. The restore now fails with EEXIST.
+    lockHooks.beforeRename = () => writeFileSync(lockPath, `${process.pid}\n`);
+    lockHooks.beforeLink = (to) => {
+      if (to !== lockPath || existsSync(lockPath)) return;
+      writeFileSync(lockPath, "999998\n");
+      lockHooks.beforeLink = undefined;
+    };
+    try {
+      expect(() => new SqliteStore(file)).toThrow(/changed hands/);
+    } finally {
+      lockHooks.beforeRename = undefined;
+      lockHooks.beforeLink = undefined;
+    }
+    // The live owner's claimed lock was preserved (not unlinked) and the
+    // third writer's lock is untouched.
+    expect(readFileSync(lockPath, "utf8").trim()).toBe("999998");
+    const claims = readdirSync(join(file, "..")).filter((name) => name.includes(".stale."));
+    expect(claims).toHaveLength(1);
+    unlinkSync(lockPath);
+    unlinkSync(join(file, "..", claims[0]));
+  });
+
+  it("takes over a takeover mutex left by a crashed process and releases it", () => {
+    const file = path();
+    const mutex = `${file}.lock.takeover`;
+    mkdirSync(mutex);
+    writeFileSync(`${mutex}/pid`, "999999\n"); // crashed holder: no such process
+    const store = new SqliteStore(file); // must not deadlock on the stale mutex
+    expect(store).toBeDefined();
+    expect(existsSync(mutex)).toBe(false); // released after acquisition
+    store.close();
+  });
+  it("recovers a pidless takeover mutex abandoned by a crashed creator", () => {
+    // Crash between mkdir and the pid write leaves an empty mutex dir. A
+    // FRESH empty dir is a live contender mid-create (pid write is the next
+    // statement), so only an old pidless dir counts as abandoned.
+    const file = path();
+    const mutex = `${file}.lock.takeover`;
+    mkdirSync(mutex);
+    const longAgo = new Date(Date.now() - 60_000);
+    utimesSync(mutex, longAgo, longAgo);
+    const store = new SqliteStore(file); // would time out after 5s before the fix
+    expect(existsSync(mutex)).toBe(false);
+    store.close();
+  });
+  it("removes a takeover mutex left with a partial pid file when the pid write fails", () => {
+    // Qodo: a failed exclusive pid write can leave a parseable pid behind;
+    // rmdir on a non-empty directory would then keep a dead creator's mutex
+    // and block the next starter. Clean the pid before removing the directory.
+    const file = path();
+    const mutex = `${file}.lock.takeover`;
+    lockHooks.beforePidWrite = (pidPath) => {
+      lockHooks.beforePidWrite = undefined; // once, before re-entrant writes
+      const dir = pidPath.slice(0, -"/pid".length);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(pidPath, `${process.pid}\n`); // parseable, looks owned by this process
+      throw new Error("simulated pid write failure");
+    };
+    try {
+      expect(() => new SqliteStore(file)).toThrow(/simulated pid write failure/);
+    } finally {
+      lockHooks.beforePidWrite = undefined;
+    }
+    expect(existsSync(mutex)).toBe(false);
+    const store = new SqliteStore(file); // must recover, not block on the stale mutex
+    expect(store).toBeDefined();
+    store.close();
+  });
+
+  it("fails closed when a contender takes the takeover mutex during creation", () => {
+    // Creator pauses after mkdir; a contender renames its directory away and
+    // recreates it (the >1s pidless path). The creator's inode+token verify
+    // must reject the recreated directory instead of entering as a second
+    // holder, and must not remove the contender's mutex on the way out.
+    const file = path();
+    const mutex = `${file}.lock.takeover`;
+    lockHooks.beforePidWrite = (pidPath) => {
+      lockHooks.beforePidWrite = undefined; // once, and before re-entrant writes
+      const dir = pidPath.slice(0, -"/pid".length);
+      renameSync(dir, `${dir}.stolen`);
+      mkdirSync(dir);
+      writeFileSync(pidPath, "999999\nother-token\n");
+    };
+    try {
+      expect(() => new SqliteStore(file)).toThrow(/ownership lost/);
+    } finally {
+      lockHooks.beforePidWrite = undefined;
+    }
+    expect(readFileSync(`${mutex}/pid`, "utf8")).toContain("999999");
+    rmSync(mutex, { recursive: true, force: true });
+    rmSync(`${mutex}.stolen`, { recursive: true, force: true });
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { pickSnapshot, type RenderSnapshot } from "../src/renderer";
+import { AREA_CONTENT } from "@far-beyond-the-sun/engine";
+import { MAX_ENEMIES, pickSnapshot, type RenderSnapshot } from "../src/renderer";
 
 const snap = (receivedAt: number, tick = 0): RenderSnapshot => ({ tick, players: [], enemies: [], receivedAt });
 
@@ -61,5 +62,13 @@ describe("pickSnapshot interpolation pair", () => {
     const b = snap(100);
     const { alpha } = pickSnapshot([a, b], 100);
     expect(alpha).toBe(1);
+  });
+});
+
+describe("enemy instance capacity", () => {
+  it("covers every creature the field can spawn at once", () => {
+    // Regression: the cap was 16 while AREA_CONTENT spawned 21, so the last
+    // five creatures were simulated and targetable but never drawn.
+    expect(AREA_CONTENT.spawns.length).toBeLessThanOrEqual(MAX_ENEMIES);
   });
 });

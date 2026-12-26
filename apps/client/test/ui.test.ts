@@ -1,18 +1,38 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { formatClock, isFatalStatus, Ui } from "../src/ui";
+import { chatAuthor, groupLabel, isFatalStatus, Ui } from "../src/ui";
 
-describe("formatClock", () => {
-  it("formats m:ss with a fixed two-digit second", () => {
-    expect(formatClock(0)).toBe("0:00");
-    expect(formatClock(9)).toBe("0:09");
-    expect(formatClock(84)).toBe("1:24");
-    expect(formatClock(599.2)).toBe("10:00"); // ceil: the last partial second shows
-    expect(formatClock(3599)).toBe("59:59");
+describe("chatAuthor", () => {
+  it("marks your own lines and leaves other players' ids alone", () => {
+    expect(chatAuthor("p_2", "p_1")).toBe("p_2");
+    expect(chatAuthor("p_1", "p_1")).toBe("you");
+    expect(chatAuthor("p_1", undefined)).toBe("p_1");
+  });
+});
+
+describe("groupLabel", () => {
+  it("names your group by its other members, sorted", () => {
+    expect(groupLabel([["bot_1", "p_1"]], "p_1")).toBe("Group: bot_1");
+    expect(groupLabel([["p_2", "p_1", "bot_1"]], "p_1")).toBe("Group: bot_1, p_2");
   });
 
-  it("never shows negative time", () => {
-    expect(formatClock(-5)).toBe("0:00");
+  it("is undefined when you are not grouped", () => {
+    expect(groupLabel([], "p_1")).toBeUndefined();
+    expect(groupLabel([["bot_1", "p_2"]], "p_1")).toBeUndefined();
+    expect(groupLabel([["p_1"]], "p_1")).toBeUndefined(); // a group of one is no group
+    expect(groupLabel([["bot_1", "p_1"]], undefined)).toBeUndefined();
+  });
+
+  it("finds the one group that holds you among several", () => {
+    expect(
+      groupLabel(
+        [
+          ["p_2", "p_3"],
+          ["bot_1", "p_1"],
+        ],
+        "p_1",
+      ),
+    ).toBe("Group: bot_1");
   });
 });
 
@@ -126,13 +146,13 @@ function makeIntents() {
     play: vi.fn<() => void>(),
     retry: vi.fn<() => void>(),
     invite: vi.fn<(target: string) => void>(),
-    launch: vi.fn<(activity: "spar" | "dungeon") => void>(),
+    enter: vi.fn<() => void>(),
+    returnToHub: vi.fn<() => void>(),
     accept: vi.fn<(from: string) => void>(),
     decline: vi.fn<(from: string) => void>(),
     chat: vi.fn<(text: string) => void>(),
     resume: vi.fn<() => void>(),
     toggleHud: vi.fn<() => void>(),
-    dismissResult: vi.fn<() => void>(),
   };
 }
 
@@ -148,11 +168,11 @@ afterEach(() => {
 });
 
 describe("hub chat", () => {
-  it("shows in the hub and activity, never on the title", () => {
+  it("shows in the hub and the field, never on the title", () => {
     expect(el("chat").hidden).toBe(true); // constructed on the title screen
     ui.setScreen("hub");
     expect(el("chat").hidden).toBe(false);
-    ui.setScreen("activity");
+    ui.setScreen("area");
     expect(el("chat").hidden).toBe(false);
     ui.setScreen("title");
     expect(el("chat").hidden).toBe(true);
@@ -174,8 +194,12 @@ describe("hub chat", () => {
   it("renders a server line as text, never as markup", () => {
     ui.addChat({ from: "p_2", text: "<img src=x onerror=alert(1)>", tick: 1 }, "p_1");
     const line = el("chat-log").children[0];
-    expect(line.textContent).toBe("p_2: <img src=x onerror=alert(1)>");
-    expect(line.children).toHaveLength(0); // textContent created no elements
+    // The field line builds author/text spans (styled .from author); the fake
+    // textContent field does not concat children, so assert the spans: the
+    // payload is a text node value, never parsed markup.
+    expect(line.children[0].textContent).toBe("p_2");
+    expect(line.children[1].textContent).toBe("<img src=x onerror=alert(1)>");
+    expect(line.children).toHaveLength(2); // two spans, both text-only: no element was parsed from the payload
     expect(line.dataset.self).toBeUndefined();
   });
 
@@ -185,9 +209,9 @@ describe("hub chat", () => {
   });
 
   it("keeps only the newest lines", () => {
-    for (let i = 0; i < 55; i += 1) ui.addChat({ from: "p_1", text: `line ${i}`, tick: i }, "p_1");
-    expect(el("chat-log").childElementCount).toBe(50);
-    expect(el("chat-log").firstElementChild?.textContent).toBe("p_1: line 5");
+    for (let i = 0; i < 85; i += 1) ui.addChat({ from: "p_1", text: `line ${i}`, tick: i }, "p_1");
+    expect(el("chat-log").childElementCount).toBe(80); // HEAD CHAT_LOG_LINES (the field line keeps a taller scrollback than the activity line's 50)
+    expect(el("chat-log").firstElementChild?.children[1].textContent).toBe("line 5"); // spans: [author, text]
   });
 
   it("clears the log for a new room", () => {
@@ -202,7 +226,7 @@ describe("group roster", () => {
     ui.setScreen("hub");
     ui.setGroup([["p_3"], ["p_1", "p_2"]], "p_2");
     expect(el("group-info").hidden).toBe(false);
-    expect(el("group-info").textContent).toBe("Group: p_1, p_2");
+    expect(el("group-info").textContent).toBe("Group: p_1"); // HEAD groupLabel names the OTHER members (its pure tests pin this)
   });
 
   it("clears when the group disbands", () => {
@@ -214,38 +238,43 @@ describe("group roster", () => {
     expect(el("group-info").textContent).toBe("");
   });
 
-  it("stays hidden for a player who is not grouped, and outside the hub", () => {
+  it("stays hidden for a player who is not grouped, and is carried by the hub bar outside the hub", () => {
     ui.setScreen("hub");
     ui.setGroup([["p_1", "p_2"]], "p_3");
     expect(el("group-info").hidden).toBe(true);
     ui.setGroup([["p_1", "p_2"]], "p_1");
     expect(el("group-info").hidden).toBe(false);
-    ui.setScreen("activity");
-    expect(el("group-info").hidden).toBe(true);
-  });
-});
-
-describe("objective strip", () => {
-  it("renders the formatted line and hides it when there is none", () => {
-    ui.setObjective({ mode: "Spar", clock: "1:24", detail: "Hold the beacon · holding" });
-    expect(el("hud-objective").hidden).toBe(false);
-    expect(el("objective-mode").textContent).toBe("Spar");
-    expect(el("objective-clock").textContent).toBe("1:24");
-    expect(el("objective-detail").textContent).toBe("Hold the beacon · holding");
-    ui.setObjective(undefined);
-    expect(el("hud-objective").hidden).toBe(true);
+    ui.setScreen("area");
+    // HEAD: the label itself stays set (the group follows you into the field),
+    // but the hub bar that carries it is hidden off the hub screen.
+    expect(el("group-info").hidden).toBe(false);
+    expect(el("bar").hidden).toBe(true);
   });
 });
 
 describe("health meter", () => {
   it("exposes the value as a progressbar, not a live region", () => {
-    ui.setScreen("activity");
+    ui.setScreen("area");
     ui.setHp({ hp: 60, maxHp: 120 });
     expect(el("hp").hidden).toBe(false);
     expect(el("hp").attributes["aria-valuemax"]).toBe("120");
     expect(el("hp").attributes["aria-valuenow"]).toBe("60");
     expect(el("hp").attributes["aria-valuetext"]).toBe("60 of 120 health");
     expect(el("hp-text").textContent).toBe("60 / 120");
+  });
+});
+
+describe("xp toast and the HUD setting", () => {
+  it("suppresses toasts while HUD is off and hides a visible toast when toggled off", () => {
+    ui.showXp("+25 xp");
+    expect(el("xp-toast").hidden).toBe(false); // HUD defaults on
+    ui.toggleHud(); // off
+    expect(el("xp-toast").hidden).toBe(true);
+    ui.showXp("+25 xp");
+    expect(el("xp-toast").hidden).toBe(true); // suppressed while off
+    ui.toggleHud(); // on again
+    ui.showXp("+25 xp");
+    expect(el("xp-toast").hidden).toBe(false);
   });
 });
 
