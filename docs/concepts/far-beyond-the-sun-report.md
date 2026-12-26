@@ -120,3 +120,25 @@ timeline 16, character sheet 22), plus typecheck, format and build.
    shaped this pass (creature variety, flee-on-hit, clustered spawns with
    props, landmarks, level bands) are the backlog; the playtest decides which
    of them the field is missing.
+
+## Reconciliation addendum (2026-12-26)
+
+The field line and master were merged (branch `feat/reconcile-field-master`,
+merge parents `a793982` + `afea790`, plus four ports from
+`origin/fix/merged-pr-findings`). Wire/engine versions moved to
+`PROTOCOL_VERSION` 8, `SIM_VERSION` 12, `LOG_VERSION` 6: enemy snapshots
+carry both `behavior` and `maxHp`; character power is a replayed `power`
+event; older-curve levels are reconciled, never dropped
+(`reconcileProgress`); body separation converges over bounded passes and
+clamps by each body's own radius; the store lock fails closed on a
+contested takeover; room chat replays on enter/return. The activity
+(`spar`/`dungeon`) model and its separate slice-1 template are gone --
+this report is the slice's single evidence home.
+
+Measured on the reconciled tree (Intel i5-5350U, macOS 12.7.6, Node
+v24.13.1, same machine as above): `npm test` -- 275 pass, 0 fail
+(server 78, engine 48, client 95, opengame 12, timeline 19, character
+sheet 23), plus build, typecheck, format, timeline and character-sheet
+checks. Metrics 1 and 3 and kill criteria 1-2 remain **not measured**:
+nothing here is a claim about fun, and the next step is still the
+two-tester playtest above.
