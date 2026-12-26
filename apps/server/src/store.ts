@@ -288,7 +288,19 @@ function acquireTakeoverMutex(lockPath: string): string {
       // contender mkdirs and writes its pid in the next statement, so a
       // fresh empty dir is in-flight, not abandoned. Older than the grace
       // with still no pid means the writer died (or failed) mid-create.
-      const abandoned = holder !== undefined ? !isLockOwnerAlive(holder) : Date.now() - statSync(mutex).mtimeMs > 1000;
+      let abandoned = false;
+      if (holder !== undefined) {
+        abandoned = !isLockOwnerAlive(holder);
+      } else {
+        try {
+          abandoned = Date.now() - statSync(mutex).mtimeMs > 1000;
+        } catch (statError) {
+          // The holder released the mutex between our mkdir failure and the
+          // stat: nothing is abandoned, just retry the acquisition.
+          if ((statError as { code?: string }).code !== "ENOENT") throw statError;
+          continue;
+        }
+      }
       if (abandoned) {
         // Stale mutex from a crashed holder: claim it by renaming away
         // (exactly one contender wins the rename), then retry mkdir.
