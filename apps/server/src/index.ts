@@ -462,21 +462,27 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const rec = sessionByPlayer.get(playerId);
     if (!rec) return;
     let character: Character | undefined;
+    let leveledUp = false;
+    let missing = false;
     // Bounded retry: the killing blow already removed the creature, so one
     // transient store failure must not silently eat the award. The store
     // transaction rolls back as a whole, so retrying cannot double-credit.
     let lastError: unknown;
-    for (let attempt = 0; attempt < 3 && character === undefined; attempt++) {
+    for (let attempt = 0; attempt < 3 && character === undefined && !missing; attempt++) {
       try {
         character = store.transaction(() => {
           const character = store.loadCharacter(rec.session.characterId);
-          if (!character) return undefined;
+          if (!character) {
+            missing = true; // retrying cannot conjure a character: stop
+            return undefined;
+          }
           // A level earned under an older curve is not lost when xp is awarded.
           const progress = reconcileProgress(character.xp, character.level);
           character.xp = progress.xp;
           character.level = progress.level;
           character.stats = progress.stats;
           character.xp += kind.xp;
+          leveledUp = levelFor(character.xp) !== progress.level;
           character.level = levelFor(character.xp);
           character.stats = statsForLevel(character.level); // level changes real power
           store.saveCharacter(character);
@@ -494,10 +500,14 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
     if (!character) return;
     rec.stats = character.stats;
-    // The field can run indefinitely, so a level-up must change combat power
-    // HERE, not only on the next room move/reconnect. applyPower also logs
-    // the power event, so replay reproduces the new damage from this tick.
-    applyPower(room, rec);
+    if (leveledUp) {
+      // The field can run indefinitely, so a level-up must change combat power
+      // HERE, not only on the next room move/reconnect. applyPower also logs
+      // the power event, so replay reproduces the new damage from this tick.
+      // Gated on the level actually changing: applyPower full-heals via
+      // setPlayerPower, and an ordinary kill must not heal at all.
+      applyPower(room, rec);
+    }
     record(room.log, { tick: room.world.tick, type: "kill", player: playerId, enemy: enemy.id, xp: kind.xp });
     const ws = socketsByPlayer.get(playerId);
     if (ws) send(ws, { v: PROTOCOL_VERSION, t: "xp", gained: kind.xp, xp: character.xp, level: character.level });

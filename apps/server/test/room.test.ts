@@ -709,6 +709,62 @@ describe("mmorpg room prototype", () => {
     expect(server.commandLog("area-1")!.log.events.some((e) => e.type === "power" && e.player === me && e.maxHp === 110)).toBe(true);
   }, 30000);
 
+  it("does not re-apply power (heal) on a kill that does not level up", async () => {
+    // Regression (Codex round 5): awardKill called applyPower on EVERY kill,
+    // and applyPower->setPlayerPower full-heals, so each kill was a free heal.
+    // Power now applies only when the award changes the level. PvP is disabled
+    // by design (attack handler: enemies only), so there is no public way to
+    // wound the victim; the observable proxy is the power event applyPower
+    // logs: none may appear for a non-leveling kill.
+    const store = new InMemoryStore();
+    store.saveCharacter({
+      id: "c_b",
+      name: "Bee",
+      archetype: "spark",
+      level: 2,
+      xp: 200,
+      items: [],
+      stats: { hp: 110, damage: 28, speed: 220 },
+    });
+    store.createSession(hashToken("b-token"), { token: "", playerId: "p_b", characterId: "c_b", roomId: "hub-1" }, Date.now() + 60_000);
+    const content: AreaContent = {
+      creatures: [{ kind: "mossling", hp: 25, speed: 60, xp: 25 }],
+      spawns: [{ id: "c_1", kind: "mossling", x: 500, y: 500 }],
+      respawnTicks: 10_000,
+    };
+    server = await startServer({ port: 0, store, areaContent: content });
+    const victim = await connect(server.port, "b-token");
+    const victimId = victim.welcome.session.playerId;
+    victim.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(victim)?.room.kind === "area");
+    await waitFor(() => (latest(victim)?.enemies.length ?? 0) > 0, 5000);
+    await waitFor(() => latest(victim)?.players.find((pl) => pl.id === victimId)?.maxHp === 110, 5000);
+    const powerEvents = () => server!.commandLog("area-1")!.log.events.filter((e) => e.type === "power" && e.player === victimId).length;
+    const powersOnEnter = powerEvents();
+    expect(powersOnEnter).toBe(1); // entering applies power once
+
+    let seq = 0;
+    for (let guard = 0; guard < 80 && !victim.messages.some((m) => m.t === "xp"); guard++) {
+      const snap = latest(victim);
+      const enemy = snap?.enemies.find((e) => e.id === "c_1");
+      const mine = snap?.players.find((pl) => pl.id === victimId);
+      if (enemy && mine) {
+        const dx = enemy.x - mine.x;
+        const dy = enemy.y - mine.y;
+        if (Math.hypot(dx, dy) <= 70) {
+          victim.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: 0, dy: 0 }));
+          victim.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target: "c_1" }));
+        } else {
+          victim.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: Math.sign(dx), dy: Math.sign(dy) }));
+        }
+      }
+      await sleep(120);
+    }
+    await waitFor(() => victim.messages.some((m) => m.t === "xp" && m.xp === 225), 5000);
+    await sleep(300);
+    expect(powerEvents()).toBe(powersOnEnter); // unchanged: no heal path taken
+  }, 30000);
+
   it("retries a transiently failing kill award instead of losing the xp", async () => {
     // Regression: one store throw after the killing blow silently ate the
     // award. The transaction rolls back whole, so bounded retries are safe
