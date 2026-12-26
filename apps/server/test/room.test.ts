@@ -665,6 +665,100 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => server!.commandLog("area-1")!.log.events.some((e) => e.type === "spawn"), 5000);
   }, 30000);
 
+  it("applies new combat power in the field on level-up, without a room move", async () => {
+    // Regression: awardKill only cached the new stats, so the active world
+    // player kept level-1 damage/hp until reconnect or a room change -- in a
+    // field that never ends, that is forever.
+    const content: AreaContent = {
+      creatures: [{ kind: "mossling", hp: 25, speed: 60, xp: 25 }],
+      spawns: [{ id: "c_1", kind: "mossling", x: 500, y: 500 }],
+      respawnTicks: 10_000,
+    };
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, areaContent: content });
+    const a = await connect(server.port);
+    const me = a.welcome.session.playerId;
+    // 140 xp: one mossling (25) crosses the 150 curve to level 2.
+    store.saveCharacter({ ...a.welcome.character, xp: 140 });
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area");
+    await waitFor(() => (latest(a)?.enemies.length ?? 0) > 0, 5000);
+    expect(latest(a)!.players.find((pl) => pl.id === me)?.maxHp).toBe(100);
+
+    let seq = 0;
+    for (let guard = 0; guard < 80 && !a.messages.some((m) => m.t === "xp"); guard++) {
+      const snap = latest(a);
+      const enemy = snap?.enemies.find((e) => e.id === "c_1");
+      const mine = snap?.players.find((pl) => pl.id === me);
+      if (enemy && mine) {
+        const dx = enemy.x - mine.x;
+        const dy = enemy.y - mine.y;
+        if (Math.hypot(dx, dy) <= 70) {
+          a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: 0, dy: 0 }));
+          a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target: "c_1" }));
+        } else {
+          a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: Math.sign(dx), dy: Math.sign(dy) }));
+        }
+      }
+      await sleep(120);
+    }
+    await waitFor(() => a.messages.some((m) => m.t === "xp"), 5000);
+    // Level-2 ceiling (100 + 10) is live in the SAME room, no move/reconnect.
+    await waitFor(() => latest(a)?.players.find((pl) => pl.id === me)?.maxHp === 110, 5000);
+    // ...and the power change is a logged event, so replay agrees.
+    expect(server.commandLog("area-1")!.log.events.some((e) => e.type === "power" && e.player === me && e.maxHp === 110)).toBe(true);
+  }, 30000);
+
+  it("retries a transiently failing kill award instead of losing the xp", async () => {
+    // Regression: one store throw after the killing blow silently ate the
+    // award. The transaction rolls back whole, so bounded retries are safe
+    // and cannot double-credit.
+    class FlakyStore extends InMemoryStore {
+      failures = 0;
+      override saveCharacter(character: Parameters<InMemoryStore["saveCharacter"]>[0]): void {
+        if (this.failures > 0) {
+          this.failures--;
+          throw new Error("transient write failure");
+        }
+        super.saveCharacter(character);
+      }
+    }
+    const store = new FlakyStore();
+    const content: AreaContent = {
+      creatures: [{ kind: "mossling", hp: 25, speed: 60, xp: 200 }],
+      spawns: [{ id: "c_1", kind: "mossling", x: 500, y: 500 }],
+      respawnTicks: 10_000,
+    };
+    server = await startServer({ port: 0, store, areaContent: content });
+    const a = await connect(server.port);
+    const me = a.welcome.session.playerId;
+    const characterId = a.welcome.session.characterId;
+    store.failures = 2; // the first two save attempts of the award throw
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area");
+    await waitFor(() => (latest(a)?.enemies.length ?? 0) > 0, 5000);
+
+    let seq = 0;
+    for (let guard = 0; guard < 80 && !a.messages.some((m) => m.t === "xp"); guard++) {
+      const snap = latest(a);
+      const enemy = snap?.enemies.find((e) => e.id === "c_1");
+      const mine = snap?.players.find((pl) => pl.id === me);
+      if (enemy && mine) {
+        const dx = enemy.x - mine.x;
+        const dy = enemy.y - mine.y;
+        if (Math.hypot(dx, dy) <= 70) {
+          a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: 0, dy: 0 }));
+          a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target: "c_1" }));
+        } else {
+          a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: Math.sign(dx), dy: Math.sign(dy) }));
+        }
+      }
+      await sleep(120);
+    }
+    await waitFor(() => a.messages.some((m) => m.t === "xp" && m.gained === 200), 5000);
+    expect(store.loadCharacter(characterId)?.xp).toBe(200); // credited exactly once
+  }, 30000);
+
   it("enters the field with a group and returns to the hub", async () => {
     server = await startServer({ port: 0 });
     const a = await connect(server.port);

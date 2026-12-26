@@ -143,6 +143,22 @@ describe("companion bots", () => {
     await waitFor(() => lastRoom(a)?.room.kind === "hub" && (lastRoom(a)?.room.players ?? []).includes("bot_1"));
   }, 30000);
 
+  it("brings companions home when the last human disconnects from the field", async () => {
+    server = await startServer({ port: 0, botCount: 2, areaContent: FAST_FIELD });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: "bot_1" }));
+    await waitFor(() => (lastRoom(a)?.room.groups ?? []).some((group) => group.includes("bot_1")));
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area" && (lastRoom(a)?.room.players ?? []).includes("bot_1"));
+
+    // No Return button: the tab just closes. The companion must not be
+    // stranded in the empty field (invisible from the hub, holding a slot).
+    a.ws.close();
+    await sleep(300);
+    const b = await connect(server.port);
+    await waitFor(() => lastRoom(b)?.room.kind === "hub" && (lastRoom(b)?.room.players ?? []).includes("bot_1"));
+  }, 30000);
+
   it("keeps field broadcasts replayable while a bot fights", async () => {
     server = await startServer({ port: 0, botCount: 2, areaContent: FAST_FIELD });
     const a = await connect(server.port);

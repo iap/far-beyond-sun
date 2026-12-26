@@ -462,27 +462,42 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const rec = sessionByPlayer.get(playerId);
     if (!rec) return;
     let character: Character | undefined;
-    try {
-      character = store.transaction(() => {
-        const character = store.loadCharacter(rec.session.characterId);
-        if (!character) return undefined;
-        // A level earned under an older curve is not lost when xp is awarded.
-        const progress = reconcileProgress(character.xp, character.level);
-        character.xp = progress.xp;
-        character.level = progress.level;
-        character.stats = progress.stats;
-        character.xp += kind.xp;
-        character.level = levelFor(character.xp);
-        character.stats = statsForLevel(character.level); // level changes real power
-        store.saveCharacter(character);
-        return character;
-      });
-    } catch (error) {
-      console.error(`kill award failed: ${String(error)}`);
+    // Bounded retry: the killing blow already removed the creature, so one
+    // transient store failure must not silently eat the award. The store
+    // transaction rolls back as a whole, so retrying cannot double-credit.
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3 && character === undefined; attempt++) {
+      try {
+        character = store.transaction(() => {
+          const character = store.loadCharacter(rec.session.characterId);
+          if (!character) return undefined;
+          // A level earned under an older curve is not lost when xp is awarded.
+          const progress = reconcileProgress(character.xp, character.level);
+          character.xp = progress.xp;
+          character.level = progress.level;
+          character.stats = progress.stats;
+          character.xp += kind.xp;
+          character.level = levelFor(character.xp);
+          character.stats = statsForLevel(character.level); // level changes real power
+          store.saveCharacter(character);
+          return character;
+        });
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (!character) {
+      console.error(`kill award failed after retries: ${String(lastError)}`);
+      // The kill still happened in the world: keep the audit event honest.
+      record(room.log, { tick: room.world.tick, type: "kill", player: playerId, enemy: enemy.id, xp: kind.xp });
       return;
     }
     if (!character) return;
-    rec.stats = character.stats; // the next power apply sees the new level
+    rec.stats = character.stats;
+    // The field can run indefinitely, so a level-up must change combat power
+    // HERE, not only on the next room move/reconnect. applyPower also logs
+    // the power event, so replay reproduces the new damage from this tick.
+    applyPower(room, rec);
     record(room.log, { tick: room.world.tick, type: "kill", player: playerId, enemy: enemy.id, xp: kind.xp });
     const ws = socketsByPlayer.get(playerId);
     if (ws) send(ws, { v: PROTOCOL_VERSION, t: "xp", gained: kind.xp, xp: character.xp, level: character.level });
@@ -548,6 +563,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
    * logs, so replay follows it exactly like a player; it has no session,
    * socket or character to carry.
    */
+  /** Companions do not farm an empty field: once no human is left there, they come home (they hold no hub slot). */
+  function sendBotsHomeIfFieldEmpty(): void {
+    if ([...area.players].some((member) => !bots.has(member))) return;
+    for (const bot of bots) if (area.players.has(bot)) moveBotTo(bot, hub);
+  }
+
   function moveBotTo(bot: PlayerId, target: Room): void {
     const current = roomWithBot(bot);
     if (current === target) return;
@@ -805,11 +826,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       return;
     }
     moveTo(rec, hub);
-    // Companions do not farm an empty field: once no human is left there,
-    // they come home (they hold no hub slot).
-    if (![...area.players].some((member) => !bots.has(member))) {
-      for (const bot of bots) if (area.players.has(bot)) moveBotTo(bot, hub);
-    }
+    sendBotsHomeIfFieldEmpty();
   }
 
   function handleHello(ws: WebSocket, token: string | undefined): { rec: SessionRecord; resumed: boolean } | undefined {
@@ -1191,6 +1208,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         if (room) {
           leaveRoom(room, playerId);
           broadcastRoomInfo(room);
+          // Logging out of the field is a return without the button: if this
+          // was the last human there, companions come home instead of being
+          // stranded in an empty field (and gone from the hub).
+          if (room === area) sendBotsHomeIfFieldEmpty();
         }
         acks.delete(playerId);
         lastSeq.delete(playerId);
