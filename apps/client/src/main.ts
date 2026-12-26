@@ -1,7 +1,7 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
 import { ATTACK_COOLDOWN_TICKS, ATTACK_RANGE, TICK_HZ, type RoomInfo } from "@far-beyond-the-sun/engine";
 import { RoomClient, type RoomSnapshot } from "./net";
-import { LocalPredictor } from "./predict";
+import { LocalPredictor, percentile } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
 import { Ui } from "./ui";
@@ -25,6 +25,8 @@ const keyboard = new Keyboard(window, document);
 const stick = new PointerStick(canvas, window, document, () => swing(performance.now()));
 const gamepad = new GamepadInput();
 const predictor = new LocalPredictor();
+/** ?nopredict draws the local hero from snapshots only: the input-to-visual measurement mode (kill criterion 2). */
+const noPredict = new URLSearchParams(location.search).has("nopredict");
 let predictorRoomId: string | undefined;
 let me: string | undefined;
 let characterName = "";
@@ -140,10 +142,15 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
       // ack may be absent on room snapshots ({}): only reconcile when the
       // server actually acknowledged inputs in this snapshot.
       if (mine && me in snapshot.ack) {
-        predictor.onSnapshot(mine.x, mine.y, snapshot.ack[me], snapshot.receivedAt);
+        if (!noPredict) predictor.onSnapshot(mine.x, mine.y, snapshot.ack[me], snapshot.receivedAt);
         const sent = sentAt.get(snapshot.ack[me]);
         if (sent !== undefined) {
           lastRtt = Math.round(snapshot.receivedAt - sent);
+          // The next frame renders this acknowledged position only in
+          // ?nopredict (the local hero is drawn from the snapshot there); with
+          // prediction the hero already moved, so a sample would not be the
+          // criterion's input-to-visual number.
+          if (noPredict) pendingVisualAt = sent;
           for (const seq of sentAt.keys()) if (seq <= snapshot.ack[me]) sentAt.delete(seq);
         }
       }
@@ -247,6 +254,10 @@ window.addEventListener(
   "keydown",
   (event) => {
     if (event.key !== "Enter" || event.repeat) return;
+    // Already handled (chat's Enter-send preventDefaults and blurs): without
+    // this, the blur makes body the active element and focusChat() below
+    // would immediately re-focus the input the player just sent from.
+    if (event.defaultPrevented) return;
     const focus = document.activeElement;
     if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement || focus instanceof HTMLButtonElement) {
       return;
@@ -263,6 +274,9 @@ let lastDy = 0;
 /** Send time per input seq, to read the round-trip in ?debug (bounded). */
 const sentAt = new Map<number, number>();
 let lastRtt: number | undefined;
+/** ?nopredict input-to-visual samples (ms), and the send time awaiting its first drawn frame. */
+const latencySamples: number[] = [];
+let pendingVisualAt: number | undefined;
 
 /**
  * Stop at the source. The server keeps the last direction while we are paused
@@ -274,8 +288,8 @@ let lastRtt: number | undefined;
 function releaseInput(): void {
   const now = performance.now();
   const seq = client.sendInput(0, 0);
-  if (seq !== undefined) predictor.onSent(seq, 0, 0, now);
-  predictor.stop(now);
+  if (seq !== undefined && !noPredict) predictor.onSent(seq, 0, 0, now);
+  if (!noPredict) predictor.stop(now);
   keyboard.clear();
   stick.release();
   // On resume a still-held key resends once, cleanly.
@@ -328,7 +342,7 @@ function frame(now: number): void {
     if (!paused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
       const seq = client.sendInput(dx, dy);
       if (seq !== undefined) {
-        predictor.onSent(seq, dx, dy, now);
+        if (!noPredict) predictor.onSent(seq, dx, dy, now);
         sentAt.set(seq, now);
         if (sentAt.size > 64) sentAt.delete(sentAt.keys().next().value!);
       }
@@ -336,7 +350,19 @@ function frame(now: number): void {
       lastDx = dx;
       lastDy = dy;
     }
-    renderer?.update(now, me, predictor.advance(now));
+    // In ?nopredict the local hero is drawn from the latest snapshot, not the
+    // 100 ms interpolation target, so an acknowledged input is visible on the
+    // next frame and the latency sample matches what the player saw.
+    const mineNow = last?.players.find((pl) => pl.id === me);
+    renderer?.update(now, me, noPredict ? (mineNow ? { x: mineNow.x, y: mineNow.y } : undefined) : predictor.advance(now));
+    if (pendingVisualAt !== undefined) {
+      // A sample spanning a backgrounded tab is not a rendered wait.
+      if (now - pendingVisualAt < 2000) {
+        latencySamples.push(now - pendingVisualAt);
+        if (latencySamples.length > 300) latencySamples.shift();
+      }
+      pendingVisualAt = undefined;
+    }
     platform.ready(); // first playable frame drawn; the adapter forwards once
     if (debugEnabled) {
       const mine = last?.players.find((p) => p.id === me);
@@ -348,8 +374,10 @@ function frame(now: number): void {
         counts.frames > 0
           ? ` · rollback ${Math.round((counts.corrections / counts.frames) * 100)}% (${counts.corrections}/${counts.frames} frames, ${counts.reconciles} reconciles)`
           : "";
+      const latP95 = percentile(latencySamples, 0.95);
+      const latency = noPredict ? ` · lat p95 ${latP95 === undefined ? "--" : `${latP95.toFixed(0)}ms (${latencySamples.length})`}` : "";
       ui.setDebug(
-        `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view" : ""}${hostPaused ? " · host-paused" : ""}${lastRtt !== undefined ? ` · rtt ${lastRtt}ms` : ""}${rollback}`,
+        `${status || (me ? "online" : "connecting…")} · ${room ? `${room.kind} ${room.id}` : "no room"} · ${characterName || "no character"}${hp} · ${who}${webglFailed ? " · no 3D view" : ""}${hostPaused ? " · host-paused" : ""}${lastRtt !== undefined ? ` · rtt ${lastRtt}ms` : ""}${rollback}${latency}`,
       );
     }
   } catch (error) {

@@ -92,6 +92,19 @@
         letter-spacing: 0.08em;
         text-transform: uppercase;
       }
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      .controls-hint {
+        font-size: calc(var(--u) * 0.85);
+        opacity: 0.85;
+        max-width: 34em;
+      }
       #title-status {
         margin: 0;
         color: var(--dim);
@@ -308,21 +321,25 @@
     </style>
   </head>
   <body>
-    <canvas id="view"></canvas>
+    <canvas id="view" role="img" aria-label="Game world" aria-describedby="controls-hint"></canvas>
 
     <section id="title">
       <h1>Far Beyond the Sun</h1>
       <button id="play" disabled>Enter</button>
       <button id="retry" hidden>Retry</button>
       <p id="title-status" role="status">connecting…</p>
+      <p class="controls-hint">WASD / arrows / gamepad / drag to move · Click or hold to attack · P pauses · Wheel zooms</p>
     </section>
+    <p id="controls-hint" class="visually-hidden">
+      Move with WASD, arrow keys, gamepad, or by dragging. Click or hold to attack. P pauses; the mouse wheel zooms.
+    </p>
 
     <header id="hud" hidden>
       <span id="who"></span>
       <span id="where"></span>
     </header>
 
-    <div id="hp" hidden>
+    <div id="hp" role="progressbar" aria-label="Health" aria-valuemin="0" hidden>
       <div id="hp-fill"></div>
       <span id="hp-text"></span>
     </div>
@@ -348,9 +365,10 @@
 
     <div id="xp-toast" role="status" hidden></div>
 
-    <dialog id="pause">
+    <dialog id="pause" aria-label="Paused">
       <h2>Paused</h2>
       <p>The world keeps running.</p>
+      <p class="controls-hint">Drag moves · Click or hold attacks · Enter opens chat · P resumes</p>
       <button id="resume">Resume</button>
       <button id="hud-toggle">HUD: on</button>
     </dialog>

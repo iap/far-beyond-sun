@@ -303,7 +303,8 @@ export class Ui {
   /** A short xp note above the hp bar; the next award replaces it. */
   showXp(text: string): void {
     this.xpToast.textContent = text;
-    this.xpToast.hidden = false;
+    // Rewards respect the saved HUD setting, like every other HUD element.
+    this.xpToast.hidden = !this.hudVisible;
     if (this.xpTimer !== undefined) clearTimeout(this.xpTimer);
     this.xpTimer = setTimeout(() => {
       this.xpToast.hidden = true;
@@ -332,6 +333,7 @@ export class Ui {
 
   private applyHud(): void {
     qs<HTMLButtonElement>("#hud-toggle").textContent = `HUD: ${this.hudVisible ? "on" : "off"}`;
+    if (!this.hudVisible) this.xpToast.hidden = true; // toggling HUD off hides a visible toast too
     this.setScreen(this.screen);
   }
 

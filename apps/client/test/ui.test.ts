@@ -264,6 +264,20 @@ describe("health meter", () => {
   });
 });
 
+describe("xp toast and the HUD setting", () => {
+  it("suppresses toasts while HUD is off and hides a visible toast when toggled off", () => {
+    ui.showXp("+25 xp");
+    expect(el("xp-toast").hidden).toBe(false); // HUD defaults on
+    ui.toggleHud(); // off
+    expect(el("xp-toast").hidden).toBe(true);
+    ui.showXp("+25 xp");
+    expect(el("xp-toast").hidden).toBe(true); // suppressed while off
+    ui.toggleHud(); // on again
+    ui.showXp("+25 xp");
+    expect(el("xp-toast").hidden).toBe(false);
+  });
+});
+
 describe("invite buttons", () => {
   it("names the inviter in each button's accessible label", () => {
     ui.setScreen("hub");
