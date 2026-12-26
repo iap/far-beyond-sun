@@ -26,6 +26,9 @@ most ideas should die on paper, cheaply.
 | Vertical slice | `games/<slug>/` | game + engine | Slice gate |
 | Production | `games/<slug>/` | all | Production gate |
 
+In this repository the first slice ships from `engine/` plus `apps/server` and
+`apps/client`; `games/<slug>/` is where a promoted game goes.
+
 ### Concept gate
 
 - One-sentence pitch that a player could repeat.

@@ -5,10 +5,13 @@ import { LocalPredictor } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
 import { Ui } from "./ui";
+import { intentFor, isTextEntry, nextZoom } from "./controls";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 
 const platform = createPlatform();
+/** Every window/canvas listener this module adds; hot reload aborts them all. */
+const teardown = new AbortController();
 // Start the handshake now (identity arrives during load) but never block the
 // first frame on it: the adapter subscribes synchronously, then resolves.
 void platform.init();
@@ -110,6 +113,9 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     if (next.id !== predictorRoomId) {
       predictor.reset();
       predictorRoomId = next.id;
+      // A status belongs to the room that raised it: a transient error from
+      // the field must not follow the player back to the hub.
+      status = "";
       ui.clearChat(); // the server sends the new room's history on (re)join
     }
     renderer?.setRoom(next);
@@ -191,28 +197,61 @@ function strikeNearest(): boolean {
 }
 
 /** P toggles the pause dialog (Escape closes it natively through the dialog). */
-window.addEventListener("keydown", (event) => {
-  if (event.key.toLowerCase() !== "p" || event.repeat) return;
-  const focus = document.activeElement;
-  if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement) return;
-  event.preventDefault();
-  if (ui.isPauseOpen()) ui.closePause();
-  else {
-    ui.openPause();
-    releaseInput();
-  }
-});
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key.toLowerCase() !== "p" || event.repeat) return;
+    const focus = document.activeElement;
+    if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement) return;
+    event.preventDefault();
+    if (ui.isPauseOpen()) ui.closePause();
+    else {
+      ui.openPause();
+      releaseInput();
+    }
+  },
+  { signal: teardown.signal },
+);
+
+/** Wheel and +/- zoom the fitted camera (controls.ts clamps the factor). */
+function zoomBy(wheelDeltaY: number): void {
+  renderer?.setZoom(nextZoom(renderer.zoomLevel(), wheelDeltaY));
+}
+window.addEventListener(
+  "keydown",
+  (event) => {
+    const intent = intentFor(event.key);
+    if ((intent !== "zoomIn" && intent !== "zoomOut") || event.repeat) return;
+    if (isTextEntry(document.activeElement?.tagName)) return;
+    event.preventDefault();
+    zoomBy(intent === "zoomIn" ? -1 : 1);
+  },
+  { signal: teardown.signal },
+);
+canvas.addEventListener(
+  "wheel",
+  (event) => {
+    if (isTextEntry(document.activeElement?.tagName)) return;
+    event.preventDefault();
+    zoomBy(event.deltaY);
+  },
+  { passive: false, signal: teardown.signal },
+);
 
 /** Enter opens chat from play; a focused control or modal keeps the key. */
-window.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" || event.repeat) return;
-  const focus = document.activeElement;
-  if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement || focus instanceof HTMLButtonElement) {
-    return;
-  }
-  if (ui.isModalOpen()) return;
-  if (ui.focusChat()) event.preventDefault();
-});
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key !== "Enter" || event.repeat) return;
+    const focus = document.activeElement;
+    if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement || focus instanceof HTMLButtonElement) {
+      return;
+    }
+    if (ui.isModalOpen()) return;
+    if (ui.focusChat()) event.preventDefault();
+  },
+  { signal: teardown.signal },
+);
 
 let lastSent = 0;
 let lastDx = 0;
@@ -244,7 +283,7 @@ function releaseInput(): void {
 // Host pause/mute (OpenGame poster, tab switch): the shared world keeps
 // running; pause stops only our own input and shows the pause dialog.
 let hostPaused = false;
-platform.onPause((paused) => {
+const offPause = platform.onPause((paused) => {
   hostPaused = paused;
   if (paused) {
     releaseInput();
@@ -253,16 +292,20 @@ platform.onPause((paused) => {
     ui.closePause();
   }
 });
-platform.onMute((muted) => {
+const offMute = platform.onMute((muted) => {
   if (muted) syncHud();
 });
 
 const debugEnabled = new URLSearchParams(location.search).has("debug");
 
+let frameHandle = 0;
+let disposed = false;
+
 function frame(now: number): void {
+  if (disposed) return;
   // Schedule the next frame first: one exception anywhere below must never
   // freeze the loop permanently.
-  requestAnimationFrame(frame);
+  frameHandle = requestAnimationFrame(frame);
   try {
     const paused = hostPaused || ui.isPauseOpen();
     // Any focused form control owns the keyboard: arrows in the target select
@@ -309,15 +352,22 @@ function frame(now: number): void {
     console.error(`frame failed: ${String(error)}`);
   }
 }
-requestAnimationFrame(frame);
+frameHandle = requestAnimationFrame(frame);
 
 const onResize = (): void => renderer?.resize(canvas);
-window.addEventListener("resize", onResize);
+window.addEventListener("resize", onResize, { signal: teardown.signal });
 
 // Hot reload replaces this module: release the socket and GPU resources
 // instead of leaking one set per reload.
 import.meta.hot?.dispose(() => {
-  window.removeEventListener("resize", onResize);
+  disposed = true;
+  cancelAnimationFrame(frameHandle);
+  teardown.abort();
+  offPause();
+  offMute();
+  ui.dispose();
+  keyboard.dispose();
+  stick.dispose();
   client.stop();
   renderer?.dispose();
 });

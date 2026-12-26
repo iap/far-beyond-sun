@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ENEMY_DAMAGE,
+  ENEMY_RADIUS,
   FLEE_TICKS,
   MAX_HP,
   TELEGRAPH_WINDUP_TICKS,
@@ -15,6 +16,18 @@ import {
 } from "../src";
 
 describe("enemy AI", () => {
+  it("separation clamps an enemy by its own radius, not the player's", () => {
+    // Regression: bodies were clamped with PLAYER_RADIUS (16), so a pushed
+    // enemy (r=18) could be held 2 units inside the arena wall.
+    const room = createRoom();
+    const p = addPlayer(room, "p_a");
+    p.x = 40;
+    p.y = 500;
+    const enemy = spawnEnemy(room, "e_1", "drone", { x: 17, y: 500 }, { aggroRadius: 0, speed: 0 });
+    stepRoom(room);
+    expect(enemy.x).toBe(ENEMY_RADIUS);
+  });
+
   it("chases the nearest up player instead of teleporting", () => {
     const room = createRoom();
     const p = addPlayer(room, "p_a");
@@ -57,6 +70,16 @@ describe("enemy AI", () => {
     for (let i = 0; i < 30; i++) stepRoom(room); // cooldown (the enemy may strike meanwhile)
     expect(attack(room, "p_a", "e_1")).toBe(true);
     expect(room.enemies.size).toBe(0);
+  });
+
+  it("snapshots the enemy hp ceiling alongside hp", () => {
+    const room = createRoom();
+    addPlayer(room, "p_a");
+    spawnEnemy(room, "e_1", "drone", { x: 500, y: 500 }, { hp: 300 });
+    room.enemies.get("e_1")!.hp = 120; // damaged: the ceiling must not follow hp down
+    const e = snapshot(room).enemies[0];
+    expect(e.hp).toBe(120);
+    expect(e.maxHp).toBe(300);
   });
 
   it("is deterministic: the same setup steps to the same snapshot", () => {

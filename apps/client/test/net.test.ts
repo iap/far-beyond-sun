@@ -199,7 +199,7 @@ describe("RoomClient malformed server messages", () => {
   it("tolerates a snapshot with a missing ack by delivering an empty one", () => {
     const { ws } = connectAndWelcome();
     vi.clearAllMocks();
-    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "snapshot", tick: 5, players: [{ id: "p_1", x: 10, y: 20 }] });
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "snapshot", tick: 5, players: [{ id: "p_1", x: 10, y: 20, hp: 100, maxHp: 100 }] });
     expect(handlers.onSnapshot).toHaveBeenCalledTimes(1);
     const snapshot = (handlers.onSnapshot.mock.calls[0] as [{ ack: Record<string, number> }])[0];
     expect(snapshot.ack).toEqual({});
@@ -246,8 +246,8 @@ describe("RoomClient malformed server messages", () => {
         v: PROTOCOL_VERSION,
         t: "room",
         tick: 3,
-        room: { id: "hub-1", kind: "weird", players: ["p_1", 42], groups: null, invites: "garbage" },
-        snapshot: { tick: 3, players: [{ id: "p_1", x: 1, y: 2 }] },
+        room: { id: "hub-1", kind: "weird", players: ["p_1", 42], groups: null, invites: "garbage", beacon: { x: "no" } },
+        snapshot: { tick: 3, players: [{ id: "p_1", x: 1, y: 2, hp: 100, maxHp: 100 }] },
       }),
     ).not.toThrow();
     expect(handlers.onRoom).toHaveBeenCalledTimes(1);
@@ -267,9 +267,11 @@ describe("RoomClient malformed server messages", () => {
       tick: 5,
       players: [{ id: "p_1", x: 10, y: 20, hp: 100, maxHp: 100 }],
       enemies: [
-        { id: "e_1", kind: "husk", behavior: "hostile", x: 1, y: 2, hp: 50, strike: { x: 3, y: 4, atTick: 99 } },
-        { id: "e_2", kind: "husk", behavior: "passive", x: 5, y: 6, hp: 40, strike: { x: "no", y: 4, atTick: 99 } },
-        { id: "e_3", kind: "husk", behavior: "weird", x: 7, y: 8, hp: 30 },
+        { id: "e_1", kind: "husk", behavior: "hostile", x: 1, y: 2, hp: 50, maxHp: 100, strike: { x: 3, y: 4, atTick: 99 } },
+        { id: "e_2", kind: "husk", behavior: "passive", x: 5, y: 6, hp: 40, maxHp: "no", strike: { x: "no", y: 4, atTick: 99 } },
+        { id: "e_3", kind: "husk", behavior: "weird", x: 7, y: 8, hp: 30 }, // no maxHp field at all
+        { id: "e_4", kind: "husk", behavior: "passive", x: 9, y: 10, hp: Number.NaN, maxHp: 10 }, // hp is the must-have
+        { id: "e_5", kind: "husk", behavior: "passive", x: 11, y: 12, hp: 25, maxHp: 0 }, // a zero ceiling must not hide hp
         { id: 7, kind: "husk" },
         null,
       ],
@@ -278,20 +280,32 @@ describe("RoomClient malformed server messages", () => {
     expect(handlers.onSnapshot).toHaveBeenCalledTimes(1);
     const snapshot = (handlers.onSnapshot.mock.calls[0] as [{ enemies: unknown[] }])[0];
     expect(snapshot.enemies).toEqual([
-      { id: "e_1", kind: "husk", behavior: "hostile", x: 1, y: 2, hp: 50, strike: { x: 3, y: 4, atTick: 99 } },
-      { id: "e_2", kind: "husk", behavior: "passive", x: 5, y: 6, hp: 40 }, // malformed strike dropped, enemy kept
-      { id: "e_3", kind: "husk", behavior: "hostile", x: 7, y: 8, hp: 30 }, // unknown behaviour reads as hostile
+      { id: "e_1", kind: "husk", behavior: "hostile", x: 1, y: 2, hp: 50, maxHp: 100, strike: { x: 3, y: 4, atTick: 99 } },
+      // Malformed strike and maxHp are dropped/fall back; the enemy is kept.
+      { id: "e_2", kind: "husk", behavior: "passive", x: 5, y: 6, hp: 40, maxHp: 40 },
+      { id: "e_3", kind: "husk", behavior: "hostile", x: 7, y: 8, hp: 30, maxHp: 30 }, // unknown behaviour reads as hostile; missing ceiling falls back to hp
+      { id: "e_5", kind: "husk", behavior: "passive", x: 11, y: 12, hp: 25, maxHp: 25 }, // zero ceiling falls back to hp too
     ]);
   });
 
   it("drops a welcome without a usable session and stays unauthenticated", () => {
-    const client = new RoomClient("ws://server.test:8787", handlers);
-    client.connect();
-    const ws = latestSocket();
-    ws.simulateOpen();
-    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "welcome", character: CHARACTER, tick: 0, snapshot: { tick: 0, players: [] } });
-    expect(handlers.onWelcome).not.toHaveBeenCalled();
-    expect(client.sendInput(1, 0)).toBeUndefined();
+    for (const session of [undefined, { token: "t" }, { token: "t", playerId: "" }]) {
+      const client = new RoomClient("ws://server.test:8787", handlers);
+      client.connect();
+      const ws = latestSocket();
+      ws.simulateOpen();
+      ws.simulateMessage({ v: PROTOCOL_VERSION, t: "welcome", session, character: CHARACTER, tick: 0, snapshot: { tick: 0, players: [] } });
+      expect(handlers.onWelcome).not.toHaveBeenCalled();
+      expect(client.sendInput(1, 0)).toBeUndefined();
+    }
+  });
+
+  it("drops a player snapshot without a usable hp", () => {
+    const { ws } = connectAndWelcome();
+    vi.clearAllMocks();
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "snapshot", tick: 5, players: [{ id: "p_1", x: 10, y: 20 }], ack: {} });
+    expect(handlers.onSnapshot).not.toHaveBeenCalled();
+    expect(handlers.onStatus).toHaveBeenCalledWith("bad message from server");
   });
 });
 

@@ -1,4 +1,15 @@
-import { TICK_HZ, addPlayer, attack, createRoom, removePlayer, setDirection, snapshot, stepRoom, type EnemyState } from "@far-beyond-the-sun/engine";
+import {
+  TICK_HZ,
+  addPlayer,
+  attack,
+  createRoom,
+  removePlayer,
+  setDirection,
+  setPlayerPower,
+  snapshot,
+  stepRoom,
+  type EnemyState,
+} from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "./canonical";
 import { LOG_VERSION, SIM_TAG, type CommandLog, type LogBaseEnemy, type LogEvent } from "./command-log";
 
@@ -122,6 +133,7 @@ function apply(room: ReturnType<typeof createRoom>, event: LogEvent): void {
   if (event.type === "join") addPlayer(room, event.player);
   else if (event.type === "leave") removePlayer(room, event.player);
   else if (event.type === "input") setDirection(room, event.player, event.dx, event.dy);
+  else if (event.type === "power") setPlayerPower(room, event.player, { maxHp: event.maxHp, damage: event.damage });
   else if (event.type === "attack") attack(room, event.player, event.target);
   else if (event.type === "activity_created") {
     // Rebuild what the content spawned (idempotent, like spawnEnemy): the

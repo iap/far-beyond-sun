@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ARENA, PLAYER_RADIUS, SPEED } from "@far-beyond-the-sun/engine";
-import { LocalPredictor, VISIBLE_ROLLBACK, integrate } from "../src/predict";
+import { LocalPredictor, ROLLBACK_EPSILON, VISIBLE_ROLLBACK, integrate, percentile } from "../src/predict";
 
 describe("integrate", () => {
   it("moves at engine speed and clamps inside the arena", () => {
@@ -114,5 +114,114 @@ describe("LocalPredictor", () => {
     p.reset(); // the counters are for the session, not one room
     expect(p.counters.frames).toBe(3);
     expect(p.counters.reconciles).toBe(2);
+  });
+
+  it("counts one reconciliation and no rollback when the snapshot matches the prediction", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    const predicted = p.advance(110)!;
+    p.onSnapshot(predicted.x, predicted.y, 1, 110);
+    expect(p.stats()).toEqual({ reconciliations: 1, rollbacks: 0, frames: 1, maxCorrection: 0, meanCorrection: 0 });
+  });
+
+  it("does not count forward motion between the last frame and the snapshot as a rollback", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 0);
+    p.advance(16); // the last rendered frame
+    p.onSnapshot(100 + SPEED * 0.02, 100, 1, 20); // the server agrees at arrival time
+    const stats = p.stats();
+    expect(stats.reconciliations).toBe(1);
+    expect(stats.rollbacks).toBe(0);
+    expect(stats.maxCorrection).toBeCloseTo(0);
+  });
+
+  it("does not count a purely forward correction (network delay) as a rollback", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    const predicted = p.advance(110)!;
+    // The server position is ahead because the acked input was processed late:
+    // a forward snap, not a visible rollback.
+    p.onSnapshot(predicted.x + ROLLBACK_EPSILON + 5, predicted.y, 1, 110);
+    const stats = p.stats();
+    expect(stats.reconciliations).toBe(1);
+    expect(stats.rollbacks).toBe(0);
+    expect(stats.maxCorrection).toBe(0);
+  });
+
+  it("counts a lateral correction as a rollback", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    const predicted = p.advance(110)!;
+    const divergence = ROLLBACK_EPSILON + 5;
+    p.onSnapshot(predicted.x, predicted.y + divergence, 1, 110);
+    const stats = p.stats();
+    expect(stats.reconciliations).toBe(1);
+    expect(stats.rollbacks).toBe(1);
+    expect(stats.maxCorrection).toBeCloseTo(divergence);
+    expect(stats.meanCorrection).toBeCloseTo(divergence);
+  });
+
+  it("counts a backward correction as a rollback", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    const predicted = p.advance(110)!;
+    const divergence = ROLLBACK_EPSILON + 5;
+    p.onSnapshot(predicted.x - divergence, predicted.y, 1, 110);
+    const stats = p.stats();
+    expect(stats.rollbacks).toBe(1);
+    expect(stats.maxCorrection).toBeCloseTo(divergence);
+  });
+
+  it("counts a reconciliation but not a rollback below ROLLBACK_EPSILON", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    const predicted = p.advance(110)!;
+    const divergence = ROLLBACK_EPSILON / 2;
+    p.onSnapshot(predicted.x, predicted.y + divergence, 1, 110);
+    const stats = p.stats();
+    expect(stats.reconciliations).toBe(1);
+    expect(stats.rollbacks).toBe(0);
+    expect(stats.maxCorrection).toBeCloseTo(divergence);
+    expect(stats.meanCorrection).toBeCloseTo(divergence);
+  });
+
+  it("reset clears reconciliation stats", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    const predicted = p.advance(110)!;
+    p.onSnapshot(predicted.x, predicted.y + 10, 1, 110);
+    expect(p.stats().rollbacks).toBe(1);
+    p.reset();
+    expect(p.stats()).toEqual({ reconciliations: 0, rollbacks: 0, frames: 0, maxCorrection: 0, meanCorrection: 0 });
+  });
+
+  it("counts rendered frames, not the snapshot's catch-up", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 0);
+    p.advance(16); // one rendered frame
+    p.advance(32); // a second
+    p.onSnapshot(110, 100, 1, 40); // catches up internally: not a frame
+    expect(p.stats().frames).toBe(2);
+  });
+});
+
+describe("percentile", () => {
+  it("is the nearest rank, tolerates any p and never mutates the samples", () => {
+    const samples = [5, 1, 4, 2, 3];
+    expect(percentile(samples, 0.95)).toBe(5);
+    expect(percentile(samples, 0.5)).toBe(3);
+    expect(percentile(samples, 0)).toBe(1);
+    expect(percentile(samples, 1)).toBe(5);
+    expect(percentile(samples, 2)).toBe(5); // clamped
+    expect(samples).toEqual([5, 1, 4, 2, 3]);
+    expect(percentile([], 0.95)).toBeUndefined();
   });
 });

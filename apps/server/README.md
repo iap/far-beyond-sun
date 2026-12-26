@@ -58,7 +58,7 @@ audit-only. The library default is no bots - tests and benches opt in.
 
 ## Protocol
 
-The first client message is `{ v: 7, t: "hello", token? }`. The server answers
+The first client message is `{ v: 8, t: "hello", token? }`. The server answers
 with `welcome` carrying `session { token, playerId, characterId, roomId }` and
 the character, then a `room` message and the room's recent chat. Later client
 messages are `input { seq, dx, dy }`, `attack { target }`, `chat { text }`,
@@ -82,7 +82,7 @@ Logs rotate at a tick checkpoint past their event or byte bound (`base`:
 tick, spawn slot, player and enemy states), so memory stays bounded and a
 rotated segment still replays exactly from its checkpoint; malformed
 segments (out-of-order or future events) are refused. `src/canonical.ts`
-hashes snapshots with sorted keys and sorted player ids, so a divergence
+hashes snapshots with sorted keys, sorted player ids and sorted enemy ids (every broadcast field, enemy `maxHp` included), so a divergence
 cannot hide behind Map iteration order. `test/replay.test.ts` asserts every
 broadcast snapshot and the final state match the replay.
 

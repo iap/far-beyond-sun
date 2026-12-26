@@ -1,10 +1,29 @@
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Character, Session } from "@far-beyond-the-sun/engine";
 import { CHARACTER_VERSION, InMemoryStore, SqliteStore, hashToken, type Store } from "../src/store";
+
+/**
+ * Interleaving hook for the lock tests: `beforeRename` runs once, just before
+ * the store's first claim-rename, so a test can act as the competitor that
+ * refreshed the lock between this process's stale read and its takeover.
+ */
+const lockHooks: { beforeRename?: () => void } = {};
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    renameSync: (from: string, to: string) => {
+      lockHooks.beforeRename?.();
+      lockHooks.beforeRename = undefined;
+      return actual.renameSync(from, to);
+    },
+  };
+});
 
 const character = (over: Partial<Character> = {}): Character => ({
   id: "c_1",
@@ -67,6 +86,19 @@ function exerciseStore(make: () => Store): void {
 
     store.revokeSession(hash);
     expect(store.findSession(hash)).toBeUndefined();
+    store.close();
+  });
+
+  it("keeps createdAt when a session is re-created for a stored token hash", () => {
+    const store = make();
+    const hash = hashToken("rotating-token");
+    store.createSession(hash, session(), 1234, 1000);
+    // A rotation path that forgets the original value must not restart the
+    // absolute age cap: only expiry and the room hint may move.
+    store.createSession(hash, session({ roomId: "act-9" }), 9999, 5000);
+    const expected = { session: { ...session(), token: "", roomId: "act-9" }, expiresAt: 9999, createdAt: 1000 };
+    expect(store.findSession(hash)).toEqual(expected);
+    expect(store.listSessions()).toEqual([{ tokenHash: hash, ...expected }]);
     store.close();
   });
 
@@ -212,7 +244,56 @@ describe("SqliteStore", () => {
     const raw = new DatabaseSync(file);
     const version = (raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
     raw.close();
-    expect(version).toBe(2);
+    expect(version).toBe(3);
+    // The v3 shelf exists after a v1 file migrates, so a corrupt row is never deleted.
+    const migratedDb = new DatabaseSync(file);
+    const shelf = migratedDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'quarantine'").get();
+    migratedDb.close();
+    expect(shelf).toBeDefined();
+  });
+
+  it("quarantines an unreadable row instead of deleting it: the raw payload stays recoverable", () => {
+    const file = path();
+    const corruptCharacter = '{"id":"c_1","name":';
+    const corruptSession = '{"playerId":"p_1"}';
+    const tokenHash = hashToken("secret-token-value");
+    const first = new SqliteStore(file);
+    first.saveCharacter(character());
+    first.createSession(tokenHash, session(), 1234);
+    first.close();
+
+    const raw = new DatabaseSync(file);
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run(corruptCharacter, "c_1");
+    raw.prepare("UPDATE sessions SET data = ? WHERE token_hash = ?").run(corruptSession, tokenHash);
+    raw.close();
+
+    const store = new SqliteStore(file);
+    // Same external behavior for callers: the row is unreadable, so it is gone.
+    expect(store.loadCharacter("c_1")).toBeUndefined();
+    expect(store.findSession(tokenHash)).toBeUndefined();
+    store.close();
+
+    const check = new DatabaseSync(file);
+    const rows = check.prepare("SELECT kind, id, data, reason, at FROM quarantine ORDER BY kind, id").all() as Array<{
+      kind: string;
+      id: string;
+      data: string;
+      reason: string;
+      at: number;
+    }>;
+    const liveCharacters = check.prepare("SELECT COUNT(*) AS n FROM characters").get() as { n: number };
+    const liveSessions = check.prepare("SELECT COUNT(*) AS n FROM sessions").get() as { n: number };
+    check.close();
+
+    expect(liveCharacters.n).toBe(0); // moved out of the live table...
+    expect(liveSessions.n).toBe(0);
+    expect(rows).toHaveLength(2); // ...not destroyed
+    expect(rows.find((row) => row.kind === "character")).toMatchObject({ id: "c_1", data: corruptCharacter });
+    expect(rows.find((row) => row.kind === "session")).toMatchObject({ id: tokenHash, data: corruptSession });
+    for (const row of rows) {
+      expect(row.reason).not.toBe("");
+      expect(row.at).toBeGreaterThan(0);
+    }
   });
 
   it("versions saved characters: newer rows are preserved, legacy rows still load", () => {
@@ -245,9 +326,30 @@ describe("SqliteStore", () => {
     const file = path();
     writeFileSync(`${file}.lock`, "999999\n"); // no such process on this machine
     const store = new SqliteStore(file);
+    // The lock only ever appears with its pid already written (atomic create).
+    expect(readFileSync(`${file}.lock`, "utf8").trim()).toBe(String(process.pid));
     store.saveCharacter(character());
     expect(store.loadCharacter("c_1")).toEqual(character());
     store.close();
     expect(existsSync(`${file}.lock`)).toBe(false);
+    // No temp or claim files leak from the create/takeover dance.
+    expect(readdirSync(join(file, "..")).filter((name) => name.includes(".tmp") || name.includes(".stale"))).toEqual([]);
+  });
+
+  it("never takes over a lock that a competitor refreshed between read and rename", () => {
+    const file = path();
+    const lockPath = `${file}.lock`;
+    writeFileSync(lockPath, "999999\n"); // stale: no such process
+    // Interleaving: right after this process reads the lock as stale and
+    // before it claims it, another process takes the lock over.
+    lockHooks.beforeRename = () => writeFileSync(lockPath, `${process.pid}\n`);
+    try {
+      expect(() => new SqliteStore(file)).toThrow(/already in use/);
+    } finally {
+      lockHooks.beforeRename = undefined;
+    }
+    // The loser never unlinked the competitor's live lock.
+    expect(readFileSync(lockPath, "utf8").trim()).toBe(String(process.pid));
+    unlinkSync(lockPath);
   });
 });

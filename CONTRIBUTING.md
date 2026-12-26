@@ -48,13 +48,30 @@ chore(ci): pin actions to commit SHAs
 Use the body to explain why the change was made, not what the diff already
 shows. State only what you actually verified.
 
+## Tracking Work
+
+Ideas and gates live in `docs/concepts/`, measured numbers in `docs/reports/`
+and the current position in `docs/STATUS.md`. GitHub issues track only what has
+no document yet.
+
+- One issue, one concern: what you ran and saw, or the change you want and why.
+  Link the concept or report it serves instead of repeating it.
+- Reference it from the PR (`Closes #N`). Do not open a milestone or a board
+  card for it.
+- Stack at most three PRs for dependent layers, name the base in each
+  description, and merge bottom-up.
+
 ## Pull Requests
 
-1. Fork the repository.
+1. Fork the repository (with write access, branch in place instead).
 2. Create a branch using the naming convention above (`git checkout -b feat/my-feature`).
 3. Make your changes and commit using the message format above.
 4. Push to your branch (`git push origin feat/my-feature`).
 5. Open a pull request.
+
+Pull requests are merged with a merge commit (not squash or rebase), and only
+with green checks: `npm test`, `npm run typecheck`, `npm run format:check` and
+the artifact checks listed in `AGENTS.md`.
 
 ### Open PRs Early
 

@@ -9,7 +9,7 @@ import { SIM_VERSION, TICK_HZ, type EnemyState, type PlayerId, type RoomId, type
  *     (`activity_result`, `launch`) are gone.
  * v5: enemies carry their pending flee (the struck-creature reaction).
  */
-export const LOG_VERSION = 5;
+export const LOG_VERSION = 6; // v6: power events (reconciled)
 /** Tag of the simulation that produced a log; replay refuses anything else. */
 export const SIM_TAG = `mmorpg-room-sim-${SIM_VERSION}`;
 export const DEFAULT_MAX_EVENTS = 1_000_000;
@@ -34,6 +34,7 @@ export type LogInput =
   | { tick: number; type: "leave"; player: PlayerId }
   | { tick: number; type: "input"; player: PlayerId; seq: number; dx: number; dy: number }
   | { tick: number; type: "attack"; player: PlayerId; target: string }
+  | { tick: number; type: "power"; player: PlayerId; maxHp: number; damage: number }
   | { tick: number; type: "activity_created"; activity: string; enemies?: LogBaseEnemy[] }
   | { tick: number; type: "spawn"; enemy: LogBaseEnemy }
   | { tick: number; type: "kill"; player: PlayerId; enemy: string; xp: number }

@@ -9,9 +9,16 @@ import {
   type PlayerSnapshot,
 } from "@far-beyond-the-sun/engine";
 import { cameraDistance } from "./camera";
+import { clampZoom } from "./controls";
 
 const MAX_PLAYERS = 32;
-const MAX_ENEMIES = 16;
+/**
+ * Instanced-enemy capacity. The field spawns 21 creatures (AREA_CONTENT in
+ * the engine) that can be alive at once, so 16 silently dropped the last
+ * five from the picture; 32 leaves headroom. renderer.test pins the content
+ * count against this cap so growing the field forces a bump here.
+ */
+export const MAX_ENEMIES = 32;
 /** Framing half-width for activities: the fight happens near the middle, not across the arena. */
 const ACTIVITY_VIEW_HALF = 320;
 
@@ -106,6 +113,8 @@ export class ArenaRenderer {
   private readonly snapshots: RenderSnapshot[] = [];
   /** Where the camera sits relative to the arena center; its length is fitted to the viewport. */
   private readonly offset = new THREE.Vector3(0, 1150, 520);
+  /** Wheel/keyboard zoom factor (1 = the fitted view), clamped by the control map. */
+  private zoom = 1;
   private roomId = "";
 
   constructor(canvas: HTMLCanvasElement) {
@@ -194,8 +203,21 @@ export class ArenaRenderer {
   /** Keep the framed area in view: portrait viewports need the camera farther back. */
   private fitCamera(): void {
     const distance = cameraDistance(this.camera.aspect, this.camera.fov, this.offset.y, this.offset.z, this.sceneHalf);
-    this.camera.position.copy(this.offset).setLength(distance);
+    // Zoom scales the fitted distance: closer for a detail view, farther for the whole arena.
+    this.camera.position.copy(this.offset).setLength(distance / this.zoom);
     this.camera.lookAt(0, 0, 0);
+  }
+
+  /** Set the zoom factor (already clamped by the caller's control map). */
+  setZoom(zoom: number): void {
+    const next = clampZoom(zoom);
+    if (next === this.zoom) return;
+    this.zoom = next;
+    this.fitCamera();
+  }
+
+  zoomLevel(): number {
+    return this.zoom;
   }
 
   push(snapshot: RenderSnapshot): void {

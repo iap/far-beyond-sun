@@ -20,14 +20,19 @@ export const SPEED = 220;
  * v3: combat primitives (hp, attacks, down/respawn) in the shared step.
  * v4: enemies (spawn, chase/attack AI, telegraphed strikes) in the shared step.
  * v5: character-driven combat power (maxHp, damage) on players.
+ * v6: deterministic body separation (players and enemies no longer stack).
  * v7: a player's attack damages enemies with their character's damage too,
  *     not the constant melee damage (levels were dead against the only
  *     reachable target).
- * v8: passive creatures (field area): a behaviour field, a home anchor and a
+ * v8 (field line): passive creatures: a behaviour field, a home anchor and a
  *     deterministic amble instead of the chaser AI.
- * v9: a struck passive creature flees briefly instead of ignoring the blow.
+ * v9 (field line): a struck passive creature flees briefly.
+ * v10 (reconciled): setPlayerPower ends a down state; spawnEnemy refuses a
+ *     different kind under an existing id; enemy snapshots carry maxHp.
+ * v11: body separation and enemy movement clamp by the enemy radius (18),
+ *     not the player radius (16) that let a pushed enemy sit in the wall.
  */
-export const SIM_VERSION = 9;
+export const SIM_VERSION = 11;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -156,12 +161,17 @@ export interface EnemyConfig {
 
 /**
  * Place one enemy. Ids come from the caller (content), so the room holds no
- * hidden counter and a checkpoint restores them exactly. Idempotent like
- * `addPlayer`: respawning an existing id returns the existing state.
+ * hidden counter and a checkpoint restores them exactly. Idempotent for the
+ * SAME kind: a repeated spawn returns the existing state untouched (its hp,
+ * position and config are authoritative). A different kind under an existing
+ * id is a content bug, so it throws instead of silently keeping the old one.
  */
 export function spawnEnemy(room: RoomState, id: EnemyId, kind: string, at: { x: number; y: number }, config: EnemyConfig = {}): EnemyState {
   const existing = room.enemies.get(id);
-  if (existing) return existing;
+  if (existing) {
+    if (existing.kind !== kind) throw new Error(`spawnEnemy: ${id} is already a ${existing.kind}, not a ${kind}`);
+    return existing;
+  }
   const hp = config.hp ?? 100;
   const enemy: EnemyState = {
     id,
@@ -212,7 +222,10 @@ export function addPlayer(room: RoomState, id: PlayerId): PlayerState {
 
 /**
  * Apply character-derived power to a player already in the room: the hp
- * ceiling (and a full heal, as on entering a room), and attack damage.
+ * ceiling, attack damage, and a full heal. Because this is what entering a
+ * room (or resuming a session) does, it also ends a down state: leaving the
+ * respawn timer set would discard the heal at respawn and keep the player
+ * frozen despite full hp.
  */
 export function setPlayerPower(room: RoomState, id: PlayerId, power: { maxHp: number; damage: number }): boolean {
   const p = room.players.get(id);
@@ -220,6 +233,7 @@ export function setPlayerPower(room: RoomState, id: PlayerId, power: { maxHp: nu
   p.maxHp = power.maxHp;
   p.hp = power.maxHp;
   p.damage = power.damage;
+  p.respawnAtTick = undefined;
   return true;
 }
 
@@ -230,9 +244,9 @@ export function isDown(player: PlayerState, tick: number): boolean {
 
 /**
  * One melee attack from `attackerId` at `targetId`: same room, both up, in
- * range, and the attacker's cooldown elapsed. Applies fixed melee damage and
- * starts a respawn timer on a killing blow. Returns whether it landed, so the
- * server can log exactly the accepted attacks for replay.
+ * range, and the attacker's cooldown elapsed. Applies the attacker's melee
+ * damage and starts a respawn timer on a killing blow. Returns whether it
+ * landed, so the server can log exactly the accepted attacks for replay.
  */
 export function attack(room: RoomState, attackerId: PlayerId, targetId: PlayerId | EnemyId): boolean {
   if (attackerId === targetId) return false;
@@ -339,10 +353,12 @@ function separateBodies(room: RoomState): void {
       const ux = dist > 0 ? dx / dist : 1;
       const uy = dist > 0 ? dy / dist : 0;
       const half = (min - dist) / 2;
-      a.x = clamp(a.x - ux * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      a.y = clamp(a.y - uy * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      b.x = clamp(b.x + ux * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      b.y = clamp(b.y + uy * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+      // Each body clamps by its OWN radius: an enemy (r=18) held to the
+      // player radius (16) could be pushed 2 units into the arena wall.
+      a.x = clamp(a.x - ux * half, bodies[i].radius, ARENA - bodies[i].radius);
+      a.y = clamp(a.y - uy * half, bodies[i].radius, ARENA - bodies[i].radius);
+      b.x = clamp(b.x + ux * half, bodies[j].radius, ARENA - bodies[j].radius);
+      b.y = clamp(b.y + uy * half, bodies[j].radius, ARENA - bodies[j].radius);
     }
   }
 }
@@ -402,8 +418,8 @@ function stepEnemies(room: RoomState): void {
     }
     const dir = normalizeDirection(target.x - enemy.x, target.y - enemy.y);
     if (dir) {
-      enemy.x = clamp(enemy.x + dir.x * enemy.speed * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      enemy.y = clamp(enemy.y + dir.y * enemy.speed * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+      enemy.x = clamp(enemy.x + dir.x * enemy.speed * DT, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+      enemy.y = clamp(enemy.y + dir.y * enemy.speed * DT, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
     }
   }
 }
@@ -474,6 +490,7 @@ export function snapshot(room: RoomState): Snapshot {
       x: e.x,
       y: e.y,
       hp: e.hp,
+      maxHp: e.maxHp,
       ...(e.strikeAtTick !== undefined ? { strike: { x: e.strikeX ?? e.x, y: e.strikeY ?? e.y, atTick: e.strikeAtTick } } : {}),
     });
   }

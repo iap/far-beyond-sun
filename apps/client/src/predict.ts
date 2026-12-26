@@ -42,6 +42,43 @@ export function integrate(pos: Position, dx: number, dy: number, dtSeconds: numb
   return { x: clamp(pos.x + dir.x * SPEED * dtSeconds), y: clamp(pos.y + dir.y * SPEED * dtSeconds) };
 }
 
+/**
+ * Correction distance (world units) below which a reconciliation is not
+ * visible to the player. Kill criterion 2 counts a reconciliation as a
+ * rollback only when it exceeds this threshold, so a sub-pixel snap does not
+ * inflate the rollback rate.
+ */
+export const ROLLBACK_EPSILON = 0.5;
+
+/** Per-predictor reconciliation counters, read by the ?debug HUD. */
+export interface PredictorStats {
+  /** Snapshots reconciled against an existing prediction. */
+  reconciliations: number;
+  /** Reconciliations whose correction exceeded {@link ROLLBACK_EPSILON}. */
+  rollbacks: number;
+  /**
+   * Rendered frames the prediction advanced. The kill criterion is a share of
+   * frames, so a rollback (one visible snap) is compared against this, not
+   * against the 20 Hz snapshot count.
+   */
+  frames: number;
+  /** Largest correction distance seen, in world units. */
+  maxCorrection: number;
+  /** Mean correction distance over every reconciliation, in world units. */
+  meanCorrection: number;
+}
+
+/**
+ * Nearest-rank percentile of `samples` (0-1), or undefined when empty. It
+ * copies and sorts, so the caller's sample buffer is untouched.
+ */
+export function percentile(samples: readonly number[], p: number): number | undefined {
+  if (samples.length === 0) return undefined;
+  const sorted = [...samples].sort((a, b) => a - b);
+  const rank = Math.ceil(Math.min(Math.max(p, 0), 1) * sorted.length) - 1;
+  return sorted[Math.min(Math.max(rank, 0), sorted.length - 1)];
+}
+
 /** Upper bound on one advance, so a backgrounded tab cannot teleport on return. */
 const MAX_ADVANCE_MS = 250;
 
@@ -72,12 +109,22 @@ export class LocalPredictor {
   private lastAdvance: number | undefined;
   /** Not cleared by reset(): the metric is for the whole session, not one room. */
   readonly counters: PredictionCounters = { frames: 0, reconciles: 0, corrections: 0, lastCorrection: 0 };
+  private reconciliations = 0;
+  private rollbacks = 0;
+  private frames = 0;
+  private maxCorrection = 0;
+  private totalCorrection = 0;
 
   reset(): void {
     this.predicted = undefined;
     this.pending = [];
     this.dir = { dx: 0, dy: 0 };
     this.lastAdvance = undefined;
+    this.reconciliations = 0;
+    this.rollbacks = 0;
+    this.frames = 0;
+    this.maxCorrection = 0;
+    this.totalCorrection = 0;
   }
 
   /** Record an input that was actually sent (seq assigned by the transport). */
@@ -106,6 +153,29 @@ export class LocalPredictor {
       const end = i + 1 < this.pending.length ? this.pending[i + 1].at : receivedAt;
       pos = integrate(pos, input.dx, input.dy, Math.max(0, end - input.at) / 1000);
     }
+    // Measure only once a prediction existed: the first snapshot establishes
+    // the prediction rather than correcting one (kill criterion 2). The
+    // prediction is brought to the snapshot's arrival time first, because the
+    // gap since the last rendered frame is ordinary forward motion: comparing
+    // against the frame-time position would count a perfect server as a
+    // rollback (0.88u at a 4 ms gap, well past the threshold).
+    if (before) {
+      const expected = this.advanceTo(receivedAt) ?? before;
+      const dx = pos.x - expected.x;
+      const dy = pos.y - expected.y;
+      // Only backward or lateral displacement is a visible rollback. A purely
+      // forward correction is ordinary network delay: the server applied the
+      // acked input later than the client sent it, so its position is ahead,
+      // not a snap the player perceives as a rollback.
+      const dir = normalizeDirection(this.dir.dx, this.dir.dy);
+      const along = dir ? dx * dir.x + dy * dir.y : 0;
+      const lateral = dir ? Math.abs(dx * -dir.y + dy * dir.x) : Math.hypot(dx, dy);
+      const correction = Math.hypot(lateral, Math.max(0, -along));
+      this.reconciliations++;
+      this.totalCorrection += correction;
+      if (correction > this.maxCorrection) this.maxCorrection = correction;
+      if (correction > ROLLBACK_EPSILON) this.rollbacks++;
+    }
     this.predicted = pos;
     this.lastAdvance = receivedAt;
     if (before) {
@@ -115,6 +185,17 @@ export class LocalPredictor {
       this.counters.lastCorrection = correction;
       if (correction > VISIBLE_ROLLBACK) this.counters.corrections++;
     }
+  }
+
+  /** Reconciliation counters for the ?debug HUD (kill criterion 2). */
+  stats(): PredictorStats {
+    return {
+      reconciliations: this.reconciliations,
+      rollbacks: this.rollbacks,
+      frames: this.frames,
+      maxCorrection: this.maxCorrection,
+      meanCorrection: this.reconciliations === 0 ? 0 : this.totalCorrection / this.reconciliations,
+    };
   }
 
   /**
@@ -134,8 +215,18 @@ export class LocalPredictor {
 
   /** Advance the prediction to `now`, integrating the latest sent direction. */
   advance(now: number): Position | undefined {
+    this.frames++;
+    this.counters.frames++; // rendered frames only: reconciliation catch-up is not a frame
+    return this.advanceTo(now);
+  }
+
+  /**
+   * Integration shared by the render loop and reconciliation. Reconciliation
+   * catches the prediction up to the snapshot's arrival time but does not
+   * render, so it must not count as a frame (the frame share is the criterion).
+   */
+  private advanceTo(now: number): Position | undefined {
     if (!this.predicted) return undefined;
-    this.counters.frames++;
     if (this.lastAdvance === undefined) this.lastAdvance = now;
     const dtMs = Math.min(Math.max(0, now - this.lastAdvance), MAX_ADVANCE_MS);
     this.lastAdvance = now;

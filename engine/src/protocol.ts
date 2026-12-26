@@ -18,13 +18,18 @@
  * v6 exposes an enemy's telegraphed strike (locked point and landing tick) so
  * a client can draw the warning it must dodge.
  *
- * v7 reshapes the world around the field area: the room kind is `hub | area`,
- * a player enters and returns (`enter`/`return`) instead of launching rounds,
- * kills award xp (`xp` replaces the round `result`), the room info drops the
- * round clock and beacon, and enemy snapshots carry their behaviour so the
- * client can draw a passive creature differently from a hostile one.
+ * v7 (field line) reshapes the world around the field area: the room kind is
+ * `hub | area`, a player enters and returns (`enter`/`return`) instead of
+ * launching rounds, kills award xp (`xp` replaces the round `result`), the
+ * room info drops the round clock and beacon, and enemy snapshots carry their
+ * behaviour so the client can draw a passive creature differently.
+ *
+ * v8 (reconciled) merges the two divergent v7s: enemy snapshots carry BOTH
+ * `behavior` (field line) and `maxHp` (activity-HUD line, so a bar shows a
+ * fraction), and `PROTOCOL_VERSION` bumps to 8 because the field line's v7
+ * and the activity line's v7 were never wire-compatible.
  */
-export const PROTOCOL_VERSION = 7 as const;
+export const PROTOCOL_VERSION = 8 as const;
 
 /** Server-issued identifiers. Never key anything by a client-supplied string. */
 export type PlayerId = string;
@@ -54,6 +59,8 @@ export interface EnemySnapshot {
   x: number;
   y: number;
   hp: number;
+  /** Hit-point ceiling, so the bar's fraction is (hp / maxHp). */
+  maxHp: number;
   /** Present while a strike winds up: the locked danger point and when it lands. */
   strike?: { x: number; y: number; atTick: number };
 }

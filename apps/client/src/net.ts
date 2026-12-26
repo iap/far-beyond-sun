@@ -54,7 +54,10 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 function isValidPlayers(value: unknown): value is PlayerSnapshot[] {
-  return Array.isArray(value) && value.every((p) => isRecord(p) && typeof p.id === "string" && isFiniteNumber(p.x) && isFiniteNumber(p.y));
+  return (
+    Array.isArray(value) &&
+    value.every((p) => isRecord(p) && typeof p.id === "string" && isFiniteNumber(p.x) && isFiniteNumber(p.y) && isFiniteNumber(p.hp) && isFiniteNumber(p.maxHp))
+  );
 }
 
 function validIdList(value: unknown): PlayerId[] {
@@ -83,6 +86,10 @@ function validEnemies(value: unknown): EnemySnapshot[] {
     if (!isRecord(e) || typeof e.id !== "string" || typeof e.kind !== "string" || !isFiniteNumber(e.x) || !isFiniteNumber(e.y) || !isFiniteNumber(e.hp)) {
       continue;
     }
+    // A malformed ceiling falls back to the current hp (a full bar) rather
+    // than dropping a live enemy: hp is the number the fight depends on, and
+    // a non-positive ceiling must never hide it.
+    const maxHp = isFiniteNumber(e.maxHp) && e.maxHp > 0 ? e.maxHp : e.hp;
     // A malformed telegraph is dropped, never trusted: the renderer reads it.
     const strike =
       isRecord(e.strike) && isFiniteNumber(e.strike.x) && isFiniteNumber(e.strike.y) && isFiniteNumber(e.strike.atTick)
@@ -95,6 +102,7 @@ function validEnemies(value: unknown): EnemySnapshot[] {
       x: e.x,
       y: e.y,
       hp: e.hp,
+      maxHp,
       ...(strike ? { strike } : {}),
     });
   }
@@ -285,6 +293,8 @@ export class RoomClient {
         !isRecord(session) ||
         typeof session.token !== "string" ||
         session.token.length === 0 ||
+        typeof session.playerId !== "string" ||
+        session.playerId.length === 0 ||
         !isRecord(character) ||
         typeof character.name !== "string" ||
         !isFiniteNumber((character as { level?: unknown }).level)

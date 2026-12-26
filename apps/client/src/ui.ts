@@ -66,6 +66,14 @@ function saveHudSetting(hud: boolean): void {
   }
 }
 
+/**
+ * Failures a retry could fix and Play must never bypass: the server dead-ends
+ * the connection on these, so "the world answered" is not permission to enter.
+ */
+export function isFatalStatus(text: string): boolean {
+  return text === "protocol mismatch" || text.startsWith("error:") || text.startsWith("misconfigured");
+}
+
 export class Ui {
   private readonly title = qs<HTMLElement>("#title");
   private readonly titleStatus = qs<HTMLElement>("#title-status");
@@ -97,30 +105,67 @@ export class Ui {
   private lastWhere = "";
   private xpTimer?: ReturnType<typeof setTimeout>;
 
+  /** Every DOM listener this Ui owns; dispose aborts them all at once. */
+  private readonly listeners = new AbortController();
+
   constructor(private readonly intents: UiIntents) {
-    this.playButton.addEventListener("click", () => this.intents.play());
-    this.retryButton.addEventListener("click", () => this.intents.retry());
-    this.groupButton.addEventListener("click", () => {
-      if (this.target.value) this.intents.invite(this.target.value);
-    });
-    qs<HTMLButtonElement>("#enter-area").addEventListener("click", () => this.intents.enter());
-    qs<HTMLButtonElement>("#leave-area").addEventListener("click", () => this.intents.returnToHub());
-    qs<HTMLButtonElement>("#resume").addEventListener("click", () => this.intents.resume());
-    qs<HTMLButtonElement>("#hud-toggle").addEventListener("click", () => this.intents.toggleHud());
-    this.chatForm.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const text = this.chatInput.value.trim();
-      if (!text) return;
-      this.intents.chat(text);
-      this.chatInput.value = "";
-      this.chatInput.blur(); // hand the keyboard back to movement
-    });
-    this.chatInput.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") this.chatInput.blur();
-    });
+    const { signal } = this.listeners;
+    this.playButton.addEventListener("click", () => this.intents.play(), { signal });
+    this.retryButton.addEventListener("click", () => this.intents.retry(), { signal });
+    this.groupButton.addEventListener(
+      "click",
+      () => {
+        if (this.target.value) this.intents.invite(this.target.value);
+      },
+      { signal },
+    );
+    qs<HTMLButtonElement>("#enter-area").addEventListener("click", () => this.intents.enter(), { signal });
+    qs<HTMLButtonElement>("#leave-area").addEventListener("click", () => this.intents.returnToHub(), { signal });
+    qs<HTMLButtonElement>("#resume").addEventListener("click", () => this.intents.resume(), { signal });
+    qs<HTMLButtonElement>("#hud-toggle").addEventListener("click", () => this.intents.toggleHud(), { signal });
+    this.chatForm.addEventListener(
+      "submit",
+      (event) => {
+        event.preventDefault();
+        const text = this.chatInput.value.trim();
+        if (!text) return;
+        this.intents.chat(text);
+        this.chatInput.value = "";
+        this.chatInput.blur(); // hand the keyboard back to movement
+      },
+      { signal },
+    );
+    this.chatInput.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key === "Escape") this.chatInput.blur();
+        // Enter sends here too (the fake-DOM form never submits, and some
+        // browsers fire keydown without a submit): preventDefault stops the
+        // form's own submit from sending the same line twice.
+        if (event.key === "Enter") {
+          event.preventDefault();
+          this.sendChat();
+        }
+      },
+      { signal },
+    );
     // Escape closes a dialog natively; route the consequences through the intents.
-    this.pause.addEventListener("close", () => this.intents.resume());
+    this.pause.addEventListener("close", () => this.intents.resume(), { signal });
     this.applyHud();
+  }
+
+  /** Stop listening (hot reload, teardown): an aborted listener is removed by the browser. */
+  dispose(): void {
+    this.listeners.abort();
+  }
+
+  /** One chat line from the field: trimmed, cleared, and keyboard handed back. */
+  private sendChat(): void {
+    const text = this.chatInput.value.trim();
+    if (!text) return;
+    this.intents.chat(text);
+    this.chatInput.value = "";
+    this.chatInput.blur(); // hand the keyboard back to movement
   }
 
   /** Connection status under the title; Play lights up once the world answers. */
@@ -129,16 +174,16 @@ export class Ui {
       this.titleStatus.textContent = text;
       this.lastTitle = text;
       // Failures you can act on: retry appears for dead-end states.
-      const fatal = text === "protocol mismatch" || text.startsWith("error:") || text.startsWith("misconfigured");
-      this.retryButton.hidden = !fatal;
-      if (fatal) this.playButton.disabled = true;
+      this.retryButton.hidden = !isFatalStatus(text);
     }
-    if (this.playButton.disabled === canEnter) {
-      this.playButton.disabled = !canEnter;
-      if (canEnter) this.playButton.focus(); // never leave focus on a dead control
-    }
+    // One gate for Play: a fatal status outranks a world that would let us in.
+    const blocked = isFatalStatus(this.lastTitle) || !canEnter;
+    const wasBlocked = this.playButton.disabled;
+    this.playButton.disabled = blocked;
+    // Focus only on the real blocked -> open transition: re-asserting the same
+    // state must not steal focus back from wherever the player put it.
+    if (wasBlocked && !blocked) this.playButton.focus();
   }
-
   /** Leave the title; the world underneath becomes interactive (caller sets the screen). */
   enterGame(): void {
     this.title.hidden = true;
@@ -175,6 +220,11 @@ export class Ui {
     const fraction = hp.maxHp > 0 ? Math.min(Math.max(hp.hp / hp.maxHp, 0), 1) : 0;
     this.hpFill.style.width = `${fraction * 100}%`;
     this.hpFill.style.background = fraction > 0.5 ? "var(--good)" : fraction > 0.25 ? "var(--warn)" : "var(--danger)";
+    // Expose the value to assistive tech without a live region (20 Hz updates
+    // would be noise): a progressbar is read on demand.
+    this.hp.setAttribute("aria-valuemax", String(hp.maxHp));
+    this.hp.setAttribute("aria-valuenow", String(hp.hp));
+    this.hp.setAttribute("aria-valuetext", `${hp.hp} of ${hp.maxHp} health`);
     this.setHpText(`${hp.hp} / ${hp.maxHp}`);
   }
 
@@ -205,10 +255,12 @@ export class Ui {
         label.textContent = `${invite.from} invited you`;
         const accept = document.createElement("button");
         accept.textContent = "Accept";
-        accept.addEventListener("click", () => this.intents.accept(invite.from));
+        accept.setAttribute("aria-label", `Accept invite from ${invite.from}`);
+        accept.addEventListener("click", () => this.intents.accept(invite.from), { signal: this.listeners.signal });
         const decline = document.createElement("button");
         decline.textContent = "Decline";
-        decline.addEventListener("click", () => this.intents.decline(invite.from));
+        decline.setAttribute("aria-label", `Decline invite from ${invite.from}`);
+        decline.addEventListener("click", () => this.intents.decline(invite.from), { signal: this.listeners.signal });
         row.append(label, accept, decline);
         return row;
       }),
@@ -220,6 +272,7 @@ export class Ui {
   addChat(message: ChatMessage, me: PlayerId | undefined): void {
     const atBottom = this.chatLog.scrollHeight - this.chatLog.scrollTop - this.chatLog.clientHeight < 24;
     const row = document.createElement("li");
+    if (message.from === me) row.dataset.self = "true";
     const author = document.createElement("span");
     author.className = "from";
     author.textContent = chatAuthor(message.from, me);

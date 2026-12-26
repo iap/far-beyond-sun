@@ -20,15 +20,27 @@ export function shouldSendInput(dx: number, dy: number, lastDx: number, lastDy: 
  */
 export class Keyboard {
   private readonly keys = new Set<string>();
+  private readonly listeners = new AbortController();
 
   constructor(target: Window, doc: Pick<Document, "addEventListener" | "visibilityState"> = document) {
-    target.addEventListener("keydown", (e) => this.keys.add(e.key.toLowerCase()));
-    target.addEventListener("keyup", (e) => this.keys.delete(e.key.toLowerCase()));
-    target.addEventListener("blur", () => this.clear());
-    target.addEventListener("pagehide", () => this.clear());
-    doc.addEventListener("visibilitychange", () => {
-      if (doc.visibilityState === "hidden") this.clear();
-    });
+    const { signal } = this.listeners;
+    target.addEventListener("keydown", (e) => this.keys.add(e.key.toLowerCase()), { signal });
+    target.addEventListener("keyup", (e) => this.keys.delete(e.key.toLowerCase()), { signal });
+    target.addEventListener("blur", () => this.clear(), { signal });
+    target.addEventListener("pagehide", () => this.clear(), { signal });
+    doc.addEventListener(
+      "visibilitychange",
+      () => {
+        if (doc.visibilityState === "hidden") this.clear();
+      },
+      { signal },
+    );
+  }
+
+  /** Stop listening (hot reload, teardown): an aborted listener is removed by the browser. */
+  dispose(): void {
+    this.listeners.abort();
+    this.keys.clear();
   }
 
   /** Forget every held key (blur/pagehide/hidden, host pause, caller reset). */
@@ -76,6 +88,7 @@ export class PointerStick {
   private dir = { dx: 0, dy: 0 };
   /** Furthest the pointer went from the press point, to tell a tap from a drag. */
   private moved = 0;
+  private readonly listeners = new AbortController();
 
   constructor(
     private readonly target: HTMLElement,
@@ -84,42 +97,69 @@ export class PointerStick {
     /** Called on a tap (press and release without a drag), with the page point. */
     private readonly onTap?: (x: number, y: number) => void,
   ) {
-    target.addEventListener("pointerdown", (e) => {
-      if (this.pointerId !== undefined) return; // the first pointer owns the stick
-      if (e.button > 0) return; // right/middle mouse button is not a drag
-      this.pointerId = e.pointerId;
-      this.origin = { x: e.clientX, y: e.clientY };
-      this.dir = { dx: 0, dy: 0 };
-      this.moved = 0;
-      // Capture keeps move/up coming to the target even when the drag leaves it.
-      (target as HTMLElement & { setPointerCapture?: (id: number) => void }).setPointerCapture?.(e.pointerId);
-      e.preventDefault();
-    });
-    target.addEventListener("pointermove", (e) => {
-      if (e.pointerId !== this.pointerId) return;
-      this.moved = Math.max(this.moved, Math.hypot(e.clientX - this.origin.x, e.clientY - this.origin.y));
-      let dx = e.clientX - this.origin.x;
-      let dy = e.clientY - this.origin.y;
-      const len = Math.hypot(dx, dy);
-      if (len > STICK_RADIUS) {
-        dx *= STICK_RADIUS / len;
-        dy *= STICK_RADIUS / len;
-      }
-      this.dir = { dx: dx / STICK_RADIUS, dy: dy / STICK_RADIUS };
-    });
-    target.addEventListener("pointerup", (e) => {
-      if (e.pointerId !== this.pointerId) return;
-      if (this.moved <= TAP_SLOP) this.onTap?.(e.clientX, e.clientY);
-      this.release();
-    });
-    target.addEventListener("pointercancel", (e) => {
-      if (e.pointerId === this.pointerId) this.release();
-    });
-    win.addEventListener("blur", () => this.release());
-    win.addEventListener("pagehide", () => this.release());
-    doc.addEventListener("visibilitychange", () => {
-      if (doc.visibilityState === "hidden") this.release();
-    });
+    const { signal } = this.listeners;
+    target.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (this.pointerId !== undefined) return; // the first pointer owns the stick
+        if (e.button > 0) return; // right/middle mouse button is not a drag
+        this.pointerId = e.pointerId;
+        this.origin = { x: e.clientX, y: e.clientY };
+        this.dir = { dx: 0, dy: 0 };
+        this.moved = 0;
+        // Capture keeps move/up coming to the target even when the drag leaves it.
+        (target as HTMLElement & { setPointerCapture?: (id: number) => void }).setPointerCapture?.(e.pointerId);
+        e.preventDefault();
+      },
+      { signal },
+    );
+    target.addEventListener(
+      "pointermove",
+      (e) => {
+        if (e.pointerId !== this.pointerId) return;
+        this.moved = Math.max(this.moved, Math.hypot(e.clientX - this.origin.x, e.clientY - this.origin.y));
+        let dx = e.clientX - this.origin.x;
+        let dy = e.clientY - this.origin.y;
+        const len = Math.hypot(dx, dy);
+        if (len > STICK_RADIUS) {
+          dx *= STICK_RADIUS / len;
+          dy *= STICK_RADIUS / len;
+        }
+        this.dir = { dx: dx / STICK_RADIUS, dy: dy / STICK_RADIUS };
+      },
+      { signal },
+    );
+    target.addEventListener(
+      "pointerup",
+      (e) => {
+        if (e.pointerId !== this.pointerId) return;
+        if (this.moved <= TAP_SLOP) this.onTap?.(e.clientX, e.clientY);
+        this.release();
+      },
+      { signal },
+    );
+    target.addEventListener(
+      "pointercancel",
+      (e) => {
+        if (e.pointerId === this.pointerId) this.release();
+      },
+      { signal },
+    );
+    win.addEventListener("blur", () => this.release(), { signal });
+    win.addEventListener("pagehide", () => this.release(), { signal });
+    doc.addEventListener(
+      "visibilitychange",
+      () => {
+        if (doc.visibilityState === "hidden") this.release();
+      },
+      { signal },
+    );
+  }
+
+  /** Stop listening (hot reload, teardown) and forget the held pointer. */
+  dispose(): void {
+    this.listeners.abort();
+    this.release();
   }
 
   /** True while a pointer is held (even before it moves). */
