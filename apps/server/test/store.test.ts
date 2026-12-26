@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -383,5 +383,16 @@ describe("SqliteStore", () => {
     expect(claims).toHaveLength(1);
     unlinkSync(lockPath);
     unlinkSync(join(file, "..", claims[0]));
+  });
+
+  it("takes over a takeover mutex left by a crashed process and releases it", () => {
+    const file = path();
+    const mutex = `${file}.lock.takeover`;
+    mkdirSync(mutex);
+    writeFileSync(`${mutex}/pid`, "999999\n"); // crashed holder: no such process
+    const store = new SqliteStore(file); // must not deadlock on the stale mutex
+    expect(store).toBeDefined();
+    expect(existsSync(mutex)).toBe(false); // released after acquisition
+    store.close();
   });
 });

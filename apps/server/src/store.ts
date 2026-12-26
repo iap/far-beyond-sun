@@ -13,7 +13,7 @@
  * the caller saves it back.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Character, CharacterId, Session } from "@far-beyond-the-sun/engine";
 
@@ -265,7 +265,71 @@ function isLockOwnerAlive(content: string | undefined): boolean {
   }
 }
 
+/**
+ * Takeover mutex: stale-lock takeover renames the lock path away, which
+ * briefly leaves it vacant -- a fresh writer could claim the vacancy while
+ * the original (just-refreshed, live) owner's lock sits in our claim file,
+ * giving two writers. Serializing every acquisition (fresh create AND
+ * takeover) under an mkdir mutex closes that window: mkdir is the atomic
+ * test-and-set, and no contender can be inside the rename window at once.
+ * A mutex left by a crashed holder is taken over when its pid is dead.
+ */
+function acquireTakeoverMutex(lockPath: string): string {
+  const mutex = `${lockPath}.takeover`;
+  const pidPath = `${mutex}/pid`;
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try {
+      mkdirSync(mutex);
+    } catch (error) {
+      if ((error as { code?: string }).code !== "EEXIST") throw error;
+      const holder = readLock(pidPath);
+      if (holder !== undefined && !isLockOwnerAlive(holder)) {
+        // Stale mutex from a crashed holder: claim it by renaming away
+        // (exactly one contender wins the rename), then retry mkdir.
+        const claim = `${mutex}.stale.${process.pid}.${randomUUID()}`;
+        try {
+          renameSync(mutex, claim);
+          rmSync(claim, { recursive: true, force: true });
+        } catch (renameError) {
+          if ((renameError as { code?: string }).code !== "ENOENT") throw renameError;
+        }
+        continue;
+      }
+      if (Date.now() > deadline) throw new Error(`timed out waiting for the store lock takeover mutex ${mutex}`);
+      // Brief sync-tool wait: acquisition is startup-only and synchronous.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      continue;
+    }
+    writeFileSync(pidPath, `${process.pid}\n`);
+    return mutex;
+  }
+}
+
+function releaseTakeoverMutex(mutex: string): void {
+  try {
+    unlinkSync(`${mutex}/pid`);
+  } catch {
+    // Already gone.
+  }
+  try {
+    rmdirSync(mutex);
+  } catch {
+    // Already gone.
+  }
+}
+
 function acquireStoreLock(path: string): string | undefined {
+  if (path === ":memory:") return undefined;
+  const mutex = acquireTakeoverMutex(`${path}.lock`);
+  try {
+    return acquireStoreLockLocked(path);
+  } finally {
+    releaseTakeoverMutex(mutex);
+  }
+}
+
+function acquireStoreLockLocked(path: string): string | undefined {
   if (path === ":memory:") return undefined;
   const lockPath = `${path}.lock`;
   for (let attempt = 0; attempt < 5; attempt++) {
