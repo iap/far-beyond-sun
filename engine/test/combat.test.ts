@@ -181,6 +181,35 @@ describe("combat primitives", () => {
     expect(Math.hypot(one.a.x - one.b.x, one.a.y - one.b.y)).toBeGreaterThanOrEqual(PLAYER_RADIUS * 2 - 1e-9);
   });
 
+  it("separates a stack of four players, every pair", () => {
+    const room = createRoom();
+    const players = [addPlayer(room, "p_a"), addPlayer(room, "p_b"), addPlayer(room, "p_c"), addPlayer(room, "p_d")];
+    for (const p of players.slice(1)) {
+      p.x = players[0].x;
+      p.y = players[0].y;
+    }
+    stepRoom(room);
+    for (let i = 0; i < players.length; i++)
+      for (let j = i + 1; j < players.length; j++) {
+        const d = Math.hypot(players[i].x - players[j].x, players[i].y - players[j].y);
+        // Bounded passes converge geometrically: the residual is sub-pixel
+        // (here < 0.01 units), not exactly zero.
+        expect(d).toBeGreaterThanOrEqual(PLAYER_RADIUS * 2 - 0.01);
+      }
+  });
+
+  it("separates a coincident player and enemy at a wall by their own radii", () => {
+    const room = createRoom();
+    const p = addPlayer(room, "p_a");
+    const e = spawnEnemy(room, "e_1", "drone", { x: p.x, y: p.y });
+    p.x = PLAYER_RADIUS; // both pinned to the left wall
+    p.y = 500;
+    e.x = PLAYER_RADIUS;
+    e.y = 500;
+    stepRoom(room);
+    expect(Math.hypot(p.x - e.x, p.y - e.y)).toBeGreaterThanOrEqual(PLAYER_RADIUS + ENEMY_RADIUS - 1e-9);
+  });
+
   it("keeps players out of enemies, and a down player is no obstacle", () => {
     const room = createRoom();
     const p = addPlayer(room, "p_a");

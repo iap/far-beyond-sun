@@ -31,8 +31,11 @@ export const SPEED = 220;
  *     different kind under an existing id; enemy snapshots carry maxHp.
  * v11: body separation and enemy movement clamp by the enemy radius (18),
  *     not the player radius (16) that let a pushed enemy sit in the wall.
+ * v12: separation repeats bounded passes and carries wall-clipped pushes to
+ *     the other body, so stacks of 3+ bodies converge (ported from
+ *     origin/fix/merged-pr-findings; absorbs v11's clamp rule).
  */
-export const SIM_VERSION = 11;
+export const SIM_VERSION = 12;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -325,12 +328,16 @@ export function stepRoom(room: RoomState): void {
 
 /**
  * Push overlapping bodies apart, deterministically: players and enemies are
- * one list sorted by id, every pair is resolved in that order with an equal
- * push, and the arena clamp keeps everyone inside. Without it, actors occupy
+ * one list sorted by id, every pair is resolved in that order, and the whole
+ * pass repeats a fixed number of times so a later push cannot leave an earlier
+ * pair overlapping. Each body is clamped with its OWN radius; a push that a
+ * wall clips is handed to the other body instead of being discarded. Without it, actors occupy
  * the same point exactly (the spawn slots do, and enemies chasing the same
  * player do), which makes the fight unreadable and would break any future
  * body-blocking or PvP. Down players are not obstacles.
  */
+const MAX_SEPARATION_PASSES = 8;
+
 function separateBodies(room: RoomState): void {
   const bodies: Array<{ body: { x: number; y: number }; radius: number }> = [
     ...[...room.players.values()]
@@ -339,27 +346,40 @@ function separateBodies(room: RoomState): void {
       .map((p) => ({ body: p, radius: PLAYER_RADIUS })),
     ...[...room.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((e) => ({ body: e, radius: ENEMY_RADIUS })),
   ];
-  for (let i = 0; i < bodies.length; i++) {
-    for (let j = i + 1; j < bodies.length; j++) {
-      const a = bodies[i].body;
-      const b = bodies[j].body;
-      const min = bodies[i].radius + bodies[j].radius;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const distSq = dx * dx + dy * dy;
-      if (distSq >= min * min) continue;
-      // Exactly stacked: split along +x, a deterministic axis independent of Map order.
-      const dist = Math.sqrt(distSq);
-      const ux = dist > 0 ? dx / dist : 1;
-      const uy = dist > 0 ? dy / dist : 0;
-      const half = (min - dist) / 2;
-      // Each body clamps by its OWN radius: an enemy (r=18) held to the
-      // player radius (16) could be pushed 2 units into the arena wall.
-      a.x = clamp(a.x - ux * half, bodies[i].radius, ARENA - bodies[i].radius);
-      a.y = clamp(a.y - uy * half, bodies[i].radius, ARENA - bodies[i].radius);
-      b.x = clamp(b.x + ux * half, bodies[j].radius, ARENA - bodies[j].radius);
-      b.y = clamp(b.y + uy * half, bodies[j].radius, ARENA - bodies[j].radius);
+  // Repeated bounded passes: one pass leaves three-or-more stacks (and a pair
+  // re-overlapped by a later push) still intersecting. Each body clamps by its
+  // OWN radius; a push a wall clips is carried to the other body, so a
+  // coincident pair at the edge ends a full diameter apart, not one radius.
+  for (let pass = 0; pass < MAX_SEPARATION_PASSES; pass++) {
+    let moved = false;
+    for (let i = 0; i < bodies.length; i++) {
+      for (let j = i + 1; j < bodies.length; j++) {
+        const a = bodies[i].body;
+        const b = bodies[j].body;
+        const ra = bodies[i].radius;
+        const rb = bodies[j].radius;
+        const min = ra + rb;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= min * min) continue;
+        moved = true;
+        // Exactly stacked: split along +x, a deterministic axis independent of Map order.
+        const dist = Math.sqrt(distSq);
+        const ux = dist > 0 ? dx / dist : 1;
+        const uy = dist > 0 ? dy / dist : 0;
+        const half = (min - dist) / 2;
+        const aWantX = a.x - ux * half;
+        const aWantY = a.y - uy * half;
+        a.x = clamp(aWantX, ra, ARENA - ra);
+        a.y = clamp(aWantY, ra, ARENA - ra);
+        const carryX = a.x - aWantX;
+        const carryY = a.y - aWantY;
+        b.x = clamp(b.x + ux * half + carryX, rb, ARENA - rb);
+        b.y = clamp(b.y + uy * half + carryY, rb, ARENA - rb);
+      }
     }
+    if (!moved) break;
   }
 }
 
