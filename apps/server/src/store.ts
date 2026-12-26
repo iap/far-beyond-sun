@@ -255,7 +255,8 @@ function createLockFile(lockPath: string): void {
 
 /** Whether the process named in a lock file still exists (EPERM means it does, we just cannot signal it). */
 function isLockOwnerAlive(content: string | undefined): boolean {
-  const pid = Number((content ?? "").trim());
+  // First line only: the takeover pid file carries a second ownership-token line.
+  const pid = Number((content ?? "").split("\n")[0].trim());
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
@@ -274,7 +275,25 @@ function isLockOwnerAlive(content: string | undefined): boolean {
  * test-and-set, and no contender can be inside the rename window at once.
  * A mutex left by a crashed holder is taken over when its pid is dead.
  */
-function acquireTakeoverMutex(lockPath: string): string {
+interface TakeoverMutex {
+  dir: string;
+  /** Inode captured at mkdir: detects our directory being renamed away and recreated by a takeover. */
+  ino: number;
+  /** Random ownership token written beside the pid: detects another holder's recreated directory. */
+  token: string;
+}
+
+function ownsMutex(mutex: TakeoverMutex): boolean {
+  try {
+    if (statSync(mutex.dir).ino !== mutex.ino) return false;
+  } catch {
+    return false;
+  }
+  const content = readLock(`${mutex.dir}/pid`);
+  return content !== undefined && content.split("\n")[1]?.trim() === mutex.token;
+}
+
+function acquireTakeoverMutex(lockPath: string): TakeoverMutex {
   const mutex = `${lockPath}.takeover`;
   const pidPath = `${mutex}/pid`;
   const deadline = Date.now() + 5000;
@@ -318,9 +337,16 @@ function acquireTakeoverMutex(lockPath: string): string {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
       continue;
     }
+    const mine: TakeoverMutex = { dir: mutex, ino: statSync(mutex).ino, token: randomUUID() };
     try {
-      writeFileSync(pidPath, `${process.pid}\n`);
+      // Exclusive create: if a contender recreated this directory and already
+      // published its pid, we must not overwrite theirs.
+      writeFileSync(pidPath, `${process.pid}\n${mine.token}\n`, { flag: "wx" });
     } catch (error) {
+      if (!ownsMutexDir(mutex, mine.ino)) {
+        // Our directory was taken over mid-creation: theirs now, not ours to remove.
+        throw new Error(`store lock takeover mutex ${mutex} ownership lost during creation; refusing to continue`);
+      }
       // Never leave a pidless mutex behind: later starters would wait on it.
       try {
         rmdirSync(mutex);
@@ -329,18 +355,36 @@ function acquireTakeoverMutex(lockPath: string): string {
       }
       throw error;
     }
-    return mutex;
+    // Verify ownership before entering the locked section: if we were paused
+    // after mkdir and a contender took the directory over (rename + recreate),
+    // our inode/token no longer match and we must fail closed, not proceed
+    // as a second holder inside the other contender's mutex.
+    if (!ownsMutex(mine)) {
+      throw new Error(`store lock takeover mutex ${mutex} ownership lost during creation; refusing to continue`);
+    }
+    return mine;
   }
 }
 
-function releaseTakeoverMutex(mutex: string): void {
+function ownsMutexDir(dir: string, ino: number): boolean {
   try {
-    unlinkSync(`${mutex}/pid`);
+    return statSync(dir).ino === ino;
+  } catch {
+    return false;
+  }
+}
+
+function releaseTakeoverMutex(mutex: TakeoverMutex): void {
+  // Release only a mutex that is still ours: a recreated directory belongs
+  // to its new holder, and removing it would defeat the single-writer lock.
+  if (!ownsMutex(mutex)) return;
+  try {
+    unlinkSync(`${mutex.dir}/pid`);
   } catch {
     // Already gone.
   }
   try {
-    rmdirSync(mutex);
+    rmdirSync(mutex.dir);
   } catch {
     // Already gone.
   }
