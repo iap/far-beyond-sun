@@ -253,6 +253,18 @@ function createLockFile(lockPath: string): void {
   }
 }
 
+/** Whether the process named in a lock file still exists (EPERM means it does, we just cannot signal it). */
+function isLockOwnerAlive(content: string | undefined): boolean {
+  const pid = Number((content ?? "").trim());
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (probe) {
+    return (probe as { code?: string }).code === "EPERM";
+  }
+}
+
 function acquireStoreLock(path: string): string | undefined {
   if (path === ":memory:") return undefined;
   const lockPath = `${path}.lock`;
@@ -266,16 +278,7 @@ function acquireStoreLock(path: string): string | undefined {
     const content = readLock(lockPath);
     if (content === undefined) continue; // released between our attempts: retry
     const pid = Number(content.trim());
-    let alive = false;
-    if (Number.isInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, 0);
-        alive = true;
-      } catch (probe) {
-        alive = (probe as { code?: string }).code === "EPERM";
-      }
-    }
-    if (alive) throw new Error(`store file ${path} is already in use by process ${pid} (one writer only, ADR 0003)`);
+    if (isLockOwnerAlive(content)) throw new Error(`store file ${path} is already in use by process ${pid} (one writer only, ADR 0003)`);
     // Stale lock from a dead process. Claim it by renaming it away: only one
     // competitor's rename can succeed, the losers see ENOENT and retry.
     const claim = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
@@ -289,10 +292,18 @@ function acquireStoreLock(path: string): string | undefined {
     if (claimed !== content) {
       // The lock changed between our read and the rename: we did not claim
       // what we judged stale, so put it back best-effort and retry.
+      let restored = true;
       try {
         linkSync(claim, lockPath);
-      } catch {
-        // Another lock already took the path; dropping ours cannot leak one.
+      } catch (error) {
+        if ((error as { code?: string }).code !== "EEXIST") throw error;
+        restored = false;
+      }
+      if (!restored && isLockOwnerAlive(claimed)) {
+        // A competitor holds the path and the lock we renamed away belongs to
+        // a live process: unlinking the claim would destroy that owner's only
+        // lock while it keeps writing. Fail closed and keep the claim.
+        throw new Error(`store lock ${lockPath} changed hands during takeover; refusing to continue`);
       }
     }
     try {

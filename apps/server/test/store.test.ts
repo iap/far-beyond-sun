@@ -11,7 +11,7 @@ import { CHARACTER_VERSION, InMemoryStore, SqliteStore, hashToken, type Store } 
  * the store's first claim-rename, so a test can act as the competitor that
  * refreshed the lock between this process's stale read and its takeover.
  */
-const lockHooks: { beforeRename?: () => void } = {};
+const lockHooks: { beforeRename?: () => void; beforeLink?: (to: string) => void } = {};
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -21,6 +21,10 @@ vi.mock("node:fs", async (importOriginal) => {
       lockHooks.beforeRename?.();
       lockHooks.beforeRename = undefined;
       return actual.renameSync(from, to);
+    },
+    linkSync: (from: string, to: string) => {
+      lockHooks.beforeLink?.(to);
+      return actual.linkSync(from, to);
     },
   };
 });
@@ -351,5 +355,33 @@ describe("SqliteStore", () => {
     // The loser never unlinked the competitor's live lock.
     expect(readFileSync(lockPath, "utf8").trim()).toBe(String(process.pid));
     unlinkSync(lockPath);
+  });
+
+  it("fails closed instead of deleting a live lock when a third writer takes the path during restore", () => {
+    const file = path();
+    const lockPath = `${file}.lock`;
+    writeFileSync(lockPath, "999999\n"); // stale: no such process
+    // Interleaving: the lock is refreshed by a live competitor before the
+    // claim-rename, and a third writer acquires the vacant path before the
+    // restore link. The restore now fails with EEXIST.
+    lockHooks.beforeRename = () => writeFileSync(lockPath, `${process.pid}\n`);
+    lockHooks.beforeLink = (to) => {
+      if (to !== lockPath || existsSync(lockPath)) return;
+      writeFileSync(lockPath, "999998\n");
+      lockHooks.beforeLink = undefined;
+    };
+    try {
+      expect(() => new SqliteStore(file)).toThrow(/changed hands/);
+    } finally {
+      lockHooks.beforeRename = undefined;
+      lockHooks.beforeLink = undefined;
+    }
+    // The live owner's claimed lock was preserved (not unlinked) and the
+    // third writer's lock is untouched.
+    expect(readFileSync(lockPath, "utf8").trim()).toBe("999998");
+    const claims = readdirSync(join(file, "..")).filter((name) => name.includes(".stale."));
+    expect(claims).toHaveLength(1);
+    unlinkSync(lockPath);
+    unlinkSync(join(file, "..", claims[0]));
   });
 });
