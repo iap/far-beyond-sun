@@ -962,7 +962,6 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     socketsByPlayer.set(playerId, ws);
     const resumed = room.players.has(playerId);
     joinRoom(room, playerId);
-    applyPower(room, rec);
     if (resumed) {
       // A resumed session may still carry the previous connection's direction,
       // and a fresh idle client sends nothing to stop it. Stop the character
@@ -1105,6 +1104,14 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         }
         rec.stats = character.stats; // cache for tick-time power application
         const room = rooms.get(rec.session.roomId)!;
+        // Apply the saved power only now that it is loaded, and only when the
+        // room player is still on default/older stats. applyPower logs a power
+        // event, so applying unconditionally here would duplicate one on every
+        // hello (and on a fresh level-1 join there is nothing to correct).
+        const worldPlayer = room.world.players.get(playerId);
+        if (!worldPlayer || worldPlayer.maxHp !== character.stats.hp || worldPlayer.damage !== character.stats.damage) {
+          applyPower(room, rec);
+        }
         send(ws, { v: PROTOCOL_VERSION, t: "welcome", session: rec.session, character, tick: room.world.tick, snapshot: snapshot(room.world) });
         sendRoom(ws, room);
         // The history was kept for joiners and reconnects, not only for live chat.

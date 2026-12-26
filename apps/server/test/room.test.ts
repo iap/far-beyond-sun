@@ -931,6 +931,14 @@ describe("mmorpg room prototype", () => {
     const c = await connect(server.port, "old-token");
     expect(c.welcome.character.level).toBe(2);
     expect(c.welcome.character.xp).toBeGreaterThanOrEqual(150);
+    // The room snapshot must carry the same saved power, not the default
+    // level-1 stats that a resumed hello used to apply before loading them.
+    const me = c.welcome.session.playerId;
+    const snapshotPlayer = c.welcome.snapshot.players.find((p) => p.id === me);
+    expect(snapshotPlayer?.maxHp).toBe(110);
+    // The snapshot carries hp only; the power event carries both saved stats.
+    const powerEvents = server.commandLog("hub-1")!.log.events.filter((e) => e.type === "power" && e.player === me);
+    expect(powerEvents.at(-1)).toMatchObject({ maxHp: 110, damage: 28 });
     expect(store.loadCharacter("c_old")?.level).toBe(2); // migration persisted
     expect(store.loadCharacter("c_old")?.xp).toBe(c.welcome.character.xp);
   });
