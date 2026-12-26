@@ -77,12 +77,12 @@ people. No playtest has been run for this report.
 - **Creatures are first-class in the step, not reskinned chasers**
   (`engine/src/sim.ts`): an enemy carries a behaviour and a home anchor, and a
   passive creature ignores players entirely - a hostile config (range,
-  damage, aggro radius) cannot make it strike. `SIM_VERSION` is 8; the log
-  stores the new fields (`LOG_VERSION` 4).
+  damage, aggro radius) cannot make it strike. That pass bumped `SIM_VERSION`
+  to 8 and `LOG_VERSION` to 4 (since superseded -- see the addendum).
 - **Struck creatures flee** (`engine/src/sim.ts`): a hit that does not kill
   sends a passive creature running from the nearest player for 1.5 s, then it
   calms and wanders home - the first bit of prey behaviour. The pending flee is
-  checkpointed and logged (`SIM_VERSION` 9, `LOG_VERSION` 5), and the replay
+  checkpointed and logged (`SIM_VERSION` 9, `LOG_VERSION` 5 at that pass), and the replay
   test hits a survivor before finishing it.
 - **Kills award xp.** The server credits the killing blow to the character in
   one store transaction and sends `xp { gained, xp, level }`; the client shows
@@ -94,8 +94,7 @@ people. No playtest has been run for this report.
 - **The client shows a place, not a grid.** The field gets green ground,
   trees, rocks and pastel squat creatures, and hides the technical grid; the
   hub keeps its plaza look. "Enter the field" / "Return to hub" replace the two
-  launch buttons, the round clock and the result dialog (`PROTOCOL_VERSION`
-  7).
+  launch buttons, the round clock and the result dialog (then `PROTOCOL_VERSION` 7; now 8).
 - **First field browser session** (a check, not a code change): a headless
   Chromium drove the real client through the title press, the hub, a
   companion's greeting and chat answer, a group with a companion, into the
