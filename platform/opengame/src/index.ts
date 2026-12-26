@@ -132,7 +132,8 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
   let currentPlayer: OpenGamePlayer = normalizePlayer(current()?.player);
   let currentPaused = false;
   let currentMuted = current()?.audio?.muted === true;
-  let readySent = false;
+  let readyRuntime: OpenGameRuntime | undefined;
+  let boundRuntime: OpenGameRuntime | undefined;
   let initPromise: Promise<void> | undefined;
 
   const playerListeners = new Set<(player: OpenGamePlayer) => void>();
@@ -180,6 +181,49 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
     };
   }
 
+  /**
+   * Subscribe to one runtime's identity/pause/mute streams. The host can
+   * inject `globalThis.og` after init() already bound the bundled SDK, so
+   * binding is re-runnable: init() rebinds when current() changes identity.
+   */
+  function bindRuntime(rt: OpenGameRuntime): void {
+    if (boundRuntime === rt) return;
+    boundRuntime = rt;
+    try {
+      rt.player?.onChange?.((player) => setPlayer(player));
+    } catch {
+      // Keep the snapshot path; a runtime without onChange still works.
+    }
+    try {
+      rt.onPause?.((paused) => setPaused(paused === true));
+    } catch {
+      // Pause stays unknown (false): rendering is never gated on it here.
+    }
+    try {
+      rt.audio?.onHostMute?.((muted) => setMuted(muted === true));
+    } catch {
+      // Mute stays at the snapshot value.
+    }
+    syncSnapshots();
+  }
+
+  /** Bind a swapped-in runtime: subscribe, handshake, re-sync snapshots. */
+  async function rebindRuntime(rt: OpenGameRuntime): Promise<void> {
+    let started: Promise<Environment> | undefined;
+    try {
+      started = rt.init?.();
+    } catch {
+      started = undefined;
+    }
+    bindRuntime(rt);
+    try {
+      await started;
+    } catch {
+      // The SDK promises init never rejects; a fake or older runtime might.
+    }
+    syncSnapshots();
+  }
+
   /** Re-read the snapshot fields, for runtimes whose subscriptions have not fired yet. */
   function syncSnapshots(): void {
     const rt = current();
@@ -194,47 +238,40 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
     },
 
     init() {
+      const rt = current();
+      // Late host injection after a resolved init rebinding to the new runtime.
+      if (initPromise && rt && rt !== boundRuntime) {
+        initPromise = rebindRuntime(rt);
+        return initPromise;
+      }
       initPromise ??= (async () => {
-        const rt = current();
-        if (!rt) return;
+        const initial = current();
+        if (!initial) return;
         let started: Promise<Environment> | undefined;
         try {
-          started = rt.init?.();
+          started = initial.init?.();
         } catch {
           started = undefined;
         }
         // Subscribe synchronously after calling init(), before awaiting it:
         // identity arrives during load, and only the await waits for it.
-        try {
-          rt.player?.onChange?.((player) => setPlayer(player));
-        } catch {
-          // Keep the snapshot path; a runtime without onChange still works.
-        }
-        try {
-          rt.onPause?.((paused) => setPaused(paused === true));
-        } catch {
-          // Pause stays unknown (false): rendering is never gated on it here.
-        }
-        try {
-          rt.audio?.onHostMute?.((muted) => setMuted(muted === true));
-        } catch {
-          // Mute stays at the snapshot value.
-        }
-        syncSnapshots();
+        bindRuntime(initial);
         try {
           await started;
         } catch {
           // The SDK promises init never rejects; a fake or older runtime might.
         }
         syncSnapshots();
+        const swapped = current();
+        if (swapped && swapped !== boundRuntime) await rebindRuntime(swapped);
       })();
       return initPromise;
     },
 
     ready() {
       const rt = current();
-      if (!rt || readySent) return;
-      readySent = true;
+      if (!rt || readyRuntime === rt) return;
+      readyRuntime = rt;
       try {
         rt.ready?.();
       } catch {

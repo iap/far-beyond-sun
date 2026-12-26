@@ -110,6 +110,33 @@ describe("createPlatform with a fake og", () => {
     expect(og.ready).toHaveBeenCalledTimes(1);
   });
 
+  it("rebinds subscriptions when the host injects a runtime after init", async () => {
+    // Regression: init() bound the first runtime once; a late-injected
+    // globalThis.og was read by per-call methods but its identity/pause/mute
+    // subscriptions were never bound, leaving the client a guest.
+    const a = fakeOg(GUEST);
+    (globalThis as { og?: unknown }).og = a;
+    const platform = createPlatform();
+    await platform.init();
+    expect(platform.player()).toEqual(GUEST);
+
+    const b = fakeOg(ADA);
+    (globalThis as { og?: unknown }).og = b;
+    await platform.init(); // second init sees the swapped runtime and rebinds
+    expect(b.init).toHaveBeenCalledTimes(1);
+    expect(platform.player()).toEqual(ADA);
+
+    const seen: OpenGamePlayer[] = [];
+    platform.onPlayerChange((player) => seen.push(player));
+    b.emitPlayer({ ...ADA, handle: "ada2" });
+    expect(seen.at(-1)?.handle).toBe("ada2");
+
+    platform.ready();
+    platform.ready();
+    expect(b.ready).toHaveBeenCalledTimes(1); // forwarded once, to the live runtime
+    expect(a.ready).toHaveBeenCalledTimes(0);
+  });
+
   it("tracks player changes, including a signed-in account with no handle", async () => {
     const og = fakeOg();
     const platform = createPlatform(og as unknown as OpenGameRuntime);
