@@ -13,7 +13,7 @@
  * the caller saves it back.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Character, CharacterId, Session } from "@far-beyond-the-sun/engine";
 
@@ -284,7 +284,12 @@ function acquireTakeoverMutex(lockPath: string): string {
     } catch (error) {
       if ((error as { code?: string }).code !== "EEXIST") throw error;
       const holder = readLock(pidPath);
-      if (holder !== undefined && !isLockOwnerAlive(holder)) {
+      // A pidless mutex is a crashed holder ONLY once it is old: a live
+      // contender mkdirs and writes its pid in the next statement, so a
+      // fresh empty dir is in-flight, not abandoned. Older than the grace
+      // with still no pid means the writer died (or failed) mid-create.
+      const abandoned = holder !== undefined ? !isLockOwnerAlive(holder) : Date.now() - statSync(mutex).mtimeMs > 1000;
+      if (abandoned) {
         // Stale mutex from a crashed holder: claim it by renaming away
         // (exactly one contender wins the rename), then retry mkdir.
         const claim = `${mutex}.stale.${process.pid}.${randomUUID()}`;
@@ -301,7 +306,17 @@ function acquireTakeoverMutex(lockPath: string): string {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
       continue;
     }
-    writeFileSync(pidPath, `${process.pid}\n`);
+    try {
+      writeFileSync(pidPath, `${process.pid}\n`);
+    } catch (error) {
+      // Never leave a pidless mutex behind: later starters would wait on it.
+      try {
+        rmdirSync(mutex);
+      } catch {
+        // Already gone.
+      }
+      throw error;
+    }
     return mutex;
   }
 }

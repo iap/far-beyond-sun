@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, utimesSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -393,6 +393,19 @@ describe("SqliteStore", () => {
     const store = new SqliteStore(file); // must not deadlock on the stale mutex
     expect(store).toBeDefined();
     expect(existsSync(mutex)).toBe(false); // released after acquisition
+    store.close();
+  });
+  it("recovers a pidless takeover mutex abandoned by a crashed creator", () => {
+    // Crash between mkdir and the pid write leaves an empty mutex dir. A
+    // FRESH empty dir is a live contender mid-create (pid write is the next
+    // statement), so only an old pidless dir counts as abandoned.
+    const file = path();
+    const mutex = `${file}.lock.takeover`;
+    mkdirSync(mutex);
+    const longAgo = new Date(Date.now() - 60_000);
+    utimesSync(mutex, longAgo, longAgo);
+    const store = new SqliteStore(file); // would time out after 5s before the fix
+    expect(existsSync(mutex)).toBe(false);
     store.close();
   });
 });
