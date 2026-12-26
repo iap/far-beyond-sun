@@ -12,6 +12,7 @@ import {
   creatureKind,
   isClientMessage,
   levelFor,
+  reconcileProgress,
   setPlayerPower,
   statsForLevel,
   messageVersion,
@@ -465,6 +466,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       character = store.transaction(() => {
         const character = store.loadCharacter(rec.session.characterId);
         if (!character) return undefined;
+        // A level earned under an older curve is not lost when xp is awarded.
+        const progress = reconcileProgress(character.xp, character.level);
+        character.xp = progress.xp;
+        character.level = progress.level;
+        character.stats = progress.stats;
         character.xp += kind.xp;
         character.level = levelFor(character.xp);
         character.stats = statsForLevel(character.level); // level changes real power
@@ -1050,6 +1056,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           if (sessionByPlayer.get(playerId) === rec) sessionByPlayer.delete(playerId);
           fail(ws, "invalid_token", "session has no character");
           return;
+        }
+        const progress = reconcileProgress(character.xp, character.level);
+        if (progress.xp !== character.xp || progress.level !== character.level) {
+          // Migrate once, at load, so a returning character keeps its level
+          // under the current curve instead of losing it on the next award.
+          character.xp = progress.xp;
+          character.level = progress.level;
+          character.stats = progress.stats;
+          store.saveCharacter(character);
         }
         rec.stats = character.stats; // cache for tick-time power application
         const room = rooms.get(rec.session.roomId)!;

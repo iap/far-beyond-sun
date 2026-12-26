@@ -751,6 +751,28 @@ describe("mmorpg room prototype", () => {
     expect(lastRoom(b)!.room.groups.length).toBe(0);
   });
 
+  it("migrates a level earned under an older xp curve at load instead of dropping it", async () => {
+    // Stored under the old 100-xp curve: level 2 at 100 xp. The current curve
+    // needs 150 for level 2, so loading must raise xp, never lower the level.
+    const store = new InMemoryStore();
+    store.saveCharacter({
+      id: "c_old",
+      name: "Veteran",
+      archetype: "spark",
+      level: 2,
+      xp: 100,
+      items: [],
+      stats: { hp: 110, damage: 28, speed: 220 },
+    });
+    store.createSession(hashToken("old-token"), { token: "", playerId: "p_old", characterId: "c_old", roomId: "hub-1" }, Date.now() + 60_000);
+    server = await startServer({ port: 0, store });
+    const c = await connect(server.port, "old-token");
+    expect(c.welcome.character.level).toBe(2);
+    expect(c.welcome.character.xp).toBeGreaterThanOrEqual(150);
+    expect(store.loadCharacter("c_old")?.level).toBe(2); // migration persisted
+    expect(store.loadCharacter("c_old")?.xp).toBe(c.welcome.character.xp);
+  });
+
   it("steps the hub and the field with sixteen players under the 8 ms p99 budget", () => {
     const hub = createHub();
     const field = createArea("area-1", AREA_CONTENT);
