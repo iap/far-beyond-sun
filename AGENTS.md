@@ -17,6 +17,14 @@ The current workspaces are `engine/` (pure simulation and wire contracts),
 room) and `apps/client/` (the Three.js OpenGame build). Chip War is developed
 outside this repository.
 
+## Choosing work
+
+Read `docs/STATUS.md` and follow its links to the relevant concept, report
+and decision records. Treat proposed decisions as design work until accepted.
+For a new feature, identify the player outcome and the evidence that would
+justify it. For a fix, reproduce the failure and add a regression test when
+feasible. Keep unrelated fixes and refactors in separate PRs.
+
 ## OpenGame agent skills
 
 Vendored OpenGame skills live in `.agents/skills/` (Codex), `.opencode/skills/`,
@@ -51,6 +59,35 @@ shared engine but never a game.
   ADR before changing a boundary); `docs/README.md` maps the layers. Do not
   duplicate a game's implementation docs there.
 
+## Checks by change
+
+Choose the checks that match the change. Run the repository checks below
+before handing off, and explain any gaps.
+
+- **Simulation.** The server decides outcomes. Clients send intent and may
+  predict local movement. Compare snapshots from the same initial state and
+  inputs on the base and head revisions. For intentional changes to replayed
+  state, bump `SIM_VERSION` and test rejection of the old simulation tag.
+  If the difference is unintended, fix the divergence before adding features.
+  Bump `LOG_VERSION` for incompatible log or checkpoint format changes.
+  Run `npm run test:replay -w @far-beyond-the-sun/server`.
+- **Wire protocol.** Update `engine/src/protocol.ts`, both endpoints,
+  validation tests and server docs together. Bump `PROTOCOL_VERSION` for
+  incompatible changes and test a mismatched client. Refer to the constant
+  in examples.
+- **Persistence.** Keep one writer per SQLite file. For lock changes, test
+  competing processes and assert that only one can own the store at a time.
+  For progression changes, test retries and restart with a temporary
+  `DATA_FILE`. Check for duplicate rewards and lost progress. Keep tokens
+  out of logs, URLs and test artifacts.
+- **Client and host.** Check the offline first frame. For multiplayer changes,
+  use isolated browser profiles and exercise join, activity, return and
+  reconnect. Report any paths you could only check headlessly.
+- **Capacity.** Record the revision, host, workload, duration and storage mode.
+  Separate room CPU time from live tick wall time, event loop delay, outbound
+  bytes and storage latency. Reproduce the bottleneck before changing room
+  limits, storage or shard boundaries. Document a boundary change in an ADR.
+
 ## Commands
 
 Requires Node 24 (`.nvmrc`).
@@ -58,13 +95,14 @@ Requires Node 24 (`.nvmrc`).
 Local commands:
 
 ```bash
-npm install        # install all workspaces
+npm ci             # clean install from the lockfile on a fresh checkout
 npm test           # every workspace's tests + timeline and character-sheet suites
 npm run build      # every workspace's build
 npm run typecheck
 npm run format:check
 npm run timeline:check && node scripts/timeline.mjs render --check
 npm run character-sheet:check
+git diff --check   # before staging, including Markdown ignored by Prettier
 npm run dev        # Three.js client (Vite)
 npm run dev:server # authoritative world server
 ```
@@ -86,6 +124,10 @@ Per game, run from `games/<slug>/` once one exists: `npm run dev`, `npm test`,
 GitHub issues, milestones and boards are pointers, never copies. The process
 details live in `CONTRIBUTING.md`.
 
+- Keep measured values in `docs/reports/` with their method and environment.
+  Use stage labels and links in `docs/STATUS.md`. Separate automated evidence
+  from human playtests. When measuring a voluntary action, share the scoring
+  criteria with the observer only.
 - Open an issue only for work that has no document yet (a verified defect, a
   one-line chore): one concern, one paragraph plus a link, closed by
   `Closes #N` in the resolving PR.
@@ -99,15 +141,23 @@ details live in `CONTRIBUTING.md`.
 
 ## Review before merge
 
-CI green is necessary, not sufficient. A review bot can post findings without
-any CLI installed, and a passing check icon is not a clean review.
+Require green CI before merging. A bot may report a blocker in the PR
+conversation even when checks pass and GitHub shows no unresolved threads.
 
-- Read every review on the current head SHA: bot comments and inline comments
-  (`gh pr view <n> --json comments,reviews`,
-  `gh api repos/<owner>/<repo>/pulls/<n>/comments`), `reviewDecision`, and each
-  bot's last-reviewed commit. Name every finding and its disposition in the PR.
-- Fix a finding or refute it with evidence; refutations get a reply, not
-  silence. Re-trigger the review after pushing.
+- Read reviews, conversation comments and inline comments. Verify which
+  commit each reviewer or bot evaluated. With the PR number in `PR`, run
+  these commands from the checkout or inspect the same information on GitHub.
+
+  ```bash
+  gh pr view "$PR" --json headRefOid,reviewDecision
+  gh api --paginate "repos/{owner}/{repo}/pulls/$PR/reviews"
+  gh api --paginate "repos/{owner}/{repo}/issues/$PR/comments"
+  gh api --paginate "repos/{owner}/{repo}/pulls/$PR/comments"
+  ```
+
+- Account for every finding in the PR. Link the fix and its test or reply
+  with the evidence that refutes it. After a push, request review again and
+  verify the new head before merging.
 - If no reviewer is present at all, run an independent review before merging
   (Greptile CLI when it is signed in, otherwise a fresh-context review subagent
   over `git diff <base> <head>`) and record its verdict in the PR.
