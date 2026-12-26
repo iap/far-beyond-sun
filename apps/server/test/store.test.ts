@@ -412,6 +412,29 @@ describe("SqliteStore", () => {
     expect(existsSync(mutex)).toBe(false);
     store.close();
   });
+  it("removes a takeover mutex left with a partial pid file when the pid write fails", () => {
+    // Qodo: a failed exclusive pid write can leave a parseable pid behind;
+    // rmdir on a non-empty directory would then keep a dead creator's mutex
+    // and block the next starter. Clean the pid before removing the directory.
+    const file = path();
+    const mutex = `${file}.lock.takeover`;
+    lockHooks.beforePidWrite = (pidPath) => {
+      lockHooks.beforePidWrite = undefined; // once, before re-entrant writes
+      const dir = pidPath.slice(0, -"/pid".length);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(pidPath, `${process.pid}\n`); // parseable, looks owned by this process
+      throw new Error("simulated pid write failure");
+    };
+    try {
+      expect(() => new SqliteStore(file)).toThrow(/simulated pid write failure/);
+    } finally {
+      lockHooks.beforePidWrite = undefined;
+    }
+    expect(existsSync(mutex)).toBe(false);
+    const store = new SqliteStore(file); // must recover, not block on the stale mutex
+    expect(store).toBeDefined();
+    store.close();
+  });
 
   it("fails closed when a contender takes the takeover mutex during creation", () => {
     // Creator pauses after mkdir; a contender renames its directory away and

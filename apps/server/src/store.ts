@@ -347,7 +347,14 @@ function acquireTakeoverMutex(lockPath: string): TakeoverMutex {
         // Our directory was taken over mid-creation: theirs now, not ours to remove.
         throw new Error(`store lock takeover mutex ${mutex} ownership lost during creation; refusing to continue`);
       }
-      // Never leave a pidless mutex behind: later starters would wait on it.
+      // A failed exclusive write can leave a partial pid file behind. Remove
+      // it before rmdir: a parseable pid would make later starters treat the
+      // failed creator as a live owner and block on a mutex nobody holds.
+      try {
+        unlinkSync(pidPath);
+      } catch {
+        // Already gone.
+      }
       try {
         rmdirSync(mutex);
       } catch {
