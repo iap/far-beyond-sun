@@ -492,6 +492,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     send(ws, { v: PROTOCOL_VERSION, t: "room", room: roomInfo(room), tick: room.world.tick, snapshot: snapshot(room.world) });
   }
 
+  /** The room's recent chat, replayed to a client that just entered it (join or room change). */
+  function sendChatHistory(ws: WebSocket, room: Room): void {
+    for (const line of room.chat) send(ws, { v: PROTOCOL_VERSION, t: "chat", from: line.from, text: line.text, tick: line.tick });
+  }
+
   function broadcastRoomInfo(room: Room, except?: PlayerId): void {
     for (const playerId of room.players) {
       if (playerId === except) continue;
@@ -522,7 +527,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     touchSessionDuringTick(hashToken(rec.session.token), rec.expiresAt, target.id);
     joinRoom(target, rec.session.playerId);
     applyPower(target, rec);
-    if (rec.ws) sendRoom(rec.ws, target);
+    if (rec.ws) {
+      sendRoom(rec.ws, target);
+      // The client clears chat on a room change: replay the destination's
+      // history or the hub's earlier lines silently disappear on return.
+      sendChatHistory(rec.ws, target);
+    }
     if (current) broadcastRoomInfo(current);
     broadcastRoomInfo(target);
   }
@@ -1071,7 +1081,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         send(ws, { v: PROTOCOL_VERSION, t: "welcome", session: rec.session, character, tick: room.world.tick, snapshot: snapshot(room.world) });
         sendRoom(ws, room);
         // The history was kept for joiners and reconnects, not only for live chat.
-        for (const line of room.chat) send(ws, { v: PROTOCOL_VERSION, t: "chat", from: line.from, text: line.text, tick: line.tick });
+        sendChatHistory(ws, room);
         broadcastRoomInfo(room, playerId);
         // Companions greet a newcomer once; a resumed session is not new. The
         // greeting is broadcast after the history, so the joiner sees it once.

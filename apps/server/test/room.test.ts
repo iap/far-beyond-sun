@@ -605,6 +605,18 @@ describe("mmorpg room prototype", () => {
     const b = await connect(server.port);
     await waitFor(() => b.messages.some((m) => m.t === "chat" && m.text === "earlier words"));
   });
+  it("replays the hub chat after returning from the field", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "hub words" }));
+    await waitFor(() => a.messages.some((m) => m.t === "chat" && m.text === "hub words"));
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area");
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "hub");
+    // The client cleared chat on the moves; the hub's history must come back.
+    expect(a.messages.filter((m) => m.t === "chat" && m.text === "hub words").length).toBeGreaterThanOrEqual(2);
+  });
 
   it("runs the field: passive creatures spawn, a kill awards xp, a respawn follows", async () => {
     const content: AreaContent = {

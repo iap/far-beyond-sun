@@ -102,6 +102,10 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     status = "";
     predictor.reset();
     predictorRoomId = undefined;
+    // A new connection: the previous socket's latency sample describes a
+    // socket that no longer exists, and its send times can never be acked.
+    lastRtt = undefined;
+    sentAt.clear();
     renderer?.reset(); // never interpolate across a reconnect gap, same room or not
     const player = platform.player();
     ui.setTitleStatus(player.signedIn ? `@${player.handle ?? player.id ?? "player"}` : "connected", true);
