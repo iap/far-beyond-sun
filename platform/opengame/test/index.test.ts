@@ -137,6 +137,28 @@ describe("createPlatform with a fake og", () => {
     expect(a.ready).toHaveBeenCalledTimes(0);
   });
 
+  it("ignores events from the previous runtime after a swap", async () => {
+    const a = fakeOg(ADA);
+    (globalThis as { og?: unknown }).og = a;
+    const platform = createPlatform();
+    await platform.init();
+    expect(platform.player()).toEqual(ADA);
+
+    const b = fakeOg(GUEST);
+    (globalThis as { og?: unknown }).og = b;
+    await platform.init();
+    expect(platform.player()).toEqual(GUEST);
+
+    // The old runtime's listeners were unsubscribed AND guarded: its events
+    // can no longer replace identity, pause, or mute after the switch.
+    a.emitPlayer({ ...ADA, handle: "stale" });
+    a.emitPause(true);
+    a.emitMute(true);
+    expect(platform.player()).toEqual(GUEST);
+    expect(platform.paused()).toBe(false);
+    expect(platform.muted()).toBe(false);
+  });
+
   it("tracks player changes, including a signed-in account with no handle", async () => {
     const og = fakeOg();
     const platform = createPlatform(og as unknown as OpenGameRuntime);

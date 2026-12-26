@@ -186,21 +186,43 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
    * inject `globalThis.og` after init() already bound the bundled SDK, so
    * binding is re-runnable: init() rebinds when current() changes identity.
    */
+  let boundUnsubscribes: Array<() => unknown> = [];
+
   function bindRuntime(rt: OpenGameRuntime): void {
     if (boundRuntime === rt) return;
+    // Detach the previous runtime first: its callbacks must not drive play
+    // after the switch (a stale identity/pause/mute event would win). The
+    // currency guard in each callback covers runtimes whose unsubscribe is
+    // missing or a no-op in practice.
+    for (const off of boundUnsubscribes) {
+      try {
+        off();
+      } catch {
+        // A throwing unsubscribe must not block the switch.
+      }
+    }
+    boundUnsubscribes = [];
     boundRuntime = rt;
+    const guard =
+      <A extends unknown[]>(fn: (...args: A) => void) =>
+      (...args: A) => {
+        if (boundRuntime === rt) fn(...args);
+      };
     try {
-      rt.player?.onChange?.((player) => setPlayer(player));
+      const off = rt.player?.onChange?.(guard((player) => setPlayer(player)));
+      if (typeof off === "function") boundUnsubscribes.push(off);
     } catch {
       // Keep the snapshot path; a runtime without onChange still works.
     }
     try {
-      rt.onPause?.((paused) => setPaused(paused === true));
+      const off = rt.onPause?.(guard((paused: boolean) => setPaused(paused === true)));
+      if (typeof off === "function") boundUnsubscribes.push(off);
     } catch {
       // Pause stays unknown (false): rendering is never gated on it here.
     }
     try {
-      rt.audio?.onHostMute?.((muted) => setMuted(muted === true));
+      const off = rt.audio?.onHostMute?.(guard((muted: boolean) => setMuted(muted === true)));
+      if (typeof off === "function") boundUnsubscribes.push(off);
     } catch {
       // Mute stays at the snapshot value.
     }
