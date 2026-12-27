@@ -266,6 +266,16 @@ test("table cells escape pipes and line breaks", () => {
   assert.ok(row.includes("Era \\| with pipe"), row);
 });
 
+test("table cells escape backslashes before pipes", () => {
+  const data = committed();
+  data.events[0].title = "Back\\slash | pipe";
+  const md = renderMarkdown(data);
+  const row = md.split("\n").find((l) => l.startsWith("| 10 |"));
+  assert.ok(row, "the main-line row exists");
+  assert.equal(row.split(" | ").length, 6, `a six-cell row: ${row}`);
+  assert.ok(row.includes("Back\\\\slash \\| pipe"), row);
+});
+
 test("branch metadata renders as list items, not merged into the previous bullet", () => {
   const data = committed();
   const b = data.branches[0];

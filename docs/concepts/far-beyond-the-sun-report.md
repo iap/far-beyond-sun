@@ -170,8 +170,8 @@ The field now has hostile content: `CreatureKind` carries optional
 `mossling` stays passive prey; the client shows a down notice while an hp-0
 player waits to respawn.
 Re-measured after the second deep-review fixes (Windows 10 x64, Node v24.15.0):
-`npm test` -- 500 pass, 0 fail (engine 89, opengame 25, client 165, server 142,
-timeline 37, character sheet 33, docs 9), and `npm run check` (typecheck,
+`npm test` -- 501 pass, 0 fail (engine 89, opengame 25, client 165, server 142,
+timeline 38, character sheet 33, docs 9), and `npm run check` (typecheck,
 build, tests, format, timeline, character-sheet and docs checks) exits 0.
 Metrics 1 and 3 and
 kill criteria 1-2 remain **not measured**: nothing here is a claim about fun,

@@ -215,9 +215,10 @@ export function validateTimeline(data, root = ROOT) {
   return { errors, warnings };
 }
 
-/** Escape a Markdown table cell: pipes cannot split the row and line breaks cannot end it. */
+/** Escape a Markdown table cell: backslashes first, then pipes (so a `\|` cannot be forged), then line breaks. */
 const cell = (v) =>
   String(v)
+    .replace(/\\/g, "\\\\")
     .replace(/\|/g, "\\|")
     .replace(/\r\n|\r|\n/g, " ");
 
