@@ -1,10 +1,11 @@
 import { mkdtempSync } from "node:fs";
-import { cpus, loadavg, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
-import { InMemoryStore, hashToken } from "../src/store";
+import { CHARACTER_VERSION, InMemoryStore, SqliteStore, hashToken } from "../src/store";
 import { AREA_CONTENT, PROTOCOL_VERSION, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
 import { createArea, createHub, joinRoom, stepArea, type AreaContent } from "../src/rooms";
 
@@ -25,6 +26,7 @@ function connect(port: number, token?: string): Promise<TestClient> {
       messages.push(msg);
       if (msg.t === "welcome") resolve({ ws, messages, welcome: msg });
     });
+    ws.on("close", (code) => reject(new Error("socket closed before welcome (code " + code + ")")));
     ws.on("error", reject);
   });
 }
@@ -53,6 +55,7 @@ function connectWithHeaders(port: number, headers: Record<string, string>): Prom
       messages.push(msg);
       if (msg.t === "welcome") resolve({ ws, messages, welcome: msg });
     });
+    ws.on("close", (code) => reject(new Error("socket closed before welcome (code " + code + ")")));
     ws.on("error", reject);
   });
 }
@@ -297,7 +300,7 @@ describe("mmorpg room prototype", () => {
     const characterId = a.welcome.session.characterId;
     a.ws.close();
     await sleep(50);
-    const b = await connect(server.port, oldToken); // rotates; the old row enters grace
+    await connect(server.port, oldToken); // rotates; the old row enters grace
 
     const reused = await connectExpectError(server.port, oldToken); // within grace, owner live: refused
     expect(reused.code).toBe("session_replaced");
@@ -494,6 +497,8 @@ describe("mmorpg room prototype", () => {
       first.ws.once("close", () => resolve());
       first.ws.close();
     });
+    // Wait for the server-side close handler to finish leaving before reconnecting.
+    await waitFor(() => server!.commandLog("hub-1")!.log.events.some((e) => e.type === "leave" && e.player === first.welcome.session.playerId));
     const second = await connect(server.port); // the slot was released
     expect(second.welcome.session.playerId).toBeDefined();
   });
@@ -943,7 +948,231 @@ describe("mmorpg room prototype", () => {
     expect(store.loadCharacter("c_old")?.xp).toBe(c.welcome.character.xp);
   });
 
-  it("steps the hub and the field with sixteen players under the 8 ms p99 budget", () => {
+  it("does not overwrite an existing character id when allocating a fresh identity", async () => {
+    const store = new InMemoryStore();
+    store.saveCharacter({
+      id: "c_5",
+      name: "Veteran",
+      archetype: "spark",
+      level: 4,
+      xp: 600,
+      items: [],
+      stats: { hp: 130, damage: 32, speed: 220 },
+    });
+    for (let i = 1; i <= 4; i++) expect(store.nextId("character")).toBe(i); // counter sits at 4, next would be c_5
+    server = await startServer({ port: 0, store });
+    const fresh = await connect(server.port);
+    expect(fresh.welcome.session.characterId).toBe("c_6");
+    expect(store.loadCharacter("c_5")).toMatchObject({ id: "c_5", level: 4, xp: 600 });
+  });
+
+  it("answers server_outdated for a future-version character and keeps its session and row untouched", async () => {
+    const dataFile = join(mkdtempSync(join(tmpdir(), "fbts-server-")), "world.db");
+    const futureCharacter = {
+      id: "c_1",
+      name: "Future",
+      archetype: "spark",
+      level: 4,
+      xp: 600,
+      items: ["relic"],
+      stats: { hp: 130, damage: 32, speed: 220 },
+    };
+    const first = new SqliteStore(dataFile);
+    first.saveCharacter(futureCharacter);
+    first.createSession(hashToken("future-token"), { token: "future-token", playerId: "p_1", characterId: "c_1", roomId: "hub-1" }, Date.now() + 60_000);
+    first.close();
+    const futureData = JSON.stringify({ ...futureCharacter, v: CHARACTER_VERSION + 1 });
+    const raw = new DatabaseSync(dataFile);
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run(futureData, "c_1");
+    raw.close();
+
+    server = await startServer({ port: 0, dataFile });
+    const error = await connectExpectError(server.port, "future-token");
+    expect(error.code).toBe("server_outdated");
+    expect(error.message).toBe("this character was saved by a newer server version; update and retry");
+
+    const check = new DatabaseSync(dataFile, { readOnly: true });
+    const sessionRow = check.prepare("SELECT data FROM sessions WHERE token_hash = ?").get(hashToken("future-token"));
+    const characterRow = check.prepare("SELECT data FROM characters WHERE id = ?").get("c_1") as { data: string };
+    check.close();
+    expect(sessionRow).toBeDefined();
+    expect(characterRow.data).toBe(futureData);
+  });
+
+  it("sweeps an expired future-version session without touching its character row", async () => {
+    const dataFile = join(mkdtempSync(join(tmpdir(), "fbts-server-")), "world.db");
+    const futureCharacter = {
+      id: "c_1",
+      name: "Future",
+      archetype: "spark",
+      level: 4,
+      xp: 600,
+      items: ["relic"],
+      stats: { hp: 130, damage: 32, speed: 220 },
+    };
+    const first = new SqliteStore(dataFile);
+    first.saveCharacter(futureCharacter);
+    first.createSession(hashToken("future-token"), { token: "", playerId: "p_1", characterId: "c_1", roomId: "hub-1" }, Date.now() + 30, Date.now() - 1000);
+    first.close();
+    const futureData = JSON.stringify({ ...futureCharacter, v: CHARACTER_VERSION + 1 });
+    const raw = new DatabaseSync(dataFile);
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run(futureData, "c_1");
+    raw.close();
+
+    const store = new SqliteStore(dataFile);
+    server = await startServer({ port: 0, store, sweepIntervalMs: 25 });
+    await waitFor(() => store.listSessions().length === 0, 5000);
+    await server.close();
+    server = undefined;
+
+    const check = new DatabaseSync(dataFile);
+    const characterRow = check.prepare("SELECT data FROM characters WHERE id = ?").get("c_1") as { data: string } | undefined;
+    const sessionCount = check.prepare("SELECT COUNT(*) AS n FROM sessions").get() as { n: number };
+    check.close();
+    expect(sessionCount.n).toBe(0);
+    expect(characterRow?.data).toBe(futureData); // byte-identical, never deleted or altered
+  });
+
+  it("never deletes a future-version character when capacity eviction picks its idle session", async () => {
+    const dataFile = join(mkdtempSync(join(tmpdir(), "fbts-server-")), "world.db");
+    const futureCharacter = {
+      id: "c_1",
+      name: "Future",
+      archetype: "spark",
+      level: 4,
+      xp: 600,
+      items: ["relic"],
+      stats: { hp: 130, damage: 32, speed: 220 },
+    };
+    const first = new SqliteStore(dataFile);
+    first.saveCharacter(futureCharacter);
+    // Earliest expiry among progressed rows: the eviction sort picks it first.
+    first.createSession(hashToken("future-token"), { token: "", playerId: "p_1", characterId: "c_1", roomId: "hub-1" }, Date.now() + 1000);
+    for (let i = 2; i <= 6; i++) {
+      first.saveCharacter({
+        id: `c_${i}`,
+        name: `Wanderer-${i}`,
+        archetype: "spark",
+        level: 2,
+        xp: 150,
+        items: [],
+        stats: { hp: 110, damage: 28, speed: 220 },
+      });
+      first.createSession(hashToken(`token-${i}`), { token: "", playerId: `p_${i}`, characterId: `c_${i}`, roomId: "hub-1" }, Date.now() + 60_000);
+    }
+    first.close();
+    const futureData = JSON.stringify({ ...futureCharacter, v: CHARACTER_VERSION + 1 });
+    const raw = new DatabaseSync(dataFile);
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run(futureData, "c_1");
+    raw.close();
+
+    const store = new SqliteStore(dataFile);
+    server = await startServer({ port: 0, store, maxPlayers: 1, sweepIntervalMs: 25 }); // cap 4 sessions
+    await waitFor(() => store.listSessions().length <= 4, 5000);
+    expect(store.listSessions().some((s) => s.tokenHash === hashToken("future-token"))).toBe(false); // evicted
+    await server.close();
+    server = undefined;
+
+    const check = new DatabaseSync(dataFile);
+    const characterRow = check.prepare("SELECT data FROM characters WHERE id = ?").get("c_1") as { data: string } | undefined;
+    check.close();
+    expect(characterRow?.data).toBe(futureData); // its character row survived eviction
+  });
+
+  it("falls back to the hub when the remembered field is full, and refuses when the hub is full too", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, areaCapacity: 2, maxPlayers: 3 });
+    const a = await connect(server.port);
+    const aId = a.welcome.session.playerId;
+    const aToken = a.welcome.session.token;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area");
+    const b = await connect(server.port);
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(b)?.room.kind === "area");
+
+    // A disconnects; C takes the field slot so area-1 is full again.
+    a.ws.close();
+    await waitFor(() => server!.commandLog("area-1")!.log.events.some((e) => e.type === "leave" && e.player === aId));
+    const c = await connect(server.port);
+    c.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(c)?.room.kind === "area");
+
+    // Fill the hub (capacity 3) with fresh players.
+    const d = await connect(server.port);
+    const e = await connect(server.port);
+    const f = await connect(server.port);
+    await waitFor(() => lastRoom(f)?.room.players.length === 3);
+
+    // Area full and hub full: the reconnect is refused.
+    const full = await connectExpectError(server.port, aToken);
+    expect(full.code).toBe("room_full");
+
+    // Free one hub seat: the same token now lands in the hub instead of failing.
+    f.ws.close();
+    await waitFor(() => server!.commandLog("hub-1")!.log.events.some((ev) => ev.type === "leave" && ev.player === f.welcome.session.playerId));
+    const back = await connect(server.port, aToken);
+    expect(back.welcome.session.roomId).toBe("hub-1");
+    expect(lastRoom(back)?.room.kind).toBe("hub");
+    expect(store.findSession(hashToken(back.welcome.session.token))?.session.roomId).toBe("hub-1");
+    expect(d.welcome.session.playerId).toBeDefined();
+    expect(e.welcome.session.playerId).toBeDefined();
+  });
+
+  it("keeps the server running when a sweep listing or revoke throws, and retries the drop", async () => {
+    class FlakySweepStore extends InMemoryStore {
+      listFailures = 0;
+      revokeFailures = 0;
+      override listSessions() {
+        if (this.listFailures > 0) {
+          this.listFailures--;
+          throw new Error("list failed");
+        }
+        return super.listSessions();
+      }
+      override revokeSession(tokenHash: string) {
+        if (this.revokeFailures > 0) {
+          this.revokeFailures--;
+          throw new Error("revoke failed");
+        }
+        super.revokeSession(tokenHash);
+      }
+    }
+    const store = new FlakySweepStore();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      server = await startServer({ port: 0, store, sessionTtlMs: 500, sweepIntervalMs: 25 });
+      const a = await connect(server.port);
+      const b = await connect(server.port);
+      const aId = a.welcome.session.playerId;
+      const bId = b.welcome.session.playerId;
+      a.ws.close();
+      b.ws.close();
+      await waitFor(() => {
+        const events = server!.commandLog("hub-1")!.log.events;
+        return events.some((ev) => ev.type === "leave" && ev.player === aId) && events.some((ev) => ev.type === "leave" && ev.player === bId);
+      });
+      store.listFailures = 1;
+      store.revokeFailures = 1;
+      await waitFor(
+        () => errorSpy.mock.calls.some((call) => call[0] === "session sweep failed:" && call[1] instanceof Error && call[1].message === "list failed"),
+        5000,
+      );
+      await waitFor(() => store.listSessions().length === 0, 5000);
+      const failures = errorSpy.mock.calls.filter((call) => call[1] instanceof Error) as Array<[string, Error]>;
+      expect(failures.some(([message, error]) => message === "session sweep failed:" && error.message === "list failed")).toBe(true);
+      expect(failures.some(([message, error]) => message === "session drop failed:" && error.message === "revoke failed")).toBe(true);
+      // The caught error object itself is passed, so its stack is kept in the log.
+      expect(failures.every(([, error]) => typeof error.stack === "string")).toBe(true);
+
+      const c = await connect(server.port); // the server kept serving
+      expect(c.welcome.session.playerId).toBeDefined();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("steps the hub and the field with sixteen players within the gross tick budget", () => {
     const hub = createHub();
     const field = createArea("area-1", AREA_CONTENT);
     for (let i = 0; i < 8; i++) joinRoom(hub, `p_${i}`);
@@ -963,7 +1192,11 @@ describe("mmorpg room prototype", () => {
     const p99 = samples[Math.floor(samples.length * 0.99)];
     // A gross-regression guard, not the authority budget: this suite runs in
     // parallel with every other workspace, and contention alone pushed a run
-    // past 8 ms. The 8 ms p99 is measured by the bench, which runs alone.
-    expect(p99).toBeLessThan(16);
+    // past 8 ms. On Windows process.cpuUsage() is quantised to ~15.6 ms clock
+    // ticks, so the 1% tail lands on 16/31/47 ms whenever a few samples cross
+    // a tick; the guard is wider there. The 8 ms p99 is measured by the bench,
+    // which runs alone (Linux CI).
+    const budgetMs = process.platform === "win32" ? 64 : 16;
+    expect(p99).toBeLessThan(budgetMs);
   });
 });

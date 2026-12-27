@@ -32,12 +32,12 @@ the NPC actor does not exist yet, which is why it is drawn dashed.
 ## Vocabulary
 
 - **Scope** is the container an interaction is confined to -- a room today.
-  Chat, invites and launches are scope-bound, not distance-bound.
+  Chat, invites and entering the field are scope-bound, not distance-bound.
 - **Range** is a maximum distance between two actors for one verb (melee 70
   units, an enemy's attack range).
 - **Area** is a region that grants or denies an effect whoever is inside: the
-  beacon circle for scoring, the telegraph circle for a strike, body radii for
-  blocking, an aggro radius for noticing.
+  telegraph circle for a strike, body radii for blocking, an aggro radius for
+  noticing.
 
 A range is one way to define an area; not every area is a range, and scope is
 neither.
@@ -47,7 +47,7 @@ neither.
 | Actor | Exists | Owned by | Notes |
 |---|---|---|---|
 | Player | yes | a session on the server | one character per session; ids `p_N` |
-| Enemy | yes | activity content | husk, warden; ids from content (`e_husk_1`) |
+| Enemy | yes | field content (`engine/src/activity.ts`) | `mossling`, `thorncap`; ids from content (`c_01`..`c_21`) |
 | NPC | **no** | server content (proposed) | nothing in the repo models one today |
 
 ## The matrix
@@ -56,25 +56,29 @@ neither.
 |---|---|---|---|---|---|---|---|
 | Block (push apart) | any -> any | yes | server step | n/a | body radii (player 16, enemy 18) | none | visible push |
 | Chat | player -> room | yes | server | n/a | same room | ephemeral (50 lines per room) | chat log |
-| Invite / group | player -> player | yes, hub only | server | target accepts | same room, group <= activity capacity | ephemeral | invite row, group roster |
+| Invite / group | player -> player | yes, hub only | server | target accepts | same room, group <= area capacity (8) | ephemeral | invite row, group roster |
 | Attack | player -> enemy | yes | server | n/a | 70 units, 30-tick cooldown | none | hp bar, hit flash |
 | Attack | player -> player | **no, silently dropped** | - | - | - | - | **none** |
-| Strike | enemy -> player | yes | server | n/a | enemy range, telegraphed | none | telegraph ring, hp |
+| Strike | enemy -> player | engine yes; **no hostile enemy content today** (the field's creatures are passive and never attack) | server | n/a | enemy range, telegraphed | none | telegraph ring, hp |
 | Talk / dialogue | player -> NPC | **no NPC exists** | - | - | - | - | - |
 | Attack | player -> NPC | **no NPC exists** | - | - | - | - | - |
 | Trade | player -> player | no | - | - | - | - | - |
-| Loot | player -> enemy | no; rewards are activity-level | - | - | - | - | - |
+| Loot | player -> enemy | no; a kill awards xp only, no loot drop | - | - | - | - | - |
 | Inspect | player -> player | no; RoomInfo carries ids only | - | - | - | - | - |
 
 ## Invariants
 
 1. The server decides every interaction; clients send intent only (ADR 0001).
-2. Every target is an address `{ kind, id }`, never a bare string
-   ([ADR-0004](../decisions/ADR-0004-actor-address-model.md)).
+2. Target: every target is an address `{ kind, id }`, never a bare string
+   ([ADR-0004](../decisions/ADR-0004-actor-address-model.md), proposed). Today
+   `attack.target` is still an untagged string validated by id lookup in
+   `apps/server/src/index.ts` (see Where the code stands).
 3. Harm between players needs explicit consent (a duel or activity invite),
    never a stray target string.
-4. A refused interaction answers something -- an error or a UI cue -- never
-   silence.
+4. Target: a refused interaction answers something -- an error or a UI cue --
+   never silence. Today every refusal except a bad attack target answers with
+   `error { code }`; an attack on a player or an unknown id is still dropped
+   silently (open cell below).
 5. NPCs are server-owned content actors: they never hold player state, and
    their behavior must be deterministic and replayable like an enemy's.
 6. Interaction state is ephemeral unless an ADR makes it durable. The only
@@ -99,5 +103,8 @@ They wait for the playtest decision.
 ## Where the code stands
 
 `engine/src/sim.ts` (attack, separation, enemy AI), `apps/server/src/index.ts`
-(target validation at the attack handler, chat, grouping), `engine/src/protocol.ts`
-(the target is an untagged string). No NPC type, no trade, no PvP path.
+(the attack handler resolves `target` against the room's enemies, plus chat and
+grouping), `engine/src/protocol.ts` (the target is an untagged string:
+`{ t: "attack", target: string }`). An unknown attack target id is silently
+ignored (`if (!target) return;`); a malformed attack message fails validation
+and answers `bad_message`. There is no NPC type, no trade and no PvP path.

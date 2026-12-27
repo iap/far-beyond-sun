@@ -2,7 +2,7 @@
 
 Status: **implemented in part.** The authoritative server, shared engine and
 replay test run this shape (`apps/server`, `engine/`); see ADR 0001 (accepted).
-Date: 2026-12-14 (updated 2026-12-16)
+Date: 2026-12-14 (updated 2026-12-26)
 
 ## The question
 
@@ -32,7 +32,9 @@ the same rules.
 - A server **cannot verify `og.player.id`**; it issues its own token, sent in a
   header or the first socket message, never as a cookie.
 - The game must **draw its first frame without the server** (the review sandbox
-  has no internet), so an offline fallback is mandatory.
+  has no internet): the renderer and frame loop start before any network call,
+  and a missing server degrades to a readable title status rather than a blank
+  page.
 - OpenGame offers **no cloud saves**: durable world state lives on the creator's
   server (ADR 0003); browser storage on the game origin holds only the session
   token and caches, never the authoritative character.
@@ -58,16 +60,22 @@ creator's server (Node)
   snapshots at 20 Hz (delta compression is not implemented yet). Clients
   interpolate remote entities and reconcile the local hero against the
   server's acknowledged state.
-- **Determinism:** seeded RNG, ordered command log, shared `step`. The server's
-  command log replays world state (creatures included) exactly; social
-  commands and xp awards are recorded for audit but not replayed into state.
-- **Rooms:** the hub and the shared field area are rooms. The persistent
-  world layer (characters, inventory, social) sits beside them and never
-  shares mutable state with a room.
+- **Determinism:** no RNG and no wall clock in the engine: `stepRoom`
+  (`engine/src/sim.ts`) is a pure function of the room state, driven by an
+  ordered command log. The server's command log replays world state
+  (creatures included) exactly; social commands and xp awards are recorded for
+  audit but not replayed into state.
+- **Rooms:** the hub (`hub-1`) and the shared field area (`area-1`) are rooms.
+  Social state (chat, groups, invites) is ephemeral and room-local, reborn
+  empty on restart; the durable world layer holds characters, hashed sessions
+  and id counters (ADR 0003) and never shares mutable state with a room.
 - **Sharding:** one process per world shard; rooms are independent; no
   cross-room state.
-- **Auth:** the creator's auth endpoint issues a token; the first socket message
-  carries it. The Origin allowlist is exact.
+- **Auth:** the server itself issues the token in the `hello` handshake - there
+  is no separate auth endpoint. The first client message is
+  `{ v: 8, t: "hello", token? }`, and `welcome` returns
+  `session { token, playerId, characterId, roomId }`. The token is a bearer
+  secret, never a cookie; the Origin allowlist is exact.
 
 ## Session flow
 
@@ -80,7 +88,9 @@ creator's server (Node)
 
 ## Workspace shape (staged)
 
-- **Phase 1 (done):** a standalone game ships as an offline, deployable client.
+- **Phase 1 (done, outside this repository):** the first game, Chip War, is a
+  standalone offline client. There is no `games/<slug>/` package in this
+  repository yet.
 - **Phase 2 (done):** `engine/` holds the pure shared rules and the versioned
   protocol; the client and the server both consume it.
 - **Phase 3 (in progress):** `apps/server` is the authoritative room, the
@@ -95,7 +105,7 @@ packages without one.
 ## Open decisions (creator input needed)
 
 Resolved: rooms (hub, field) are the world's places, with characters from
-the world (ADR 0002). The server is authoritative (ADR 0001),
+the world (ADR 0002: Chip War as a side game). The server is authoritative (ADR 0001),
 and the persistence boundary is decided and implemented (ADR 0003: world layer
 durable behind a Store seam — SQLite when DATA_FILE is set, in-memory
 otherwise; rooms ephemeral). Local-player prediction with reconciliation is

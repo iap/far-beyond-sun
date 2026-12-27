@@ -91,7 +91,7 @@ export class PointerStick {
   private readonly listeners = new AbortController();
 
   constructor(
-    private readonly target: HTMLElement,
+    target: HTMLElement,
     win: Window = window,
     doc: Pick<Document, "addEventListener" | "visibilityState"> = document,
     /** Called on a tap (press and release without a drag), with the page point. */

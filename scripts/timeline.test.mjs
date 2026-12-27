@@ -1,9 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DATA_PATH, promoteBranch, renderMarkdown, validateTimeline, writeAtomic } from "./timeline.mjs";
+
+const SCRIPT = fileURLToPath(new URL("./timeline.mjs", import.meta.url));
+
+/** Run the CLI as a separate process from a neutral cwd, with optional env overrides. */
+const runCli = (args, env = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", cwd: tmpdir(), env: { ...process.env, ...env } });
 
 const committed = () => JSON.parse(readFileSync(DATA_PATH, "utf8"));
 
@@ -198,4 +205,128 @@ test("a title with line breaks and a quote stays on one label line", () => {
   const branchLabel = labelLines.find((l) => l.trim().startsWith(`${node(data.branches[0].id)}[`));
   assert.ok(branchLabel, "the branch label is present");
   assert.ok(branchLabel.includes("What if 'quoted' question?"), "branch questions are sanitized too");
+});
+
+test("--help and -h print usage and exit 0", () => {
+  for (const args of [["--help"], ["-h"], ["render", "--help"], ["list", "-h"]]) {
+    const r = runCli(args);
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
+    assert.equal(r.stderr, "");
+    assert.match(r.stdout, /^usage: node scripts\/timeline\.mjs /);
+  }
+});
+
+test("single-dash and unknown options exit 2 before any read or write", () => {
+  const dir = mkdtempSync(join(tmpdir(), "timeline-flags-"));
+  const view = join(dir, "TIMELINE.md");
+  const missingData = join(dir, "missing.json");
+  for (const args of [
+    ["list", "-status=canon"],
+    ["branches", "-status=exploring"],
+    ["render", "--bogus"],
+    ["list", "--bogus=1"],
+    ["check", "--stdout"],
+  ]) {
+    const r = runCli(args, { TIMELINE_DATA: missingData, TIMELINE_VIEW: view });
+    assert.equal(r.status, 2, `${args.join(" ")} must exit 2`);
+    assert.match(r.stderr, /^error: unknown option: /, r.stderr);
+    assert.ok(!r.stderr.includes("cannot read timeline"), "the data file is never read");
+    assert.equal(r.stdout, "");
+  }
+  assert.deepEqual(readdirSync(dir), [], "nothing is written");
+});
+
+test("boolean flags reject a value, exit 2 and write nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "timeline-bool-"));
+  const view = join(dir, "TIMELINE.md");
+  for (const args of [
+    ["render", "--check=1"],
+    ["render", "--check=true"],
+    ["render", "--stdout=1"],
+  ]) {
+    const r = runCli(args, { TIMELINE_VIEW: view });
+    assert.equal(r.status, 2, `${args.join(" ")} must exit 2`);
+    assert.match(r.stderr, /takes no value/, r.stderr);
+    assert.equal(r.stdout, "");
+    assert.equal(existsSync(view), false);
+  }
+  assert.deepEqual(readdirSync(dir), [], "nothing is written");
+});
+
+test("value options without a value exit 2 and write nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "timeline-value-"));
+  const view = join(dir, "TIMELINE.md");
+  for (const args of [
+    ["list", "--status"],
+    ["list", "--status="],
+    ["list", "--status", "--game", "x"],
+    ["list", "--game"],
+    ["list", "--era"],
+    ["branches", "--status"],
+  ]) {
+    const r = runCli(args, { TIMELINE_VIEW: view });
+    assert.equal(r.status, 2, `${args.join(" ")} must exit 2`);
+    assert.match(r.stderr, /requires a (non-empty )?value/, r.stderr);
+    assert.equal(r.stdout, "");
+  }
+  assert.deepEqual(readdirSync(dir), [], "nothing is written");
+});
+
+test("--status=canon and --status canon are equivalent", () => {
+  const eq = runCli(["list", "--status=spine"]);
+  const sp = runCli(["list", "--status", "spine"]);
+  assert.equal(eq.status, 0, eq.stderr);
+  assert.equal(sp.status, 0, sp.stderr);
+  assert.equal(eq.stdout, sp.stdout);
+  assert.ok(eq.stdout.length > 0);
+  assert.ok(
+    eq.stdout
+      .split("\n")
+      .filter(Boolean)
+      .every((line) => line.includes("spine")),
+    eq.stdout,
+  );
+  const era = committed().events[0].era;
+  const eraEq = runCli(["list", `--era=${era}`]);
+  const eraSp = runCli(["list", "--era", era]);
+  assert.equal(eraEq.status, 0, eraEq.stderr);
+  assert.equal(eraEq.stdout, eraSp.stdout);
+});
+
+test("--stdout prints the rendered view and writes nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "timeline-stdout-"));
+  const view = join(dir, "TIMELINE.md");
+  const r = runCli(["render", "--stdout"], { TIMELINE_VIEW: view });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, "");
+  assert.equal(r.stdout, renderMarkdown(committed()));
+  assert.equal(existsSync(view), false);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("render writes the view and render --check validates it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "timeline-render-"));
+  const view = join(dir, "TIMELINE.md");
+  const write = runCli(["render"], { TIMELINE_VIEW: view });
+  assert.equal(write.status, 0, write.stderr);
+  assert.equal(readFileSync(view, "utf8"), renderMarkdown(committed()));
+
+  const fresh = runCli(["render", "--check"], { TIMELINE_VIEW: view });
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.match(fresh.stdout, /up to date/);
+
+  writeFileSync(view, "stale\n");
+  const stale = runCli(["render", "--check"], { TIMELINE_VIEW: view });
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /TIMELINE\.md is stale/);
+  assert.equal(readFileSync(view, "utf8"), "stale\n", "--check never writes");
+});
+
+test("rejects Object.prototype property names as options", () => {
+  for (const arg of ["--__proto__=x", "--constructor=x", "--toString=x", "--hasOwnProperty"]) {
+    const r = runCli(["list", arg]);
+    assert.equal(r.status, 2, `${arg} must exit 2`);
+    assert.equal(r.stdout, "");
+    assert.match(r.stderr, /error: unknown option: /);
+  }
 });

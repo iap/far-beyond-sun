@@ -32,7 +32,7 @@ evidence is still open.
 | Concept | Concept gate | **PASS** | [Concept document](concepts/far-beyond-the-sun.md) |
 | Prototype | Prototype gate | **not formally closed** | No `prototypes/` artifact; the slice build answered the prototype question in practice ([report](concepts/far-beyond-the-sun-report.md)) |
 | Vertical slice | Slice gate | **CURRENT** | Build, rules tests and CI pass; performance on target hardware not recorded ([report](concepts/far-beyond-the-sun-report.md)) |
-| Playtest evidence | Slice exit | **CURRENT, open** | 0 of 10 sessions logged ([report](concepts/far-beyond-the-sun-report.md)) |
+| Playtest evidence | Slice exit | **CURRENT, open** | Open; see [report](concepts/far-beyond-the-sun-report.md) |
 | Decision | Promote / reshape / kill | **not started** | [Report decision](concepts/far-beyond-the-sun-report.md) |
 | Production | Production gate | **not started** | [Concept](concepts/far-beyond-the-sun.md) |
 

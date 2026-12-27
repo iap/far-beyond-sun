@@ -4,8 +4,8 @@ import { RoomClient, type RoomSnapshot } from "./net";
 import { LocalPredictor, percentile } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
-import { Ui } from "./ui";
-import { intentFor, isTextEntry, nextZoom } from "./controls";
+import { Ui, PAUSE_DETAIL, isDisconnectStatus } from "./ui";
+import { intentFor, isTextEntry, inputAllowed, nextZoom } from "./controls";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 
@@ -35,6 +35,8 @@ let characterLevel = 0;
 let status = "";
 let room: RoomInfo | undefined;
 let entered = false;
+/** Another tab claimed this character: stop sending input and show the banner. */
+let sessionReplaced = false;
 /** The newest authoritative snapshot: attack targeting and the hp readout. */
 let last: RoomSnapshot | undefined;
 
@@ -68,9 +70,12 @@ if (!url) status = "misconfigured: VITE_WS_URL was not set at build time";
 
 const ui = new Ui({
   play: () => {
+    if (sessionReplaced) return;
     entered = true;
     ui.enterGame();
     ui.setScreen(room?.kind === "area" ? "area" : "hub");
+    // A host pause that happened on the title is not dropped by pressing Play.
+    if (hostPaused) ui.openPause();
     syncHud();
   },
   retry: () => location.reload(),
@@ -81,6 +86,10 @@ const ui = new Ui({
   decline: (from) => client.sendGroupDecline(from),
   chat: (text) => client.sendChat(text),
   resume: () => {
+    if (hostPaused) {
+      ui.setPauseMessage("Paused by the host.");
+      return;
+    }
     if (ui.isPauseOpen()) ui.closePause();
     lastDx = 0;
     lastDy = 0;
@@ -174,7 +183,22 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
   },
   onStatus(next) {
     status = next;
-    ui.setTitleStatus(next, me !== undefined);
+    // Both a disconnect and a lost session freeze the local prediction and
+    // release the server direction; a session_replaced also shows its banner.
+    if (next === "error: session_replaced") {
+      sessionReplaced = true;
+      releaseInput();
+      predictor.stop(performance.now());
+      ui.setSessionReplaced(true);
+    } else if (isDisconnectStatus(next)) {
+      releaseInput();
+      predictor.stop(performance.now());
+    }
+    // Play only while the current socket is authenticated: a closing refusal
+    // (room_full, hello_timeout, internal...) must not leave Play enabled just
+    // because an earlier connection was welcomed. In-game transient errors keep
+    // the socket authenticated and keep Play enabled.
+    ui.setTitleStatus(next, client.authenticated);
     syncHud();
   },
 });
@@ -186,6 +210,7 @@ let nextAttackAt = 0;
 
 /** Swing if the cooldown allows and something is in range; a miss costs nothing. */
 function swing(now: number): void {
+  if (!inputAllowed({ entered, paused: hostPaused || ui.isPauseOpen(), sessionReplaced })) return;
   if (now < nextAttackAt) return;
   if (strikeNearest()) nextAttackAt = now + (ATTACK_COOLDOWN_TICKS / TICK_HZ) * 1000;
 }
@@ -216,11 +241,17 @@ window.addEventListener(
   "keydown",
   (event) => {
     if (event.key.toLowerCase() !== "p" || event.repeat) return;
+    if (!entered) return; // the title owns the keyboard until Play
     const focus = document.activeElement;
     if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement) return;
     event.preventDefault();
-    if (ui.isPauseOpen()) ui.closePause();
-    else {
+    if (ui.isPauseOpen()) {
+      if (hostPaused) {
+        ui.setPauseMessage("Paused by the host.");
+        return;
+      }
+      ui.closePause();
+    } else {
       ui.openPause();
       releaseInput();
     }
@@ -252,6 +283,9 @@ document.addEventListener(
   },
   { signal: teardown.signal },
 );
+// Losing focus (tab switch, OS overlay) can swallow the keyup: release the
+// server direction too, not only the local held-key set.
+window.addEventListener("blur", () => releaseInput(), { signal: teardown.signal });
 canvas.addEventListener(
   "wheel",
   (event) => {
@@ -267,6 +301,7 @@ window.addEventListener(
   "keydown",
   (event) => {
     if (event.key !== "Enter" || event.repeat) return;
+    if (!entered) return; // the title owns the keyboard until Play
     // Already handled (chat's Enter-send preventDefaults and blurs): without
     // this, the blur makes body the active element and focusChat() below
     // would immediately re-focus the input the player just sent from.
@@ -316,10 +351,13 @@ function releaseInput(): void {
 let hostPaused = false;
 const offPause = platform.onPause((paused) => {
   hostPaused = paused;
+  ui.setPauseLocked(paused);
   if (paused) {
     releaseInput();
-    ui.openPause();
+    ui.setPauseMessage("Paused by the host.");
+    ui.openPause(); // ignored while the title shows; play() reopens it
   } else {
+    ui.setPauseMessage(PAUSE_DETAIL);
     ui.closePause();
   }
 });
@@ -339,20 +377,22 @@ function frame(now: number): void {
   frameHandle = requestAnimationFrame(frame);
   try {
     const paused = hostPaused || ui.isPauseOpen();
+    const active = inputAllowed({ entered, paused, sessionReplaced });
     // Any focused form control owns the keyboard: arrows in the target select
     // must not also move the character.
     const focus = document.activeElement;
     const typing = focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement;
     // A held attack button keeps swinging; it only becomes the movement stick
     // once it is dragged, so holding it never freezes keyboard movement.
-    if (!paused && stick.holding()) swing(now);
+    if (active && stick.holding()) swing(now);
     const stickMoving = stick.active() && stick.dragged();
     const pad = gamepad.poll();
     const padActive = pad.dx !== 0 || pad.dy !== 0;
     // Priority: a dragged pointer stick, then a deflected gamepad, then keys.
-    const dx = typing || paused ? 0 : stickMoving ? stick.dx() : padActive ? pad.dx : keyboard.dx();
-    const dy = typing || paused ? 0 : stickMoving ? stick.dy() : padActive ? pad.dy : keyboard.dy();
-    if (!paused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
+    // Before Play, while paused or after session replacement nothing moves.
+    const dx = !active || typing ? 0 : stickMoving ? stick.dx() : padActive ? pad.dx : keyboard.dx();
+    const dy = !active || typing ? 0 : stickMoving ? stick.dy() : padActive ? pad.dy : keyboard.dy();
+    if (active && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
       const seq = client.sendInput(dx, dy);
       if (seq !== undefined) {
         if (!noPredict) predictor.onSent(seq, dx, dy, now);

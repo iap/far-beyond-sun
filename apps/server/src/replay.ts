@@ -4,6 +4,7 @@ import {
   attack,
   createRoom,
   removePlayer,
+  restorePlayer,
   setDirection,
   setPlayerPower,
   snapshot,
@@ -11,7 +12,7 @@ import {
   type EnemyState,
 } from "@far-beyond-the-sun/engine";
 import { hashSnapshot } from "./canonical";
-import { LOG_VERSION, SIM_TAG, type CommandLog, type LogBaseEnemy, type LogEvent } from "./command-log";
+import { LOG_VERSION, SIM_TAG, type CommandLog, type LogBaseEnemy, type LogBasePlayer, type LogEvent } from "./command-log";
 
 export interface ReplayResult {
   /** Hash of the state right after each step, i.e. exactly what the server broadcast at that tick. */
@@ -26,12 +27,12 @@ export interface ReplayResult {
  *
  * Events recorded at tick T were applied after the broadcast for T and before
  * the step to T+1, so replay applies them in that same order. World commands
- * (`join`/`leave`/`input`/`attack`) are re-executed, and the field's enemies
- * are rebuilt from `activity_created` and `spawn` events; `chat`/group/`enter`/
- * `kill` events are audit-only and do not affect world state. The log is
- * tick-indexed: wall-clock pacing and catch-up steps are deliberately not
- * reproduced. Broadcast hashes cover the ticks after the checkpoint, which
- * for a rotated log is the segment the server still holds.
+ * (`join`/`leave`/`restore`/`input`/`attack`/`power`) are re-executed, and
+ * the field's enemies are rebuilt from `activity_created` and `spawn` events;
+ * `chat`/group/`enter`/`kill` events are audit-only and do not affect world
+ * state. The log is tick-indexed: wall-clock pacing and catch-up steps are
+ * deliberately not reproduced. Broadcast hashes cover the ticks after the
+ * checkpoint, which for a rotated log is the segment the server still holds.
  *
  * A log from another simulation version or tick rate, with events before
  * its checkpoint, out of tick order, or beyond `finalTick`, is refused:
@@ -53,23 +54,7 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
   if (!Array.isArray(log.base.players)) throw new Error("command log base players must be an array");
   const baseIds = new Set<string>();
   for (const p of log.base.players) {
-    if (
-      !p ||
-      typeof p.id !== "string" ||
-      p.id.length === 0 ||
-      !Number.isFinite(p.x) ||
-      !Number.isFinite(p.y) ||
-      !Number.isFinite(p.dirX) ||
-      !Number.isFinite(p.dirY) ||
-      !Number.isFinite(p.hp) ||
-      !Number.isFinite(p.maxHp) ||
-      !Number.isFinite(p.damage) ||
-      !Number.isInteger(p.slot) ||
-      !Number.isFinite(p.lastAttackTick) ||
-      (p.respawnAtTick !== undefined && !Number.isFinite(p.respawnAtTick))
-    ) {
-      throw new Error(`command log base has an invalid player ${JSON.stringify(p)}`);
-    }
+    checkPlayerState(p, "command log base");
     if (baseIds.has(p.id)) throw new Error(`command log base has a duplicate player id ${p.id}`);
     baseIds.add(p.id);
   }
@@ -86,6 +71,7 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
     }
     if (event.type === "activity_created" && event.enemies) checkEnemies(event.enemies, `command log activity_created event at tick ${event.tick}`);
     if (event.type === "spawn") checkEnemies([event.enemy], `command log spawn event at tick ${event.tick}`);
+    if (event.type === "restore") checkPlayerState(event.state, `command log restore event at tick ${event.tick}`);
     previousTick = event.tick;
   }
 
@@ -132,8 +118,9 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
 function apply(room: ReturnType<typeof createRoom>, event: LogEvent): void {
   if (event.type === "join") addPlayer(room, event.player);
   else if (event.type === "leave") removePlayer(room, event.player);
+  else if (event.type === "restore") restorePlayer(room, { ...event.state, id: event.player });
   else if (event.type === "input") setDirection(room, event.player, event.dx, event.dy);
-  else if (event.type === "power") setPlayerPower(room, event.player, { maxHp: event.maxHp, damage: event.damage });
+  else if (event.type === "power") setPlayerPower(room, event.player, { maxHp: event.maxHp, damage: event.damage }, { heal: event.heal !== false });
   else if (event.type === "attack") attack(room, event.player, event.target);
   else if (event.type === "activity_created") {
     // Rebuild what the content spawned (idempotent, like spawnEnemy): the
@@ -169,6 +156,31 @@ function enemyState(e: LogBaseEnemy): EnemyState {
     ...(e.strikeX !== undefined ? { strikeX: e.strikeX } : {}),
     ...(e.strikeY !== undefined ? { strikeY: e.strikeY } : {}),
   };
+}
+
+/**
+ * Validate one logged player state (a checkpoint row or a restore event)
+ * before it is replayed: a malformed state must fail loudly here, never
+ * poison the room with NaN positions.
+ */
+function checkPlayerState(p: LogBasePlayer, where: string): void {
+  if (
+    !p ||
+    typeof p.id !== "string" ||
+    p.id.length === 0 ||
+    !Number.isFinite(p.x) ||
+    !Number.isFinite(p.y) ||
+    !Number.isFinite(p.dirX) ||
+    !Number.isFinite(p.dirY) ||
+    !Number.isFinite(p.hp) ||
+    !Number.isFinite(p.maxHp) ||
+    !Number.isFinite(p.damage) ||
+    !Number.isInteger(p.slot) ||
+    !Number.isFinite(p.lastAttackTick) ||
+    (p.respawnAtTick !== undefined && !Number.isFinite(p.respawnAtTick))
+  ) {
+    throw new Error(`${where} has an invalid player ${JSON.stringify(p)}`);
+  }
 }
 
 /**

@@ -362,25 +362,114 @@ function loadTimeline(path = DATA_PATH) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-function parseFlags(args) {
-  const flags = {};
-  const rest = [];
-  for (const a of args) {
-    if (a.startsWith("--")) {
-      const [k, v] = a.slice(2).split("=");
-      flags[k] = v ?? true;
-    } else rest.push(a);
-  }
-  return { flags, rest };
-}
+/** Per-command option specs: "boolean" flags take no value, "value" flags need one. */
+const COMMAND_OPTIONS = {
+  check: {},
+  render: { stdout: "boolean", check: "boolean" },
+  show: {},
+  list: { status: "value", game: "value", era: "value" },
+  branches: { status: "value" },
+  promote: {},
+};
+
+/** Commands that take no positional argument. */
+const NO_POSITIONALS = new Set(["check", "render", "list", "branches"]);
+
+const USAGE = `usage: node scripts/timeline.mjs <check|render|show|list|branches|promote> [args]
+
+The story timeline: validate, render and explore docs/world/timeline.json.
+
+commands:
+  check                              validate the data
+  render [--stdout | --check]      regenerate or check docs/world/TIMELINE.md
+  show <id>                         one event, branch or branch event
+  list [--status= --game= --era=]  list matching events
+  branches [--status=]             list matching branches
+  promote <branch-id>              merge a branch as proposals
+
+options:
+  --key=value or --key value       value options (--status, --game, --era)
+  --stdout, --check                boolean options; they take no value
+  -h, --help                        show this help and exit
+
+Only the creator grants canon: promote never sets status to canon.
+`;
 
 function usage() {
-  console.log("usage: node scripts/timeline.mjs <check|render|show|list|branches|promote> [args]");
+  process.stdout.write(USAGE);
+}
+
+/**
+ * Validate and parse arguments in one pass against the command's own option
+ * spec, so validation and handlers can never disagree. Options are `--key` or
+ * `--key=value`; single-dash names are never options.
+ */
+function parseArgs(cmd, args) {
+  const spec = COMMAND_OPTIONS[cmd] ?? {};
+  const flags = {};
+  const rest = [];
+  const fail = (message) => ({ error: `error: ${message} (try --help)` });
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--help" || arg === "-h") return { help: true };
+    if (!arg.startsWith("-")) {
+      rest.push(arg);
+      continue;
+    }
+    if (!arg.startsWith("--") || arg === "--") return fail(`unknown option: ${arg}`);
+    const body = arg.slice(2);
+    const eq = body.indexOf("=");
+    const name = eq === -1 ? body : body.slice(0, eq);
+    const inline = eq === -1 ? undefined : body.slice(eq + 1);
+    const kind = Object.hasOwn(spec, name) ? spec[name] : undefined;
+    if (!kind) return fail(`unknown option: ${arg}`);
+    if (kind === "boolean") {
+      if (inline !== undefined) return fail(`option --${name} takes no value: ${arg}`);
+      flags[name] = true;
+      continue;
+    }
+    if (inline !== undefined) {
+      if (!inline) return fail(`option --${name} requires a non-empty value`);
+      flags[name] = inline;
+      continue;
+    }
+    const next = args[i + 1];
+    if (next === undefined || next === "" || next.startsWith("-")) return fail(`option --${name} requires a value`);
+    flags[name] = next;
+    i++;
+  }
+  return { flags, rest };
 }
 
 function main(argv) {
   const [cmd, ...args] = argv;
   if (!cmd) return usage();
+  if (cmd === "--help" || cmd === "-h") return usage();
+  if (!Object.hasOwn(COMMAND_OPTIONS, cmd)) {
+    console.error(`error: unknown command: ${cmd} (try --help)`);
+    process.exitCode = 2;
+    return;
+  }
+  // Parse and validate before touching the filesystem: a bad flag never reads
+  // or writes anything.
+  const parsed = parseArgs(cmd, args);
+  if (parsed.help) return usage();
+  if (parsed.error) {
+    console.error(parsed.error);
+    process.exitCode = 2;
+    return;
+  }
+  const { flags, rest } = parsed;
+  if (NO_POSITIONALS.has(cmd) && rest.length > 0) {
+    console.error(`error: unexpected argument: ${rest[0]} (try --help)`);
+    process.exitCode = 2;
+    return;
+  }
+  if (!NO_POSITIONALS.has(cmd) && rest.length > 1) {
+    console.error(`error: unexpected argument: ${rest[1]} (try --help)`);
+    process.exitCode = 2;
+    return;
+  }
 
   let data;
   try {
@@ -403,8 +492,8 @@ function main(argv) {
     }
     case "render": {
       const md = renderMarkdown(data);
-      if (args.includes("--stdout")) return void process.stdout.write(md);
-      if (args.includes("--check")) {
+      if (flags.stdout) return void process.stdout.write(md);
+      if (flags.check) {
         const current = existsSync(VIEW_PATH) ? readFileSync(VIEW_PATH, "utf8") : "";
         if (current !== md) {
           console.error("TIMELINE.md is stale: run npm run timeline:render");
@@ -417,7 +506,7 @@ function main(argv) {
       break;
     }
     case "show": {
-      const id = args[0];
+      const id = rest[0];
       if (!id) return usage();
       const e = data.events.find((x) => x.id === id);
       if (e) {
@@ -455,7 +544,6 @@ function main(argv) {
       break;
     }
     case "list": {
-      const { flags } = parseFlags(args);
       const rows = data.events.filter(
         (e) =>
           (!flags.status || e.status === flags.status) &&
@@ -467,14 +555,13 @@ function main(argv) {
       break;
     }
     case "branches": {
-      const { flags } = parseFlags(args);
       const rows = data.branches.filter((b) => !flags.status || b.status === flags.status);
       if (!rows.length) console.log("no matching branches");
       for (const b of rows) console.log(`${b.status.padEnd(12)}  ${b.id.padEnd(26)}  ${b.question}`);
       break;
     }
     case "promote": {
-      const id = args[0];
+      const id = rest[0];
       if (!id) return usage();
       const result = promoteBranch(data, id);
       if (!result.ok) {
@@ -493,9 +580,6 @@ function main(argv) {
       console.log(`promoted ${result.merged.length} event(s) from ${id}; canon still needs a creator decision`);
       break;
     }
-    default:
-      usage();
-      process.exitCode = 2;
   }
 }
 

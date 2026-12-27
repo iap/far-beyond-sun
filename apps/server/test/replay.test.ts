@@ -7,7 +7,10 @@ import {
   addPlayer,
   attack,
   createRoom,
+  removePlayer,
+  restorePlayer,
   setDirection,
+  setPlayerPower,
   snapshot,
   spawnEnemy,
   stepRoom,
@@ -274,6 +277,55 @@ describe("command-log replay", () => {
       events: [{ index: 0, tick: 0, type: "activity_created" as const, activity: "area", enemies: [{ ...created.enemies[0], x: Number.NaN }] }],
     };
     expect(() => replay(bad, 1)).toThrow(/invalid enemy/);
+  });
+
+  it("replays a restore event with the saved state, clearing direction only", () => {
+    const saved = { id: "p_1", x: 321, y: 456, dirX: 1, dirY: 0, hp: 0, maxHp: 140, damage: 33, slot: 3, lastAttackTick: 12, respawnAtTick: 500 };
+    const log = createCommandLog();
+    record(log, { tick: 0, type: "join", player: "p_1" });
+    record(log, { tick: 0, type: "leave", player: "p_1" });
+    record(log, { tick: 0, type: "restore", player: "p_1", state: saved });
+    const room = createRoom();
+    addPlayer(room, "p_1");
+    removePlayer(room, "p_1");
+    restorePlayer(room, saved);
+    for (let i = 0; i < 3; i++) stepRoom(room);
+    expect(room.players.get("p_1")?.hp).toBe(0);
+    expect(room.players.get("p_1")?.x).toBe(321);
+    expect(replay(log, room.tick).finalHash).toBe(hashSnapshot(snapshot(room)));
+  });
+
+  it("refuses a restore event with an invalid player state", () => {
+    const bad = { id: "p_1", x: Number.NaN, y: 456, dirX: 0, dirY: 0, hp: 100, maxHp: 100, damage: 25, slot: 0, lastAttackTick: -30 };
+    const log = createCommandLog();
+    record(log, { tick: 0, type: "join", player: "p_1" });
+    record(log, { tick: 1, type: "restore", player: "p_1", state: bad });
+    expect(() => replay(log, 2)).toThrow(/command log restore event at tick 1 has an invalid player/);
+
+    const missing = createCommandLog();
+    record(missing, { tick: 0, type: "join", player: "p_1" });
+    record(missing, { tick: 1, type: "restore", player: "p_1", state: { id: "p_1" } as never });
+    expect(() => replay(missing, 2)).toThrow(/command log restore event at tick 1 has an invalid player/);
+  });
+
+  it("replays a power event's heal flag: heal false keeps hp, default heals", () => {
+    const damaged = { id: "p_1", x: 440, y: 500, dirX: 0, dirY: 0, hp: 50, maxHp: 100, damage: 25, slot: 0, lastAttackTick: -30 };
+    const hpAfterReplay = (heal: boolean | undefined): number => {
+      const log = createCommandLog();
+      record(log, { tick: 0, type: "join", player: "p_1" });
+      record(log, { tick: 0, type: "restore", player: "p_1", state: damaged });
+      record(log, { tick: 0, type: "power", player: "p_1", maxHp: 140, damage: 33, ...(heal === undefined ? {} : { heal }) });
+      const room = createRoom();
+      addPlayer(room, "p_1");
+      restorePlayer(room, damaged);
+      setPlayerPower(room, "p_1", { maxHp: 140, damage: 33 }, { heal: heal !== false });
+      stepRoom(room);
+      expect(replay(log, room.tick).finalHash).toBe(hashSnapshot(snapshot(room)));
+      return room.players.get("p_1")!.hp;
+    };
+    expect(hpAfterReplay(false)).toBe(50);
+    expect(hpAfterReplay(true)).toBe(140);
+    expect(hpAfterReplay(undefined)).toBe(140);
   });
 
   it("treats kill and enter events as audit-only", () => {

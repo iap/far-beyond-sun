@@ -151,10 +151,31 @@ export interface RoomClientHandlers {
 }
 
 /**
+ * Error codes that invalidate the stored token: clear it so the next hello
+ * starts a fresh session instead of replaying a rejected one.
+ */
+export function clearsToken(code: string): boolean {
+  return code === "invalid_token" || code === "token_expired";
+}
+
+/**
+ * Error codes reconnecting cannot fix: retrying would hammer a server that
+ * will refuse again, or steal the session back from the tab that owns it.
+ */
+export function stopsRetry(code: string): boolean {
+  return code === "session_replaced" || code === "origin" || code === "version" || code === "server_outdated";
+}
+
+/**
  * The client's half of the protocol. It sends intent only (hello, input, chat,
  * group, enter, return) and treats every snapshot as immutable authoritative state.
  */
 export class RoomClient {
+  /** True only when the CURRENT socket completed its welcome handshake. */
+  get authenticated(): boolean {
+    return this.authed;
+  }
+
   private ws?: WebSocket;
   private seq = 0;
   private authed = false;
@@ -369,9 +390,10 @@ export class RoomClient {
         return;
       }
       this.handlers.onStatus(`error: ${msg.code}`);
-      if (msg.code === "invalid_token" || msg.code === "token_expired") clearToken();
-      // Retrying would steal the session back from the tab that owns it, forever.
-      if (msg.code === "session_replaced") this.canRetry = false;
+      if (clearsToken(msg.code)) clearToken();
+      // Retrying would steal the session back from the tab that owns it, or
+      // hammer a server that will keep refusing this client, forever.
+      if (stopsRetry(msg.code)) this.canRetry = false;
     } else {
       this.badMessage();
     }

@@ -34,8 +34,13 @@ export const SPEED = 220;
  * v12: separation repeats bounded passes and carries wall-clipped pushes to
  *     the other body, so stacks of 3+ bodies converge (ported from
  *     origin/fix/merged-pr-findings; absorbs v11's clamp rule).
+ * v13: setPlayerPower takes `{ heal: false }` to update power without healing
+ *     or clearing the respawn timer; restorePlayer rehydrates a reconnected
+ *     player's saved state with no direction; spawnEnemy validates its config
+ *     and coordinates, clamps x/y and home to the enemy-radius bounds, and
+ *     initialises lastAttackTick from its own attack cooldown.
  */
-export const SIM_VERSION = 12;
+export const SIM_VERSION = 13;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -176,22 +181,46 @@ export function spawnEnemy(room: RoomState, id: EnemyId, kind: string, at: { x: 
     return existing;
   }
   const hp = config.hp ?? 100;
+  const speed = config.speed ?? ENEMY_SPEED;
+  const damage = config.damage ?? ENEMY_DAMAGE;
+  const aggroRadius = config.aggroRadius ?? ENEMY_AGGRO_RADIUS;
+  const attackRange = config.attackRange ?? ENEMY_ATTACK_RANGE;
+  const attackCooldownTicks = config.attackCooldownTicks ?? ENEMY_COOLDOWN_TICKS;
+  if (!Number.isFinite(hp) || hp <= 0) throw new Error(`spawnEnemy: hp must be a finite number > 0, got ${hp}`);
+  if (!Number.isFinite(speed) || speed <= 0) throw new Error(`spawnEnemy: speed must be a finite number > 0, got ${speed}`);
+  if (!Number.isFinite(damage) || damage < 0) throw new Error(`spawnEnemy: damage must be a finite number >= 0, got ${damage}`);
+  if (!Number.isFinite(aggroRadius) || aggroRadius <= 0) throw new Error(`spawnEnemy: aggroRadius must be a finite number > 0, got ${aggroRadius}`);
+  if (!Number.isFinite(attackRange) || attackRange <= 0) throw new Error(`spawnEnemy: attackRange must be a finite number > 0, got ${attackRange}`);
+  if (!Number.isFinite(attackCooldownTicks) || attackCooldownTicks <= 0)
+    throw new Error(`spawnEnemy: attackCooldownTicks must be a finite number > 0, got ${attackCooldownTicks}`);
+  if (!Number.isFinite(at.x)) throw new Error(`spawnEnemy: at.x must be a finite number, got ${at.x}`);
+  if (!Number.isFinite(at.y)) throw new Error(`spawnEnemy: at.y must be a finite number, got ${at.y}`);
+  const home = config.home ?? at;
+  if (!Number.isFinite(home.x)) throw new Error(`spawnEnemy: home.x must be a finite number, got ${home.x}`);
+  if (!Number.isFinite(home.y)) throw new Error(`spawnEnemy: home.y must be a finite number, got ${home.y}`);
+  const behavior = config.behavior ?? "hostile";
+  // The replay validator only knows these two; a content typo must fail here,
+  // not as a refused log later.
+  if (behavior !== "passive" && behavior !== "hostile") throw new Error(`spawnEnemy: behavior must be "passive" or "hostile", got ${String(behavior)}`);
   const enemy: EnemyState = {
     id,
     kind,
-    behavior: config.behavior ?? "hostile",
-    homeX: config.home?.x ?? at.x,
-    homeY: config.home?.y ?? at.y,
-    x: at.x,
-    y: at.y,
+    behavior,
+    homeX: clamp(home.x, ENEMY_RADIUS, ARENA - ENEMY_RADIUS),
+    homeY: clamp(home.y, ENEMY_RADIUS, ARENA - ENEMY_RADIUS),
+    x: clamp(at.x, ENEMY_RADIUS, ARENA - ENEMY_RADIUS),
+    y: clamp(at.y, ENEMY_RADIUS, ARENA - ENEMY_RADIUS),
     hp,
     maxHp: hp,
-    speed: config.speed ?? ENEMY_SPEED,
-    damage: config.damage ?? ENEMY_DAMAGE,
-    aggroRadius: config.aggroRadius ?? ENEMY_AGGRO_RADIUS,
-    attackRange: config.attackRange ?? ENEMY_ATTACK_RANGE,
-    attackCooldownTicks: config.attackCooldownTicks ?? ENEMY_COOLDOWN_TICKS,
-    lastAttackTick: -ENEMY_COOLDOWN_TICKS,
+    speed,
+    damage,
+    aggroRadius,
+    attackRange,
+    attackCooldownTicks,
+    // Cooldown is measured from the previous strike landing (effective interval
+    // = windup + cooldown; default 45 + 60 = 105 ticks), so the first strike
+    // waits one full cooldown from this negative tick.
+    lastAttackTick: -attackCooldownTicks,
   };
   room.enemies.set(id, enemy);
   return enemy;
@@ -225,19 +254,38 @@ export function addPlayer(room: RoomState, id: PlayerId): PlayerState {
 
 /**
  * Apply character-derived power to a player already in the room: the hp
- * ceiling, attack damage, and a full heal. Because this is what entering a
- * room (or resuming a session) does, it also ends a down state: leaving the
- * respawn timer set would discard the heal at respawn and keep the player
- * frozen despite full hp.
+ * ceiling and attack damage. By default (`heal` true) it also does a full
+ * heal; because this is what entering a room (or resuming a session) does, it
+ * also ends a down state: leaving the respawn timer set would discard the
+ * heal at respawn and keep the player frozen despite full hp. With
+ * `{ heal: false }` it never heals: hp is clamped to the new ceiling and any
+ * respawn timer is left untouched (a power refresh must not revive).
  */
-export function setPlayerPower(room: RoomState, id: PlayerId, power: { maxHp: number; damage: number }): boolean {
+export function setPlayerPower(room: RoomState, id: PlayerId, power: { maxHp: number; damage: number }, options: { heal?: boolean } = {}): boolean {
   const p = room.players.get(id);
   if (!p || !Number.isFinite(power.maxHp) || power.maxHp <= 0 || !Number.isFinite(power.damage) || power.damage < 0) return false;
   p.maxHp = power.maxHp;
-  p.hp = power.maxHp;
   p.damage = power.damage;
-  p.respawnAtTick = undefined;
+  if (options.heal ?? true) {
+    p.hp = power.maxHp;
+    p.respawnAtTick = undefined;
+  } else {
+    p.hp = Math.min(p.hp, p.maxHp);
+  }
   return true;
+}
+
+/**
+ * Restore a player's saved state into a room, e.g. a reconnect inside a field
+ * area: the stored copy replaces whatever the room held under the same id and
+ * is returned. Closing the tab must not heal or revive, so hp, position, slot
+ * and the respawn timer are carried over verbatim; only the direction is
+ * cleared. Replay uses this for a `restore` log event.
+ */
+export function restorePlayer(room: RoomState, state: PlayerState): PlayerState {
+  const restored: PlayerState = { ...state, dirX: 0, dirY: 0 };
+  room.players.set(restored.id, restored);
+  return restored;
 }
 
 /** Down (between death and respawn): cannot move, attack or be attacked. */

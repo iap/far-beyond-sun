@@ -123,9 +123,11 @@ timeline 16, character sheet 22), plus typecheck, format and build.
 ## Reconciliation addendum (2026-12-26)
 
 The field line and master were merged (branch `feat/reconcile-field-master`,
-merge parents `a793982` + `afea790`, plus four ports from
+merge parents `33d66f8` + `afea790`, plus four ports from
 `origin/fix/merged-pr-findings`). Wire/engine versions moved to
-`PROTOCOL_VERSION` 8, `SIM_VERSION` 12, `LOG_VERSION` 6: enemy snapshots
+`PROTOCOL_VERSION` 8, `SIM_VERSION` 13, `LOG_VERSION` 6 (the merge landed at
+`SIM_VERSION` 12; v13 adds `setPlayerPower`'s `{ heal: false }` option and
+`restorePlayer`): enemy snapshots
 carry both `behavior` and `maxHp`; character power is a replayed `power`
 event; older-curve levels are reconciled, never dropped
 (`reconcileProgress`); body separation converges over bounded passes and
@@ -138,6 +140,10 @@ Measured on the reconciled tree (Intel i5-5350U, macOS 12.7.6, Node
 v24.13.1, same machine as above): `npm test` -- 275 pass, 0 fail
 (server 78, engine 48, client 95, opengame 12, timeline 19, character
 sheet 23), plus build, typecheck, format, timeline and character-sheet
-checks. Metrics 1 and 3 and kill criteria 1-2 remain **not measured**:
-nothing here is a claim about fun, and the next step is still the
-two-tester playtest above.
+checks. Re-measured after the deep-audit code fixes (Windows 10
+x64, Node v24.15.0): `npm test` -- 361 pass, 0 fail (engine 59, opengame 15,
+client 123, server 109, timeline 27, character sheet 28), and `npm run check`
+(typecheck, build, tests, format, timeline and character-sheet checks) exits 0.
+Metrics 1 and 3 and
+kill criteria 1-2 remain **not measured**: nothing here is a claim about fun,
+and the next step is still the two-tester playtest above.

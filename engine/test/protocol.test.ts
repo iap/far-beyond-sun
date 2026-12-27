@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { MAX_TOKEN_LENGTH, PROTOCOL_VERSION, isClientMessage, messageVersion } from "../src";
+import { MAX_TOKEN_LENGTH, PROTOCOL_VERSION, SIM_VERSION, isClientMessage, messageVersion, type ErrorCode } from "../src";
 
 const v = PROTOCOL_VERSION;
 
 describe("wire protocol", () => {
+  it("keeps server_outdated as an additive error code without bumping the version", () => {
+    const code: ErrorCode = "server_outdated";
+    expect(code).toBe("server_outdated");
+    expect(PROTOCOL_VERSION).toBe(8);
+  });
+
+  it("pins the simulation version the command log tag is derived from", () => {
+    expect(SIM_VERSION).toBe(13);
+  });
+
   it("accepts well-formed client messages", () => {
     expect(isClientMessage({ v, t: "hello" })).toBe(true);
     expect(isClientMessage({ v, t: "hello", token: "x".repeat(MAX_TOKEN_LENGTH) })).toBe(true);

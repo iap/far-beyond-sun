@@ -14,7 +14,9 @@ import { ARENA, PLAYER_RADIUS, SPEED, normalizeDirection } from "@far-beyond-the
  * between snapshots the latest sent direction is integrated per frame.
  * Integration mirrors the engine step exactly (normalise over-length
  * directions, clamp inside the arena), so prediction matches the server's
- * arithmetic whenever the input stream matches.
+ * arithmetic whenever the input stream matches. It models free movement and
+ * the arena clamp only — not body separation, the down state or respawn —
+ * because those are authority decisions the snapshot reconciles anyway.
  */
 
 export interface Position {
@@ -107,6 +109,13 @@ export class LocalPredictor {
   private pending: SentInput[] = [];
   private dir = { dx: 0, dy: 0 };
   private lastAdvance: number | undefined;
+  /**
+   * Time of the last rendered frame that advanced a prediction. Unlike
+   * lastAdvance, snapshots do not update it: a hidden tab keeps receiving
+   * snapshots while rAF is stopped, and the stall must stay detected until a
+   * frame actually renders again.
+   */
+  private lastFrameAt: number | undefined;
   /** Not cleared by reset(): the metric is for the whole session, not one room. */
   readonly counters: PredictionCounters = { frames: 0, reconciles: 0, corrections: 0, lastCorrection: 0 };
   private reconciliations = 0;
@@ -120,6 +129,7 @@ export class LocalPredictor {
     this.pending = [];
     this.dir = { dx: 0, dy: 0 };
     this.lastAdvance = undefined;
+    this.lastFrameAt = undefined;
     this.reconciliations = 0;
     this.rollbacks = 0;
     this.frames = 0;
@@ -147,20 +157,44 @@ export class LocalPredictor {
   onSnapshot(x: number, y: number, ackSeq: number, receivedAt: number): void {
     const before = this.predicted;
     this.pending = this.pending.filter((i) => i.seq > ackSeq);
+    // Stalled-only cap: a gap with no rendered frames (a backgrounded tab)
+    // has no prediction to explain the whole replay, so integrate at most
+    // MAX_ADVANCE_MS of it and collapse the pending inputs onto that window:
+    // a later snapshot cannot replay the hidden gap once frames resume. With
+    // frames running, the replay mirrors what those frames already showed.
+    const stalled = this.lastFrameAt === undefined || receivedAt - this.lastFrameAt > MAX_ADVANCE_MS;
+    if (stalled) {
+      // Shift the pending timeline onto the last MAX_ADVANCE_MS window so the
+      // order and spacing of inputs inside the window stay exactly as sent.
+      const first = this.pending[0];
+      if (first) {
+        const shift = Math.max(0, receivedAt - MAX_ADVANCE_MS - first.at);
+        for (const input of this.pending) input.at += shift;
+      }
+    }
+    let budget = MAX_ADVANCE_MS;
     let pos: Position = { x, y };
     for (let i = 0; i < this.pending.length; i++) {
       const input = this.pending[i];
       const end = i + 1 < this.pending.length ? this.pending[i + 1].at : receivedAt;
-      pos = integrate(pos, input.dx, input.dy, Math.max(0, end - input.at) / 1000);
+      let dtMs = Math.max(0, end - input.at);
+      if (stalled) {
+        dtMs = Math.min(dtMs, budget);
+        budget -= dtMs;
+      }
+      pos = integrate(pos, input.dx, input.dy, dtMs / 1000);
+      if (stalled && budget <= 0) break;
     }
-    // Measure only once a prediction existed: the first snapshot establishes
-    // the prediction rather than correcting one (kill criterion 2). The
+    // Measure only once a prediction existed and frames were actually running:
+    // the first snapshot establishes the prediction rather than correcting one
+    // (kill criterion 2), and a stalled snapshot has no rendered frames to
+    // compare against, so its correction is not a visible rollback. The
     // prediction is brought to the snapshot's arrival time first, because the
     // gap since the last rendered frame is ordinary forward motion: comparing
     // against the frame-time position would count a perfect server as a
     // rollback (0.88u at a 4 ms gap, well past the threshold).
     let expected: Position | undefined;
-    if (before) {
+    if (before && !stalled) {
       expected = this.advanceTo(receivedAt) ?? before;
       const dx = pos.x - expected.x;
       const dy = pos.y - expected.y;
@@ -168,9 +202,16 @@ export class LocalPredictor {
       // forward correction is ordinary network delay: the server applied the
       // acked input later than the client sent it, so its position is ahead,
       // not a snap the player perceives as a rollback.
+      // normalizeDirection returns the truthy zero vector for (0, 0) and clamps
+      // an analog stick to length <= 1: test the vector itself and normalise it
+      // to unit length so a partial deflection does not shrink the correction.
       const dir = normalizeDirection(this.dir.dx, this.dir.dy);
-      const along = dir ? dx * dir.x + dy * dir.y : 0;
-      const lateral = dir ? Math.abs(dx * -dir.y + dy * dir.x) : Math.hypot(dx, dy);
+      const length = dir ? Math.hypot(dir.x, dir.y) : 0;
+      const ux = dir && length > 0 ? dir.x / length : 0;
+      const uy = dir && length > 0 ? dir.y / length : 0;
+      const moving = ux !== 0 || uy !== 0;
+      const along = moving ? dx * ux + dy * uy : 0;
+      const lateral = moving ? Math.abs(dx * -uy + dy * ux) : Math.hypot(dx, dy);
       const correction = Math.hypot(lateral, Math.max(0, -along));
       this.reconciliations++;
       this.totalCorrection += correction;
@@ -225,6 +266,7 @@ export class LocalPredictor {
     if (this.predicted !== undefined) {
       this.frames++;
       this.counters.frames++;
+      this.lastFrameAt = now;
     }
     return this.advanceTo(now);
   }

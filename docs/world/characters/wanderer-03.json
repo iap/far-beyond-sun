@@ -18,7 +18,7 @@
     "items": [],
     "stats": {
       "hp": 100,
-      "damage": 10,
+      "damage": 25,
       "speed": 220
     },
     "acceptance": {

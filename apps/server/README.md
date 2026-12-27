@@ -8,39 +8,43 @@ only.
 
 - Issues an opaque session token on `hello`, resumes a session by token, and
   replaces an older connection that reuses one. The token rotates on resume:
-  the previous token keeps a short, one-shot grace window (never extended by
-  reuse), so a client that lost the `welcome` can recover within it, and a
-  leaked token stops working once that window passes.
+  the previous token keeps a short, one-shot grace window (`tokenGraceMs`,
+  default 2 minutes; never extended by reuse), so a client that lost the
+  `welcome` can recover within it, and a leaked token stops working once that
+  window passes.
+- Keeps a member's state across a reconnect (see Resume and reconnect): a live
+  or restored member keeps its hp, position and down state; only a genuine new
+  entry heals.
 - Keeps a character per player and awards xp per creature kill, through the
   world-layer `Store` (`src/store.ts`): in-memory by default, durable in
   SQLite when `dataFile`/`DATA_FILE` is set (ADR 0003).
-- Runs a hub where players meet, group (an invite the other player accepts)
-  and chat, plus one persistent field area - a neutral map where passive
-  creatures spawn, wander and respawn - with `enter` and `return`. The hub
-  and the field each hold up to 8 players. Companion bots keep the hub alive
-  when nobody else is online (see below).
-- Runs the shared deterministic step from `@far-beyond-the-sun/engine` at
-  60 Hz and broadcasts snapshots at 20 Hz.
+- Runs a hub (`hub-1`) where players meet, group (an invite the other player
+  accepts) and chat, plus one persistent field area (`area-1`) - a neutral map
+  where passive creatures spawn, wander and respawn - with `enter` and
+  `return`. The hub and the field each hold up to 8 players (`HUB_CAPACITY`,
+  `AREA_CAPACITY`). Companion bots keep the hub alive when nobody else is
+  online (see below).
+- Runs the shared deterministic step `stepRoom` from
+  `@far-beyond-the-sun/engine` at 60 Hz (`TICK_HZ`) and broadcasts snapshots
+  at 20 Hz (`SNAPSHOT_EVERY = 3`). The client predicts the local player and
+  reconciles on `ack`; the server only sends full snapshots.
 - Records applied commands per room: world commands
-  (`join`/`leave`/`input`/`attack`) replay exactly, the field's creatures are
-  rebuilt from `activity_created`/`spawn` events, and social commands (`chat`,
-  group, `enter`) and `kill` awards are recorded for audit only (see Replay).
+  (`join`/`leave`/`restore`/`input`/`attack`/`power`) replay exactly, the
+  field's creatures are rebuilt from `activity_created`/`spawn` events, and
+  social commands (`chat`, group, `enter`) and `kill` awards are recorded for
+  audit only (see Replay).
 
 ## What it does not do
 
-- Persistence is opt-in: without `DATA_FILE`, tokens, characters and xp live
-  in memory and die with the process (the client then gets `invalid_token`
-  after a restart and starts a new identity). With `DATA_FILE` set, the
-  ADR 0003 boundary is live: hashed sessions (SHA-256, never plaintext),
-  characters and id counters survive a restart in SQLite; rooms, groups,
-  chat and command logs remain ephemeral.
+- No durability by default: without `DATA_FILE`, tokens, characters and xp
+  live in memory and die with the process (the client then gets `invalid_token`
+  after a restart and starts a new identity).
 - No matchmaking queue, guilds or trade; grouping is by explicit player id from
   the hub.
 - Absolute lifetime is capped (`MAX_SESSION_AGE_MS`, default 30 days) but
   enforced on resume and in the sweep: a continuously connected client is not
   cut mid-stream, it expires at its next hello.
 - No delta compression or interest management (snapshots are full).
-  (The client does predict its own player locally and reconciles on ack.)
 - No TLS: put it behind a proxy for `wss` in production.
 
 ## Companion bots
@@ -58,33 +62,149 @@ audit-only. The library default is no bots - tests and benches opt in.
 
 ## Protocol
 
-The first client message is `{ v: 8, t: "hello", token? }`. The server answers
-with `welcome` carrying `session { token, playerId, characterId, roomId }` and
-the character, then a `room` message and the room's recent chat. Later client
-messages are `input { seq, dx, dy }`, `attack { target }`, `chat { text }`,
-`group { with }` (an invite), `group_accept { from }`, `group_decline { from }`,
-`enter`, `return` and `ping { ts }`; the server sends
-`room { room, tick, snapshot }` (RoomInfo carries players, groups and pending
-invites), `snapshot { tick, players, enemies, ack }`,
-`chat { from, text, tick }`, `xp { gained, xp, level }`, `pong` and
-`error { code }`.
+The wire version is `PROTOCOL_VERSION = 8` (`engine/src/protocol.ts`). The first
+client message is `{ v: 8, t: "hello", token? }`. The server answers with
+`welcome { session: { token, playerId, characterId, roomId }, character, tick,
+snapshot }`, then `room { room, tick, snapshot }` and the room's recent chat
+(`CHAT_HISTORY = 50` lines).
+
+Later client messages are `input { seq, dx, dy }`, `attack { target }`,
+`chat { text }`, `group { with }` (an invite), `group_accept { from }`,
+`group_decline { from }`, `enter`, `return` and `ping { ts }`. The server sends
+`room { room, tick, snapshot }`, `snapshot { tick, players, enemies, ack }`,
+`chat { from, text, tick }`, `xp { gained, xp, level }`, `pong { ts }` and
+`error { code, message }`.
+
+`RoomInfo` (`engine/src/protocol.ts`) has exactly these fields:
+
+- `id` - the room id (`hub-1` or `area-1`);
+- `kind` - `"hub"` or `"area"`;
+- `players` - sorted player ids, companion bots included;
+- `groups` - groups as member id lists, sorted;
+- `invites` - pending group invites as `{ from, to }` pairs, sorted.
+
+There are no `activity`, `endsAtTick` or `beacon` fields: the field redesign
+(v7) dropped the round clock and the beacon.
+
+Every `ErrorCode` the server can send:
+
+- `version` - the message carries a `v` that is not 8 (closed with 1008); a
+  message with no numeric `v` is `bad_message`.
+- `origin` - the WebSocket `Origin` is not in `ALLOWED_ORIGINS` (closed 1008).
+- `bad_json` - the frame is not JSON.
+- `bad_message` - the message shape is unsupported (stays connected), or the
+  per-socket message rate (`MAX_MESSAGES_PER_SECOND`, default 120/s) was
+  exceeded (closed 1008).
+- `hello_timeout` - no `hello` within `helloTimeoutMs` (default 5 s), closed
+  1008.
+- `not_authenticated` - a non-`hello` message before `hello` (closed 1008).
+- `already_authenticated` - a second `hello` on the same socket.
+- `invalid_token` - unknown token, or the session has no character (closed
+  1008).
+- `token_expired` - the session expired or passed `MAX_SESSION_AGE_MS` (closed
+  1008).
+- `server_outdated` - the character was saved by a newer server version (closed
+  1008). The character row is never deleted by this server (not by expiry,
+  eviction or the sweeper); the session token still follows normal expiry.
+- `room_full` - the room is at capacity (closed 1008 at hello; an `enter`/
+  `return` gets the error and stays connected).
+- `bad_input` - invalid direction, or an invalid group/enter/return (stays
+  connected).
+- `session_replaced` - another connection owns or resumed the session (closed
+  4001).
+- `internal` - an unexpected server error (closed 1008).
+
+`server_outdated` is additive and did not bump `PROTOCOL_VERSION`: older clients
+already treat any `error` status as fatal.
+
+WebSocket close codes actually used:
+
+| Code | When |
+|---|---|
+| 1008 | `fail()`: the server sends `error { code, message }` first, then closes with the error code as the reason (`version`, `origin`, `bad_message` rate limit, `hello_timeout`, `not_authenticated`, `invalid_token`, `token_expired`, `server_outdated`, `room_full` at hello, `internal`) |
+| 1009 | the `ws` receiver rejects a frame larger than `MAX_MESSAGE_BYTES` (64 KiB); no JSON error message is sent |
+| 1013 | admission control, with no error message first: `MAX_CONNECTIONS` reached (default 256, "server full") or `MAX_CONNECTIONS_PER_IP` reached (default 8, "too many connections from this address") |
+| 4001 | `session_replaced`: another connection owns this session, or resumed it |
+
+Limits: `MAX_MESSAGE_BYTES = 64 * 1024` (64 KiB) is passed to `WebSocketServer`
+as `maxPayload`, so a larger inbound frame ends the socket with 1009. Outbound,
+a socket whose `bufferedAmount` exceeds `MAX_BUFFERED_BYTES` (1 MiB) is
+terminated. Per-player budgets separate movement (`MAX_INPUTS_PER_SECOND = 40`
+for `input` and `attack`) from social traffic (`MAX_SOCIAL_PER_SECOND = 8`).
+
 The token is a bearer secret: never log it, never put it in a URL.
+
+## Resume and reconnect
+
+`hello` with a token resumes the session:
+
+- **Field reconnect** (the socket closed, the client presents its token again):
+  the area keeps the departing player's state in `Room.departed` (`leaveRoom(...,
+  { keepState: true })`; only the area keeps state). On the next hello,
+  `joinRoom` restores it with `restorePlayer` - hp, position, slot and respawn
+  timer carried over verbatim, direction cleared - and records a `restore` event
+  in the command log, so replay reproduces it. Character power is applied with
+  `{ heal: false }` (`setPlayerPower`), which clamps hp to the character's
+  `maxHp` ceiling and leaves a respawn timer untouched: the reconnected member
+  keeps its hp and its down state. If the remembered field is full but the hub
+  has a seat, the player is placed in the hub instead and the kept field state
+  is dropped.
+- **Live replacement** (the same token while the old socket is still open): the
+  new socket owns the session; the old socket gets
+  `error { code: "session_replaced" }` and close 4001. The member keeps its
+  hp/position/down state (power is applied with `{ heal: false }`), and its
+  direction is stopped and logged as an `input` event with `seq: 0, dx: 0,
+  dy: 0`.
+- **New entry** (no token, or a reconnect with no kept state, including any hub
+  disconnect, which keeps nothing): `addPlayer` starts the player at a spawn
+  point and the first power application heals to full.
+
+The rotating token and its grace window apply in all three cases: `welcome`
+always carries the current token.
+
+## Durable store (`DATA_FILE`)
+
+- `DATA_FILE` (or the `dataFile` option) selects `SqliteStore` from
+  `src/store.ts`; unset means `InMemoryStore`. `node:sqlite` is built into
+  Node, so the durable store adds no dependency.
+- A relative `DATA_FILE` resolves against the process working directory.
+  Because npm runs workspace scripts in the workspace directory, `DATA_FILE=world.db
+  npm run dev:server` from the repository root writes `apps/server/world.db`.
+- The store creates the file's parent directory if it does not exist
+  (`mkdirSync(dirname(path), { recursive: true })`); a directory that cannot
+  be created fails startup with `SqliteStore: could not create the directory
+  for DATA_FILE ...`.
+- The store runs in WAL mode (`PRAGMA journal_mode=WAL; PRAGMA
+  busy_timeout=5000`), checks integrity on open (`PRAGMA quick_check`) and
+  migrates its schema version (currently 3).
+- One writer only: a pid lock at `<DATA_FILE>.lock` (with a `<DATA_FILE>.lock.takeover`
+  directory mutex while a stale lock is taken over) fails a second live process
+  fast with `store file <path> is already in use by process <pid> (one writer
+  only, ADR 0003)`; a lock left by a dead process is taken over.
+- What survives a restart: characters, hashed sessions (SHA-256 of the token,
+  never plaintext) and id counters. What does not: rooms, groups, invites, chat,
+  command logs, field creatures, and a player's hp/position (all room state).
+- Back up with SQLite tooling (`.backup` / `VACUUM INTO`) or copy the database
+  together with its `-wal`/`-shm` sidecars while the server is stopped.
 
 ## Replay
 
 The server records applied commands with the room tick in each room's log
-(`src/command-log.ts`): world commands (`join`, `leave`, `input`, `attack`)
-are re-executed by `src/replay.ts`, the `activity_created` event rebuilds the
-creatures the field spawned and `spawn` events rebuild each respawn (so a
-field replays, not just its final state), and `chat`/group/`enter`/`kill`
-events are audit-only (replay does not rebuild social state or xp from them).
-Logs rotate at a tick checkpoint past their event or byte bound (`base`:
-tick, spawn slot, player and enemy states), so memory stays bounded and a
-rotated segment still replays exactly from its checkpoint; malformed
-segments (out-of-order or future events) are refused. `src/canonical.ts`
-hashes snapshots with sorted keys, sorted player ids and sorted enemy ids (every broadcast field, enemy `maxHp` included), so a divergence
-cannot hide behind Map iteration order. `test/replay.test.ts` asserts every
-broadcast snapshot and the final state match the replay.
+(`src/command-log.ts`): world commands (`join`, `leave`, `restore`, `input`,
+`attack`, `power`) are re-executed by `src/replay.ts`, the `activity_created`
+event rebuilds the creatures the field spawned and `spawn` events rebuild each
+respawn (so a field replays, not just its final state), and `chat`/group/
+`enter`/`kill` events are audit-only (replay does not rebuild social state or xp
+from them). Logs rotate at a tick checkpoint past their event or byte bound
+(defaults: 1,000,000 events or 8 MiB; `base`: tick, spawn slot, player and
+enemy states), so memory stays bounded and a rotated segment still replays
+exactly from its checkpoint; malformed segments (out-of-order or future events)
+are refused. A log carries `LOG_VERSION = 6` and `SIM_TAG = mmorpg-room-sim-<SIM_VERSION>`,
+and replay refuses a log from another simulation version.
+`src/canonical.ts` hashes snapshots with sorted keys, sorted player ids and
+sorted enemy ids (every broadcast field, enemy `maxHp` included), so a
+divergence cannot hide behind Map iteration order. `test/replay.test.ts` asserts
+every broadcast snapshot and the final state match the replay.
 
 ## Run
 
@@ -96,14 +216,15 @@ PORT=9000 npm run dev:server
 
 Environment: `PORT` (default 8787), `ALLOWED_ORIGINS` (comma-separated exact
 origins; defaults to this server's own localhost origins and Vite's dev origin),
-`DATA_FILE` (SQLite path for the durable store; unset means in-memory),
+`DATA_FILE` (SQLite path for the durable store; unset means in-memory; a
+relative path resolves under `apps/server` when run through the npm scripts),
 `HUB_BOTS` (companion bots in the hub, default 2, 0 disables),
 `MAX_CONNECTIONS` (default 256), `MAX_CONNECTIONS_PER_IP` (default 8),
-`MAX_MESSAGES_PER_SECOND` (per socket, default 120, before parsing), and
-`TRUST_PROXY` (default 0: trusted reverse-proxy hops), and `MAX_SESSION_AGE_MS`
-(absolute session lifetime, default 30 days; enforced at hello and in the sweep,
-rotation preserves the original age). Behind the proxy set
-`TRUST_PROXY=1` for a single Caddy/nginx hop, otherwise every player shares
+`MAX_MESSAGES_PER_SECOND` (per socket, default 120, before parsing),
+`TRUST_PROXY` (default 0: trusted reverse-proxy hops) and
+`MAX_SESSION_AGE_MS` (absolute session lifetime, default 30 days; enforced at
+hello and in the sweep, rotation preserves the original age). Behind the proxy
+set `TRUST_PROXY=1` for a single Caddy/nginx hop, otherwise every player shares
 the proxy's address for admission control; trusting more hops than exist lets
 clients forge `X-Forwarded-For`.
 
@@ -132,14 +253,10 @@ npm start --workspace @far-beyond-the-sun/server
 - The client bakes its server address in at build time: set
   `VITE_WS_URL=wss://game.example.com` before `npm run build` (see
   `apps/client/.env.example`). A production build without it refuses to
-  connect and says so in the HUD; changing the URL requires a rebuild.
-- Keep `DATA_FILE` on a durable volume. The store runs in WAL mode, so back
-  up with SQLite tooling (`.backup` / `VACUUM INTO`) or copy the database
-  together with its `-wal`/`-shm` sidecars while the server is stopped; only
-  one process may open a given file (enforced by a pid lock beside it).
-  Restarting
-  with the same file resumes sessions and characters (ADR 0003); rooms do
-  not survive, by design.
+  connect and says so on the title screen; changing the URL requires a rebuild.
+- Keep `DATA_FILE` on a durable volume and back it up as described in Durable
+  store (`DATA_FILE`). Restarting with the same file resumes sessions and
+  characters (ADR 0003); rooms do not survive, by design.
 
 ## Test
 

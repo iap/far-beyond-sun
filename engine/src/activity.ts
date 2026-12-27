@@ -86,7 +86,7 @@ export function spawnCreature(room: RoomState, content: AreaContent, spawn: Crea
     spawn.id,
     kind.kind,
     { x: spawn.x, y: spawn.y },
-    { hp: kind.hp, speed: kind.speed, damage: 0, aggroRadius: 0, behavior: "passive", home: { x: spawn.x, y: spawn.y } },
+    { hp: kind.hp, speed: kind.speed, damage: 0, behavior: "passive", home: { x: spawn.x, y: spawn.y } },
   );
   return true;
 }

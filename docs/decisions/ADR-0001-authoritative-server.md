@@ -26,7 +26,9 @@ on both sides.
 - A protocol package with explicit versioning is required.
 - Two performance budgets (server tick, client frame) and two deploy targets.
 - Renderer choices (including Three.js) are client-only.
-- Offline play against bots must keep working without any server.
+- Offline play against bots (Chip War, developed outside this repository) keeps
+  working without any server; the in-repo client still draws its first frame
+  without the network (OpenGame's review sandbox has no internet).
 
 ## Alternatives
 

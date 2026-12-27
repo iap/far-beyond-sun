@@ -6,7 +6,7 @@ draws.
 
 - `wanderer-0N.json` - six records: each form (`human`, `android`, `alien`)
   in each gender (`male`, `female`). The same base character; values from the
-  server's default character (`spark`, 100 hp, 10 damage, 220 u/s).
+  server's default character (`spark`, 100 hp, 25 damage, 220 u/s).
   Proposals, not canon.
 - `wanderer-0N.svg` - generated from the matching record; never hand-edited.
 - Generator: `scripts/character-sheet.mjs`. Tests:
@@ -35,7 +35,7 @@ form:
   },
   "screen": {
     "id": "c_1", "side": "blue", "level": 1, "xp": 0, "items": [],
-    "stats": { "hp": 100, "damage": 10, "speed": 220 },
+    "stats": { "hp": 100, "damage": 25, "speed": 220 },
     "acceptance": { "silhouette": "pass", "camera": "pass", "lod": "n/a", "reviewer": "<you>" }
   }
 }
@@ -51,9 +51,10 @@ chip is filled - and there is never a second sheet per team.
 
 `screen.acceptance` is required. It is the sign-off the sheet displays:
 `silhouette`, `camera` and `lod` (each `pass` or `n/a`) plus `reviewer`. The
-generator also derives five checks from its own output - dimension stack, scale
-labels, minimum type size, text contrast, finite geometry - and refuses to
-render if one of them fails.
+generator also derives six checks from its own output - STACK (dimension
+stack), SCALE (scale labels), TYPE (minimum type size and declared type roles),
+CONTRAST (text contrast), GEOM (finite geometry) and GRID (panel grid module) -
+and refuses to render if one of them fails.
 
 `print.body.heightM` is the single anchor every drawn dimension derives from,
 at 300 px per meter. The hero panel fits figures up to 1.86 m; the generator
@@ -100,8 +101,10 @@ The conventions the generator enforces, so a new sheet needs no redesign:
 - **Forms:** human, android and alien share one skeleton; `FORM_SCALE`
   narrows the non-human widths, it does not change the layout.
 - **Document identity:** `DOC / REV` is `FBS-CHR-<slug number> / <revision>`,
-  where the revision is the first six hex of SHA-256 over the record's print
-  layer - it changes exactly when what reaches paper changes.
+  where the revision is the first six hex of SHA-256 over the canonical JSON of
+  the record's `print` layer plus the screen fields the sheet draws (`id`,
+  `side`, `level`, `items`, `acceptance`) -- not `screen.stats` or `xp` -- so
+  it changes exactly when what reaches paper changes.
 - **Validation:** besides determinism, derivation and panel checks, a test
   parses every committed SVG and asserts each label stays inside the canvas
   and no two labels overlap (rotated dimension text measured vertically),

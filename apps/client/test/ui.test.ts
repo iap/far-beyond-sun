@@ -1,6 +1,17 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chatAuthor, groupLabel, isFatalStatus, Ui } from "../src/ui";
+import {
+  NON_RETRYABLE_ERROR_CODES,
+  PAUSE_DETAIL,
+  TRANSIENT_ERROR_CODES,
+  Ui,
+  chatAuthor,
+  errorCode,
+  groupLabel,
+  isDisconnectStatus,
+  isFatalStatus,
+  isRetryableStatus,
+} from "../src/ui";
 
 describe("chatAuthor", () => {
   it("marks your own lines and leaves other players' ids alone", () => {
@@ -113,6 +124,10 @@ class FakeElement {
   }
 
   blur(): void {}
+
+  showModal(): void {
+    this.open = true;
+  }
 
   close(): void {
     this.open = false;
@@ -325,5 +340,131 @@ describe("Play gate", () => {
     expect(isFatalStatus("misconfigured: VITE_WS_URL was not set at build time")).toBe(true);
     expect(isFatalStatus("connected")).toBe(false);
     expect(isFatalStatus("reconnecting…")).toBe(false);
+  });
+
+  it("keeps Play enabled for transient error codes and disables it for fatal ones", () => {
+    ui.setTitleStatus("connected", true);
+    expect(el("play").disabled).toBe(false);
+    for (const code of TRANSIENT_ERROR_CODES) {
+      ui.setTitleStatus(`error: ${code}`, true);
+      expect(isFatalStatus(`error: ${code}`)).toBe(false);
+      expect(el("play").disabled).toBe(false);
+      expect(el("retry").hidden).toBe(true);
+    }
+    for (const code of ["version", "origin", "invalid_token", "token_expired", "server_outdated", "session_replaced", "some_future_code"]) {
+      ui.setTitleStatus(`error: ${code}`, true);
+      expect(isFatalStatus(`error: ${code}`)).toBe(true);
+      expect(el("play").disabled).toBe(true);
+    }
+  });
+});
+
+describe("error classification", () => {
+  it("extracts the code from an error status only", () => {
+    expect(errorCode("error: session_replaced")).toBe("session_replaced");
+    expect(errorCode("error:bad_json")).toBe("bad_json");
+    expect(errorCode("error:")).toBeUndefined();
+    expect(errorCode("connected")).toBeUndefined();
+    expect(errorCode("reconnecting…")).toBeUndefined();
+  });
+
+  it("lists the transient and non-retryable codes and fails closed on unknown codes", () => {
+    expect(TRANSIENT_ERROR_CODES).toEqual([
+      "bad_json",
+      "bad_message",
+      "hello_timeout",
+      "not_authenticated",
+      "already_authenticated",
+      "room_full",
+      "bad_input",
+      "internal",
+    ]);
+    expect(NON_RETRYABLE_ERROR_CODES).toEqual(["session_replaced", "server_outdated"]);
+    expect(isFatalStatus("error: version")).toBe(true);
+    expect(isFatalStatus("error: origin")).toBe(true);
+    expect(isFatalStatus("error: invalid_token")).toBe(true);
+    expect(isFatalStatus("error: token_expired")).toBe(true);
+    expect(isFatalStatus("error: server_outdated")).toBe(true);
+    // Unknown codes are fatal (fail closed) and retryable; the protocol adds
+    // error codes without bumping PROTOCOL_VERSION.
+    expect(isFatalStatus("error: some_future_code")).toBe(true);
+    expect(isRetryableStatus("error: some_future_code")).toBe(true);
+  });
+
+  it("only retries fatal states a reload could fix", () => {
+    expect(isRetryableStatus("protocol mismatch")).toBe(true);
+    expect(isRetryableStatus("misconfigured: VITE_WS_URL was not set at build time")).toBe(true);
+    expect(isRetryableStatus("error: version")).toBe(true);
+    expect(isRetryableStatus("error: server_outdated")).toBe(false);
+    expect(isRetryableStatus("error: session_replaced")).toBe(false);
+    expect(isRetryableStatus("error: bad_json")).toBe(false);
+    expect(isRetryableStatus("connected")).toBe(false);
+  });
+
+  it("names disconnect statuses", () => {
+    expect(isDisconnectStatus("connection error")).toBe(true);
+    expect(isDisconnectStatus("reconnecting…")).toBe(true);
+    expect(isDisconnectStatus("reconnecting...")).toBe(true);
+    expect(isDisconnectStatus("connected")).toBe(false);
+    expect(isDisconnectStatus("error: session_replaced")).toBe(false);
+  });
+
+  it("hides Retry for non-retryable fatal codes and shows it for the rest", () => {
+    ui.setTitleStatus("error: session_replaced", true);
+    expect(el("retry").hidden).toBe(true);
+    expect(el("play").disabled).toBe(true);
+    ui.setTitleStatus("error: server_outdated", true);
+    expect(el("retry").hidden).toBe(true);
+    expect(el("play").disabled).toBe(true);
+    ui.setTitleStatus("error: version", true);
+    expect(el("retry").hidden).toBe(false);
+    expect(el("play").disabled).toBe(true);
+    ui.setTitleStatus("error: bad_json", true);
+    expect(el("retry").hidden).toBe(true);
+    expect(el("play").disabled).toBe(false);
+  });
+});
+
+describe("session replaced and pause dialog", () => {
+  it("shows and hides the session_replaced banner", () => {
+    expect(el("session-banner").hidden).toBe(true);
+    ui.setSessionReplaced(true);
+    expect(el("session-banner").hidden).toBe(false);
+    ui.setSessionReplaced(false);
+    expect(el("session-banner").hidden).toBe(true);
+  });
+
+  it("does not open pause while the title is showing", () => {
+    ui.openPause();
+    expect(el("pause").open).toBe(false);
+    ui.setScreen("hub");
+    ui.openPause();
+    expect(el("pause").open).toBe(true);
+  });
+
+  it("blocks cancel (Escape) only while locked", () => {
+    const cancel = () => {
+      const event = {
+        defaultPrevented: false,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+      };
+      el("pause").dispatch("cancel", event);
+      return event.defaultPrevented;
+    };
+    expect(cancel()).toBe(false);
+    ui.setPauseLocked(true);
+    expect(cancel()).toBe(true);
+    ui.setPauseLocked(false);
+    expect(cancel()).toBe(false);
+  });
+
+  it("writes the pause note and restores the default sentence", () => {
+    expect(el("pause-detail").textContent).toBe(PAUSE_DETAIL);
+    ui.setPauseMessage("Paused by the host.");
+    expect(el("pause-detail").textContent).toBe("Paused by the host.");
+    ui.setPauseMessage(PAUSE_DETAIL);
+    expect(el("pause-detail").textContent).toBe("The world keeps running.");
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ZOOM_MAX, ZOOM_MIN, clampZoom, intentFor, isTextEntry, nextZoom } from "../src/controls";
+import { ZOOM_MAX, ZOOM_MIN, clampZoom, inputAllowed, intentFor, isTextEntry, nextZoom } from "../src/controls";
 
 describe("intent map", () => {
   it("maps the documented keys and nothing else", () => {
@@ -47,5 +47,14 @@ describe("keyboard ownership", () => {
     expect(isTextEntry("BUTTON")).toBe(false); // still lets WASD move after a click
     expect(isTextEntry("CANVAS")).toBe(false);
     expect(isTextEntry(undefined)).toBe(false);
+  });
+});
+
+describe("inputAllowed", () => {
+  it("allows gameplay only after Play, outside pause and while the session owns the character", () => {
+    expect(inputAllowed({ entered: true, paused: false, sessionReplaced: false })).toBe(true);
+    expect(inputAllowed({ entered: false, paused: false, sessionReplaced: false })).toBe(false);
+    expect(inputAllowed({ entered: true, paused: true, sessionReplaced: false })).toBe(false);
+    expect(inputAllowed({ entered: true, paused: false, sessionReplaced: true })).toBe(false);
   });
 });

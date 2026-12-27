@@ -78,7 +78,9 @@ export function areaBotAction(room: Room, bot: PlayerId): BotAction | undefined 
   const player = room.world.players.get(bot);
   if (!player || isDown(player, room.world.tick)) return undefined;
   const enemies = [...room.world.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  if (enemies.length === 0) return undefined;
+  // Nothing left to fight: stop where we stand. Returning undefined would leave
+  // the last direction applied and the bot would slide to the arena wall.
+  if (enemies.length === 0) return { direction: { dx: 0, dy: 0 } };
   let target = enemies[0];
   let nearest = Math.hypot(target.x - player.x, target.y - player.y);
   for (const enemy of enemies.slice(1)) {
@@ -109,6 +111,9 @@ export function botInput(room: Room, bot: PlayerId, dx: number, dy: number): boo
 export function botAttack(room: Room, bot: PlayerId, target: string): boolean {
   if (!attack(room.world, bot, target)) return false;
   record(room.log, { tick: room.world.tick, type: "attack", player: bot, target });
+  // A bot has no character to award xp to, but the audit log still records
+  // the kill (the human path does it in awardKill with the creature's xp).
+  if (!room.world.enemies.has(target)) record(room.log, { tick: room.world.tick, type: "kill", player: bot, enemy: target, xp: 0 });
   return true;
 }
 
