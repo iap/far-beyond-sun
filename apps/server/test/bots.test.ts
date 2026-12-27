@@ -262,6 +262,24 @@ describe("companion bots", () => {
     await waitFor(() => botLines().some((text) => text.includes("only happen in the hub")));
     expect(botLines().at(-1)).not.toMatch(/press Group/);
   }, 30000);
+
+  it("returns a grouped companion with the human while another player stays in the field", async () => {
+    server = await startServer({ port: 0, botCount: 1, areaContent: FAST_FIELD });
+    const a = await connect(server.port);
+    const b = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: "bot_1" }));
+    await waitFor(() => (lastRoom(a)?.room.groups ?? []).some((group) => group.includes("bot_1")));
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area" && (lastRoom(a)?.room.players ?? []).includes("bot_1"));
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(b)?.room.kind === "area");
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "hub" && (lastRoom(a)?.room.players ?? []).includes("bot_1"));
+    // b is still in the field, so bot_1 was not swept home for an empty field:
+    // it came back as a member of a's group.
+    expect(lastRoom(b)?.room.kind).toBe("area");
+  }, 30000);
 });
 
 describe("companion chat replies", () => {

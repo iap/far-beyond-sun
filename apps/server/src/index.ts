@@ -68,6 +68,13 @@ const MAX_INPUTS_PER_SECOND = 40;
 const MAX_SOCIAL_PER_SECOND = 8;
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const MAX_BUFFERED_BYTES = 1024 * 1024;
+/** Before hello, one frame carrying more than this many characters is rejected before JSON.parse. */
+const MAX_PRE_AUTH_MESSAGE_CHARS = 1024;
+/** Before hello, one client address may send this many frames per second. */
+const PRE_AUTH_MESSAGES_PER_SECOND = 20;
+/** Fresh hellos (no token) one address may create per minute. */
+const NEW_IDENTITIES_PER_MINUTE = 30;
+const NEW_IDENTITY_WINDOW_MS = 60_000;
 const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
 const DEFAULT_SESSION_TTL_MS = 30 * 60 * 1000;
 /** Absolute lifetime: age caps a token even when it is kept warm by use. */
@@ -85,6 +92,8 @@ const MAX_CATCH_UP_MS = 250;
 
 export interface StartOptions {
   port?: number;
+  /** Interface to bind (default: HOST env or 127.0.0.1). */
+  host?: string;
   /** Players in the hub and in the field area (each room caps separately). */
   maxPlayers?: number;
   /** Players in the field area; defaults to `AREA_CAPACITY`. */
@@ -146,6 +155,8 @@ export interface FrozenLog {
 
 export interface RunningServer {
   port: number;
+  /** The actual bound address (e.g. `127.0.0.1`). */
+  host: string;
   close: () => Promise<void>;
   /** The hub by default; another room by id (the field area is `area-1`). */
   commandLog: (roomId?: RoomId) => FrozenLog | undefined;
@@ -167,12 +178,22 @@ interface SessionRecord {
 
 const ARCHETYPES = [{ id: "spark" }];
 
+interface RateWindow {
+  start: number;
+  count: number;
+  /** Whether the over-limit error was already sent for this window. */
+  warned: boolean;
+}
+
 export async function startServer(opts: StartOptions = {}): Promise<RunningServer> {
+  const startedAt = Date.now();
   const envPort = process.env.PORT?.trim(); // "" must mean unset, not ephemeral 0
   const requestedPort = opts.port ?? Number(envPort ? envPort : 8787);
   if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
     throw new Error(`invalid port ${requestedPort}: set PORT to an integer between 0 and 65535`);
   }
+  const envHost = process.env.HOST?.trim();
+  const requestedHost = opts.host ?? (envHost ? envHost : "127.0.0.1");
   const maxPlayers = opts.maxPlayers ?? HUB_CAPACITY;
   const areaCapacity = opts.areaCapacity ?? AREA_CAPACITY;
   const botCount = Math.max(0, Math.min(Math.floor(opts.botCount ?? 0), BOT_IDS.length));
@@ -210,18 +231,22 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   // Durable world layer (ADR 0003): characters, hashed sessions, id counters.
   // sessionByPlayer is only the live runtime index (socket binding); the store
   // is the durable truth and survives a restart when backed by SQLite.
-  const store = opts.store ?? (opts.dataFile ? new SqliteStore(opts.dataFile) : new InMemoryStore());
+  const store = opts.store ?? (opts.dataFile !== undefined ? new SqliteStore(opts.dataFile) : new InMemoryStore());
   const sessionByPlayer = new Map<PlayerId, SessionRecord>();
   const socketsByPlayer = new Map<PlayerId, WebSocket>();
   const clients = new Set<WebSocket>();
   const alive = new Map<WebSocket, boolean>();
   const acks = new Map<PlayerId, number>();
   const lastSeq = new Map<PlayerId, number>();
-  const inputWindow = new Map<PlayerId, { start: number; count: number }>();
+  const inputWindow = new Map<PlayerId, RateWindow>();
   /** Chat, group and room changes share a smaller budget than movement. */
-  const socialWindow = new Map<PlayerId, { start: number; count: number }>();
-  /** Which authenticated player owns a socket; also marks a socket as welcomed. */
-  const socketPlayer = new WeakMap<WebSocket, PlayerId>();
+  const socialWindow = new Map<PlayerId, RateWindow>();
+  /** Per-address pre-auth message budget, before any hello. */
+  const preAuthWindow = new Map<string, RateWindow>();
+  /** Per-address budget for fresh identities (hellos without a token). */
+  const identityWindow = new Map<string, RateWindow>();
+  /** Sockets already refused by fail(): their frames are ignored until the close handshake ends. */
+  const refused = new WeakSet<WebSocket>();
   /** Live sockets per normalized client address (admission control). */
   const connectionsByIp = new Map<string, number>();
   /** The address a socket was counted under, so close decrements exactly once. */
@@ -284,16 +309,47 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   }
 
   const http: Server = createServer((req, res) => {
-    if (req.url === "/health") {
+    const method = req.method ?? "GET";
+    const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+    if (pathname === "/health") {
+      if (method !== "GET" && method !== "HEAD") {
+        res.writeHead(405, { "content-type": "text/plain", allow: "GET, HEAD" });
+        res.end("method not allowed: use GET or HEAD");
+        return;
+      }
       res.writeHead(200, { "content-type": "text/plain" });
-      res.end("ok");
+      res.end(method === "HEAD" ? undefined : "ok");
+      return;
+    }
+    if (pathname === "/ready") {
+      if (method !== "GET" && method !== "HEAD") {
+        res.writeHead(405, { "content-type": "text/plain", allow: "GET, HEAD" });
+        res.end("method not allowed: use GET or HEAD");
+        return;
+      }
+      // Readiness: connection count and per-room population (bots included in
+      // players, as in snapshots) without touching the store.
+      const body = JSON.stringify({
+        ok: true,
+        uptimeMs: Date.now() - startedAt,
+        connections: clients.size,
+        rooms: [...rooms.values()].map((room) => ({
+          id: room.id,
+          kind: room.kind,
+          players: room.players.size,
+          enemies: room.world.enemies.size,
+          tick: room.world.tick,
+        })),
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(method === "HEAD" ? undefined : body);
       return;
     }
     res.writeHead(404, { "content-type": "text/plain" });
     res.end("not found: this process speaks WebSocket only; the client is a separate static build");
   });
 
-  const wss = new WebSocketServer({ server: http, maxPayload: MAX_MESSAGE_BYTES });
+  const wss = new WebSocketServer({ server: http, maxPayload: MAX_MESSAGE_BYTES, path: "/" });
 
   function sendPayload(ws: WebSocket, payload: string): void {
     if (ws.readyState !== WebSocket.OPEN) return;
@@ -314,20 +370,31 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
   /** Report a protocol failure and end the connection; the close handler does the cleanup. */
   function fail(ws: WebSocket, code: ErrorCode, message: string): void {
+    // Mark first: the close handshake can take up to 30 s, during which the
+    // message listener must ignore every buffered frame from this socket.
+    refused.add(ws);
     sendError(ws, code, message);
     ws.close(1008, code);
   }
 
-  /** One fixed-window budget; true once `max` messages arrived in this second. */
-  function windowLimited(windows: Map<PlayerId, { start: number; count: number }>, playerId: PlayerId, max: number): boolean {
+  /**
+   * One fixed-window budget. Returns "ok" while inside the budget,
+   * "limited" on the first over-limit message of a window, and
+   * "already_limited" on further excess messages (so the caller replies once,
+   * not once per dropped frame, which would itself be an error loop).
+   */
+  function windowLimited(windows: Map<string, RateWindow>, key: string, max: number, windowMs = 1000): "ok" | "limited" | "already_limited" {
     const now = Date.now();
-    const win = windows.get(playerId);
-    if (!win || now - win.start > 1000) {
-      windows.set(playerId, { start: now, count: 1 });
-      return false;
+    const win = windows.get(key);
+    if (!win || now - win.start > windowMs) {
+      windows.set(key, { start: now, count: 1, warned: false });
+      return "ok";
     }
     win.count++;
-    return win.count > max;
+    if (win.count <= max) return "ok";
+    if (win.warned) return "already_limited";
+    win.warned = true;
+    return "limited";
   }
 
   /**
@@ -517,9 +584,14 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       }
     }
     if (!character) {
-      console.error(`kill award failed after retries: ${String(lastError)}`);
-      // The kill still happened in the world: keep the audit event honest.
-      record(room.log, { tick: room.world.tick, type: "kill", player: playerId, enemy: enemy.id, xp: kind.xp });
+      if (missing) {
+        console.error(`kill award skipped: character ${rec.session.characterId} is missing`);
+      } else {
+        console.error(`kill award failed after retries: ${String(lastError)}`);
+      }
+      // The kill happened in the world, but no xp was awarded: the audit event
+      // records xp 0 rather than claiming a reward that was never credited.
+      record(room.log, { tick: room.world.tick, type: "kill", player: playerId, enemy: enemy.id, xp: 0 });
       return;
     }
     rec.stats = character.stats;
@@ -827,7 +899,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   /**
    * Enter the field from the hub: you and your group (companions included)
    * move together. The field is shared and persistent, so this is a room
-   * move, not the start of a round.
+   * move, not the start of a round. The group travels with you, so a group
+   * returns together too (see handleReturn).
    */
   function handleEnter(ws: WebSocket, playerId: PlayerId): void {
     const rec = sessionByPlayer.get(playerId);
@@ -855,16 +928,48 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
     if (group) {
       for (const [groupId, membersOfGroup] of room.groups) if (membersOfGroup === group) room.groups.delete(groupId);
+      // Carry the group into the field: groups are per-room state, and the
+      // return handler stays symmetric with enter only if the group exists
+      // where the players are.
+      area.groups.set(`g_${++nextGroupId}`, new Set(members));
       broadcastRoomInfo(room);
+      broadcastRoomInfo(area);
     }
   }
 
-  /** Return to the hub from the field; the hub's own capacity decides whether you may. */
+  /**
+   * Return to the hub from the field; the hub's own capacity decides whether
+   * you may. Symmetric with handleEnter: if you are in a group, every member
+   * (companions included) needs a hub seat and moves together, then the group
+   * is dissolved.
+   */
   function handleReturn(ws: WebSocket, playerId: PlayerId): void {
     const rec = sessionByPlayer.get(playerId);
     const room = rec ? rooms.get(rec.session.roomId) : undefined;
     if (!rec || !room || room.kind !== "area") {
       sendError(ws, "bad_input", "return from the field");
+      return;
+    }
+    const group = groupOf(room, playerId);
+    if (group) {
+      const members = [...group].sort();
+      // Bots hold no hub seat (occupancy excludes them, like capacity does).
+      const humans = members.filter((member) => !bots.has(member)).length;
+      if (occupancy(hub) + humans > capacity(hub)) {
+        sendError(ws, "room_full", "the hub is full");
+        return;
+      }
+      for (const member of members) {
+        if (bots.has(member)) {
+          moveBotTo(member, hub);
+        } else {
+          const memberRec = sessionByPlayer.get(member);
+          if (memberRec) moveTo(memberRec, hub);
+        }
+      }
+      for (const [groupId, membersOfGroup] of room.groups) if (membersOfGroup === group) room.groups.delete(groupId);
+      broadcastRoomInfo(room);
+      sendBotsHomeIfFieldEmpty();
       return;
     }
     if (!hasSpace(hub, playerId)) {
@@ -1005,12 +1110,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (rec.ws && rec.ws !== ws) {
       const old = rec.ws;
       rec.ws = ws; // bind before telling the old socket: its close handler must see a new owner
-      socketPlayer.delete(old); // stop broadcasting to a superseded socket before it closes
       sendError(old, "session_replaced", "another connection resumed this session");
       old.close(4001, "session_replaced");
     }
     rec.ws = ws;
-    socketPlayer.set(ws, playerId);
     socketsByPlayer.set(playerId, ws);
     const resumed = room.players.has(playerId) || room.departed.has(playerId);
     joinRoom(room, playerId);
@@ -1023,8 +1126,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
     acks.set(playerId, 0);
     lastSeq.set(playerId, 0);
-    inputWindow.delete(playerId);
-    socialWindow.delete(playerId);
+    // inputWindow/socialWindow are deliberately NOT reset on hello/reconnect:
+    // otherwise a client could reconnect to get a fresh per-second budget.
+    // Stale entries are pruned by the sweeper.
     return { rec, resumed };
   }
 
@@ -1033,10 +1137,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       // Nothing to do here: the 'close' event that follows does the cleanup.
       // Registered first so a socket rejected below can never emit unhandled.
     });
-    if (!originAllowed(req.headers.origin)) {
-      fail(ws, "origin", "origin not allowed");
-      return;
-    }
+    const address = clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"]);
     if (clients.size >= maxConnections) {
       // Admission control: shed load before timers or store writes can pile up.
       try {
@@ -1046,7 +1147,6 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       }
       return;
     }
-    const address = clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"]);
     if ((connectionsByIp.get(address) ?? 0) >= maxConnectionsPerIp) {
       // One address cannot hold the whole server (behind the proxy every
       // player shares the proxy's address, so trustProxy must be set).
@@ -1057,10 +1157,29 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       }
       return;
     }
+    // Account every upgraded socket BEFORE the origin check: an origin-rejected
+    // socket still consumes an admission slot until it closes (and the close
+    // listener below frees it exactly once), so it cannot linger outside the
+    // maxConnections/maxConnectionsPerIp accounting during ws's close timeout.
     clients.add(ws);
     connectionsByIp.set(address, (connectionsByIp.get(address) ?? 0) + 1);
     countedIp.set(ws, address);
     alive.set(ws, true);
+    ws.on("close", () => {
+      clients.delete(ws);
+      alive.delete(ws);
+      const counted = countedIp.get(ws);
+      if (counted !== undefined) {
+        countedIp.delete(ws);
+        const left = (connectionsByIp.get(counted) ?? 1) - 1;
+        if (left <= 0) connectionsByIp.delete(counted);
+        else connectionsByIp.set(counted, left);
+      }
+    });
+    if (!originAllowed(req.headers.origin)) {
+      fail(ws, "origin", "origin not allowed");
+      return;
+    }
     let sessionRecord: SessionRecord | undefined;
     let playerId: PlayerId | undefined;
     let messageWindow = { start: performance.now(), count: 0 };
@@ -1072,7 +1191,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }, helloTimeoutMs);
     helloTimer.unref();
 
-    ws.on("message", (data) => {
+    ws.on("message", (data, isBinary) => {
+      // A refused socket or one already closing must ignore frames: the close
+      // handshake can take up to 30 s (Windows), and processing buffered
+      // frames after a version/not_authenticated/invalid_token/hello_timeout
+      // failure would let the client keep acting on a rejected socket.
+      if (refused.has(ws) || ws.readyState !== WebSocket.OPEN) return;
       // Per-socket budget before parsing: malformed-frame floods cost CPU and
       // each used to earn an error reply, with no auth needed to sustain them.
       const now = performance.now();
@@ -1081,8 +1205,27 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         fail(ws, "bad_message", "message rate exceeded");
         return;
       }
+      if (isBinary) {
+        // The protocol is text JSON only; a binary frame is refused before
+        // any decoding or parsing, but the per-socket rate check still ran first.
+        fail(ws, "bad_message", "text frames only");
+        return;
+      }
+      const raw = data.toString();
+      if (playerId === undefined) {
+        // Pre-auth abuse bounds: one address must not be able to drive the
+        // server's JSON.parse or keep huge frames in flight before hello.
+        if (raw.length > MAX_PRE_AUTH_MESSAGE_CHARS) {
+          fail(ws, "bad_message", "message too long before hello");
+          return;
+        }
+        if (windowLimited(preAuthWindow, address, PRE_AUTH_MESSAGES_PER_SECOND) !== "ok") {
+          fail(ws, "bad_message", "too many messages before hello");
+          return;
+        }
+      }
       try {
-        handleMessage(data.toString());
+        handleMessage(raw);
       } catch (error) {
         // One bad frame or store error must never escape the listener and
         // take the whole server down.
@@ -1114,6 +1257,14 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         if (playerId !== undefined) {
           sendError(ws, "already_authenticated", "hello was already accepted");
           return;
+        }
+        if (parsed.token === undefined) {
+          // Fresh identities are an abuse surface (each hello creates rows in the
+          // store): one address gets a small budget per minute.
+          if (windowLimited(identityWindow, address, NEW_IDENTITIES_PER_MINUTE, NEW_IDENTITY_WINDOW_MS) !== "ok") {
+            fail(ws, "bad_input", "too many new sessions from this address; try again later");
+            return;
+          }
         }
         let hello: { rec: SessionRecord; resumed: boolean } | undefined;
         try {
@@ -1193,7 +1344,13 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       // (input is the latency-critical path), and chat cannot use the whole
       // input allowance to grow the command log.
       const isInput = parsed.t === "input" || parsed.t === "attack";
-      if (windowLimited(isInput ? inputWindow : socialWindow, playerId, isInput ? MAX_INPUTS_PER_SECOND : MAX_SOCIAL_PER_SECOND)) return;
+      const limit = windowLimited(isInput ? inputWindow : socialWindow, playerId, isInput ? MAX_INPUTS_PER_SECOND : MAX_SOCIAL_PER_SECOND);
+      if (limit !== "ok") {
+        // Reply once per window (not per dropped frame, which would itself be an
+        // error loop) instead of silently dropping.
+        if (limit === "limited") sendError(ws, "bad_input", "rate limit exceeded");
+        return;
+      }
 
       if (parsed.t === "ping") {
         send(ws, { v: PROTOCOL_VERSION, t: "pong", ts: parsed.ts });
@@ -1256,15 +1413,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     ws.on("close", () => {
       try {
         clearTimeout(helloTimer);
-        clients.delete(ws);
-        alive.delete(ws);
-        const counted = countedIp.get(ws);
-        if (counted !== undefined) {
-          countedIp.delete(ws);
-          const left = (connectionsByIp.get(counted) ?? 1) - 1;
-          if (left <= 0) connectionsByIp.delete(counted);
-          else connectionsByIp.set(counted, left);
-        }
+        // clients/connectionsByIp/countedIp are released by the admission
+        // close listener registered before the origin check.
         if (!sessionRecord || !playerId) return;
         if (sessionRecord.ws !== ws) return; // a newer connection owns this session now
         sessionRecord.ws = undefined;
@@ -1286,23 +1436,47 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         }
         acks.delete(playerId);
         lastSeq.delete(playerId);
-        inputWindow.delete(playerId);
-        socialWindow.delete(playerId);
+        // inputWindow/socialWindow stay keyed by playerId across reconnects so
+        // a reconnect cannot reset the per-second budget; the sweeper prunes
+        // them once their window is long past.
       } catch (error) {
         console.error(`disconnect cleanup failed: ${String(error)}`);
       }
     });
   });
 
-  await new Promise<void>((resolve, reject) => {
-    http.once("error", reject);
-    http.listen(requestedPort, () => {
-      http.off("error", reject);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      // Both listeners must exist before listen(): the WebSocketServer forwards
+      // the HTTP server's 'error' to its own 'error' event, and an unhandled
+      // 'error' on either emitter crashes the process instead of rejecting.
+      const onError = (error: unknown) => reject(error);
+      wss.once("error", onError);
+      http.once("error", onError);
+      http.listen(requestedPort, requestedHost, () => {
+        wss.off("error", onError);
+        http.off("error", onError);
+        resolve();
+      });
     });
-  });
+  } catch (error) {
+    // Listen failed (e.g. EADDRINUSE): release the store and its lock and
+    // detach the WebSocketServer so a retry in the same process starts clean.
+    try {
+      wss.close();
+    } catch {
+      // Already closing.
+    }
+    try {
+      store.close();
+    } catch {
+      // Never opened a database handle; nothing left to release.
+    }
+    throw error;
+  }
   const address = http.address();
   port = typeof address === "object" && address ? address.port : requestedPort;
+  const boundHost = typeof address === "object" && address ? address.address : requestedHost;
 
   let acc = 0;
   let last = performance.now();
@@ -1378,7 +1552,24 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         // A live connection protects only its own row: rotated-away grace rows
         // must still expire, or a leaked token would live as long as the owner.
         const isLiveToken = live?.ws !== undefined && stored.tokenHash === hashToken(live.session.token);
-        if (isLiveToken || (now <= stored.expiresAt && now - stored.createdAt <= maxSessionAgeMs)) continue;
+        const expired = now > stored.expiresAt;
+        const tooOld = now - stored.createdAt > maxSessionAgeMs;
+        if (isLiveToken) {
+          // An open socket must not live forever: when the live token's own
+          // expiry or absolute age cap passes, fail it and drop the stored row.
+          if (!expired && !tooOld) continue;
+          if (live?.ws) {
+            fail(live.ws, "token_expired", tooOld ? "the session is too old; reconnect without a token" : "the session expired; reconnect without a token");
+          }
+          try {
+            dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId, references);
+            dropped.add(stored.tokenHash);
+          } catch (error) {
+            console.error("session drop failed:", error);
+          }
+          continue;
+        }
+        if (!expired && !tooOld) continue;
         try {
           dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId, references);
           dropped.add(stored.tokenHash);
@@ -1404,6 +1595,13 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           } catch (error) {
             console.error("session drop failed:", error);
           }
+        }
+      }
+      // Prune stale per-address and per-player rate windows so the maps stay
+      // bounded without deleting them at disconnect (which would reset budgets).
+      for (const windows of [preAuthWindow, identityWindow, inputWindow, socialWindow]) {
+        for (const [key, win] of windows) {
+          if (now - win.start > 60_000) windows.delete(key);
         }
       }
     } catch (error) {
@@ -1434,7 +1632,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     return closePromise;
   }
 
-  return { port, close, commandLog };
+  return { port, host: boundHost, close, commandLog };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -1442,7 +1640,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  const dataFile = process.env.DATA_FILE || undefined;
+  const dataFile = process.env.DATA_FILE?.trim() || undefined;
+  const host = process.env.HOST?.trim() || "127.0.0.1";
   // Limits must be positive: a 0 from a typo would refuse every connection or
   // close every socket on its first message. TRUST_PROXY alone may be 0.
   const numberEnv = (name: string, allowZero = false): number | undefined => {
@@ -1455,6 +1654,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     return value;
   };
   const server = await startServer({
+    host,
     allowedOrigins: allowed.length > 0 ? allowed : undefined,
     dataFile,
     // Companions are on in normal play; HUB_BOTS=0 turns them off.
@@ -1462,11 +1662,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     maxConnections: numberEnv("MAX_CONNECTIONS"),
     maxConnectionsPerIp: numberEnv("MAX_CONNECTIONS_PER_IP"),
     maxMessagesPerSecond: numberEnv("MAX_MESSAGES_PER_SECOND"),
+    sessionTtlMs: numberEnv("SESSION_TTL_MS"),
     maxSessionAgeMs: numberEnv("MAX_SESSION_AGE_MS"),
     trustProxy: numberEnv("TRUST_PROXY", true),
   });
+  const shownHost = server.host.includes(":") ? `[${server.host}]` : server.host;
   console.log(
-    `mmorpg-room listening on http://localhost:${server.port} (websocket on the same port)${dataFile ? `, durable store ${dataFile}` : ", in-memory store"}`,
+    `mmorpg-room listening on http://${shownHost}:${server.port} (websocket on the same port)${dataFile ? `, durable store ${dataFile}` : ", in-memory store"}`,
   );
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {

@@ -1,4 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, utimesSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  utimesSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -423,8 +436,10 @@ describe("SqliteStore", () => {
     const file = path();
     writeFileSync(`${file}.lock`, "999999\n"); // no such process on this machine
     const store = new SqliteStore(file);
-    // The lock only ever appears with its pid already written (atomic create).
-    expect(readFileSync(`${file}.lock`, "utf8").trim()).toBe(String(process.pid));
+    // The lock only ever appears with its owner metadata already written (atomic create).
+    const lock = JSON.parse(readFileSync(`${file}.lock`, "utf8").trim()) as { pid: number; startedAt: number };
+    expect(lock.pid).toBe(process.pid);
+    expect(Number.isFinite(lock.startedAt)).toBe(true);
     store.saveCharacter(character());
     expect(store.loadCharacter("c_1")).toEqual(character());
     store.close();
@@ -547,5 +562,168 @@ describe("SqliteStore", () => {
     expect(readFileSync(`${mutex}/pid`, "utf8")).toContain("999999");
     rmSync(mutex, { recursive: true, force: true });
     rmSync(`${mutex}.stolen`, { recursive: true, force: true });
+  });
+
+  it("rejects blank DATA_FILE paths but keeps :memory:", () => {
+    expect(() => new SqliteStore("")).toThrow(/DATA_FILE must not be blank/);
+    expect(() => new SqliteStore("   ")).toThrow(/DATA_FILE must not be blank/);
+    const memory = new SqliteStore(":memory:");
+    memory.saveCharacter(character());
+    expect(memory.loadCharacter("c_1")).toEqual(character());
+    memory.close();
+  });
+
+  it("refuses a second writer through a symlink to the same file", () => {
+    const root = mkdtempSync(join(tmpdir(), "fbts-store-"));
+    const file = join(root, "world.db");
+    const link = join(root, "link.db");
+    const first = new SqliteStore(file);
+    try {
+      try {
+        symlinkSync(file, link, "file");
+      } catch {
+        // Symlink creation needs privileges on some Windows configurations.
+        first.close();
+        return;
+      }
+      expect(() => new SqliteStore(link)).toThrow(/already in use/);
+    } finally {
+      first.close();
+    }
+  });
+
+  it("refuses a second writer through a non-normalized path", () => {
+    const root = mkdtempSync(join(tmpdir(), "fbts-store-"));
+    const file = join(root, "world.db");
+    mkdirSync(join(root, "sub"), { recursive: true });
+    const weird = join(root, "sub", "..", "world.db");
+    const first = new SqliteStore(file);
+    try {
+      expect(() => new SqliteStore(weird)).toThrow(/already in use/);
+    } finally {
+      first.close();
+    }
+    // Lock lives at the canonical path, not beside the non-normalized spelling.
+    const second = new SqliteStore(weird);
+    expect(existsSync(`${file}.lock`)).toBe(true);
+    second.close();
+    expect(existsSync(`${file}.lock`)).toBe(false);
+  });
+
+  it("takes over a recycled-pid JSON lock whose start time differs from this process", () => {
+    const file = path();
+    const lockPath = `${file}.lock`;
+    const ownStart = Date.now() - process.uptime() * 1000;
+    // E.g. PID 1 after a container restart: same pid, different process.
+    writeFileSync(lockPath, `${JSON.stringify({ pid: process.pid, startedAt: ownStart - 60_000 })}\n`);
+    const store = new SqliteStore(file);
+    const lock = JSON.parse(readFileSync(lockPath, "utf8").trim()) as { pid: number; startedAt: number };
+    expect(lock.pid).toBe(process.pid);
+    expect(Math.abs(lock.startedAt - ownStart)).toBeLessThan(5000);
+    store.saveCharacter(character());
+    store.close();
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it("takes over a legacy plain-pid lock with an old mtime for this same pid", () => {
+    const file = path();
+    const lockPath = `${file}.lock`;
+    writeFileSync(lockPath, `${process.pid}\n`); // legacy format: no start time
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lockPath, old, old);
+    const store = new SqliteStore(file);
+    expect(store.loadCharacter("c_1")).toBeUndefined();
+    store.close();
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it("still refuses a second store in the same process (same pid and start time)", () => {
+    const file = path();
+    const first = new SqliteStore(file);
+    try {
+      expect(() => new SqliteStore(file)).toThrow(new RegExp(`already in use by process ${process.pid}`));
+    } finally {
+      first.close();
+    }
+  });
+
+  it("cleans up a stale takeover mutex left by the same pid with a different start time", () => {
+    const file = path();
+    const mutex = `${file}.lock.takeover`;
+    mkdirSync(mutex);
+    const ownStart = Date.now() - process.uptime() * 1000;
+    // A previous process that was also this pid crashed holding the mutex.
+    writeFileSync(`${mutex}/pid`, `${JSON.stringify({ pid: process.pid, startedAt: ownStart - 60_000 })}\nrecycled-token\n`);
+    const store = new SqliteStore(file);
+    expect(existsSync(mutex)).toBe(false); // stale mutex cleaned up, not waited out
+    expect(store).toBeDefined();
+    store.close();
+  });
+
+  it("reports a DATA_FILE it cannot write and releases the lock", () => {
+    const root = mkdtempSync(join(tmpdir(), "fbts-store-"));
+    const file = join(root, "world.db");
+    const first = new SqliteStore(file);
+    first.close();
+    chmodSync(file, 0o444);
+    let second: SqliteStore | undefined;
+    try {
+      let refused = false;
+      try {
+        second = new SqliteStore(file);
+      } catch (error) {
+        refused = true;
+        expect((error as Error).message).toMatch(/^SqliteStore: DATA_FILE .+ is not writable$/);
+      }
+      // On a platform/filesystem that ignores read-only bits this cannot be exercised.
+      if (refused) expect(existsSync(`${file}.lock`)).toBe(false);
+      else expect(second).toBeDefined();
+    } finally {
+      second?.close();
+      chmodSync(file, 0o666);
+    }
+  });
+
+  it("quarantines characters with empty ids or non-integer/negative level or xp", () => {
+    const file = path();
+    const first = new SqliteStore(file);
+    first.close();
+    const raw = new DatabaseSync(file);
+    const insert = raw.prepare("INSERT INTO characters (id, data) VALUES (?, ?)");
+    insert.run("c_empty_id", JSON.stringify(character({ id: "" })));
+    insert.run("c_empty_name", JSON.stringify(character({ id: "c_empty_name", name: "" })));
+    insert.run("c_zero_level", JSON.stringify(character({ id: "c_zero_level", level: 0 })));
+    insert.run("c_fractional_level", JSON.stringify(character({ id: "c_fractional_level", level: 1.5 })));
+    insert.run("c_negative_xp", JSON.stringify(character({ id: "c_negative_xp", xp: -1 })));
+    insert.run("c_fractional_xp", JSON.stringify(character({ id: "c_fractional_xp", xp: 10.5 })));
+    raw.close();
+
+    const store = new SqliteStore(file);
+    for (const id of ["c_empty_id", "c_empty_name", "c_zero_level", "c_fractional_level", "c_negative_xp", "c_fractional_xp"]) {
+      expect(store.characterState(id)).toBe("corrupt");
+      expect(store.loadCharacter(id)).toBeUndefined(); // quarantined, never returned
+    }
+    expect(store.characterState("c_empty_id")).toBe("missing"); // moved to quarantine
+    store.close();
+  });
+
+  it("quarantines sessions with empty playerId, characterId or roomId", () => {
+    const file = path();
+    const first = new SqliteStore(file);
+    first.close();
+    const raw = new DatabaseSync(file);
+    const insert = raw.prepare("INSERT INTO sessions (token_hash, data, expires_at, created_at) VALUES (?, ?, ?, ?)");
+    const at = Date.now() + 60_000;
+    insert.run(hashToken("empty-player"), JSON.stringify({ ...session({ playerId: "" }), token: "" }), at, Date.now());
+    insert.run(hashToken("empty-character"), JSON.stringify({ ...session({ characterId: "" }), token: "" }), at, Date.now());
+    insert.run(hashToken("empty-room"), JSON.stringify({ ...session({ roomId: "" }), token: "" }), at, Date.now());
+    raw.close();
+
+    const store = new SqliteStore(file);
+    for (const token of ["empty-player", "empty-character", "empty-room"]) {
+      expect(store.findSession(hashToken(token))).toBeUndefined();
+    }
+    expect(store.listSessions()).toHaveLength(0);
+    store.close();
   });
 });
