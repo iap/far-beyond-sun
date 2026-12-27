@@ -692,8 +692,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const present = botsIn(room);
     if (present.length === 0) return;
     const speaker = present[line.tick % present.length];
-    const reply = botReply(line.text, speaker, playerId);
-    if (reply) broadcastChat(room, botSays(room, speaker, reply));
+    const reply = botReply(line.text, speaker, playerId) ?? "I'm here.";
+    broadcastChat(room, botSays(room, speaker, reply));
   }
 
   function handleGroup(ws: WebSocket, playerId: PlayerId, other: PlayerId): void {
