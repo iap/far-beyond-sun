@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  ARENA,
+  ENEMY_COOLDOWN_TICKS,
   ENEMY_DAMAGE,
   ENEMY_RADIUS,
   FLEE_TICKS,
@@ -13,6 +15,7 @@ import {
   snapshot,
   spawnEnemy,
   stepRoom,
+  type EnemyConfig,
 } from "../src";
 
 describe("enemy AI", () => {
@@ -23,7 +26,7 @@ describe("enemy AI", () => {
     const p = addPlayer(room, "p_a");
     p.x = 40;
     p.y = 500;
-    const enemy = spawnEnemy(room, "e_1", "drone", { x: 17, y: 500 }, { aggroRadius: 0, speed: 0 });
+    const enemy = spawnEnemy(room, "e_1", "drone", { x: 17, y: 500 }, { aggroRadius: 1, speed: 1 });
     stepRoom(room);
     expect(enemy.x).toBe(ENEMY_RADIUS);
   });
@@ -95,6 +98,102 @@ describe("enemy AI", () => {
       return snapshot(room);
     };
     expect(run()).toEqual(run());
+  });
+});
+
+describe("enemy spawning", () => {
+  it("rejects every invalid config field and coordinate, naming the field and value", () => {
+    const cases: Array<{ name: string; at?: { x: number; y: number }; config?: EnemyConfig; message: string }> = [
+      { name: "hp 0", config: { hp: 0 }, message: "spawnEnemy: hp must be a finite number > 0, got 0" },
+      { name: "hp NaN", config: { hp: Number.NaN }, message: "spawnEnemy: hp must be a finite number > 0, got NaN" },
+      { name: "speed 0", config: { speed: 0 }, message: "spawnEnemy: speed must be a finite number > 0, got 0" },
+      { name: "damage -1", config: { damage: -1 }, message: "spawnEnemy: damage must be a finite number >= 0, got -1" },
+      { name: "aggroRadius 0", config: { aggroRadius: 0 }, message: "spawnEnemy: aggroRadius must be a finite number > 0, got 0" },
+      { name: "attackRange -5", config: { attackRange: -5 }, message: "spawnEnemy: attackRange must be a finite number > 0, got -5" },
+      {
+        name: "attackCooldownTicks 0",
+        config: { attackCooldownTicks: 0 },
+        message: "spawnEnemy: attackCooldownTicks must be a finite number > 0, got 0",
+      },
+      {
+        name: "at.x NaN",
+        at: { x: Number.NaN, y: 500 },
+        message: "spawnEnemy: at.x must be a finite number, got NaN",
+      },
+      {
+        name: "at.y Infinity",
+        at: { x: 500, y: Number.POSITIVE_INFINITY },
+        message: "spawnEnemy: at.y must be a finite number, got Infinity",
+      },
+      {
+        name: "home.x NaN",
+        config: { home: { x: Number.NaN, y: 500 } },
+        message: "spawnEnemy: home.x must be a finite number, got NaN",
+      },
+      {
+        name: "home.y -Infinity",
+        config: { home: { x: 500, y: Number.NEGATIVE_INFINITY } },
+        message: "spawnEnemy: home.y must be a finite number, got -Infinity",
+      },
+      {
+        name: "behavior bogus",
+        config: { behavior: "bogus" as EnemyConfig["behavior"] },
+        message: 'spawnEnemy: behavior must be "passive" or "hostile", got bogus',
+      },
+    ];
+    for (const c of cases) {
+      const room = createRoom();
+      expect(() => spawnEnemy(room, "e_1", "drone", c.at ?? { x: 500, y: 500 }, c.config), `case: ${c.name}`).toThrow(c.message);
+      expect(room.enemies.size, `case: ${c.name}`).toBe(0);
+    }
+  });
+
+  it("clamps an out-of-bounds spawn and home into the enemy radius bounds", () => {
+    const room = createRoom();
+    const e = spawnEnemy(room, "e_1", "drone", { x: -50, y: 1250 });
+    expect(e.x).toBe(ENEMY_RADIUS);
+    expect(e.y).toBe(ARENA - ENEMY_RADIUS);
+    expect(e.homeX).toBe(ENEMY_RADIUS);
+    expect(e.homeY).toBe(ARENA - ENEMY_RADIUS);
+
+    const e2 = spawnEnemy(room, "e_2", "drone", { x: 500, y: 500 }, { home: { x: 2000, y: -10 } });
+    expect(e2.x).toBe(500);
+    expect(e2.y).toBe(500);
+    expect(e2.homeX).toBe(ARENA - ENEMY_RADIUS);
+    expect(e2.homeY).toBe(ENEMY_RADIUS);
+
+    const e3 = spawnEnemy(room, "e_3", "drone", { x: 500, y: 500 }, { home: { x: 250, y: 750 } });
+    expect(e3.homeX).toBe(250);
+    expect(e3.homeY).toBe(750);
+  });
+
+  it("initialises lastAttackTick from its own cooldown, and the default strike spacing stays 105 ticks", () => {
+    const room = createRoom();
+    const custom = spawnEnemy(room, "e_custom", "drone", { x: 500, y: 500 }, { attackCooldownTicks: 120 });
+    expect(custom.attackCooldownTicks).toBe(120);
+    expect(custom.lastAttackTick).toBe(-120);
+
+    const room2 = createRoom();
+    const plain = spawnEnemy(room2, "e_plain", "drone", { x: 500, y: 500 });
+    expect(plain.attackCooldownTicks).toBe(ENEMY_COOLDOWN_TICKS);
+    expect(plain.lastAttackTick).toBe(-ENEMY_COOLDOWN_TICKS);
+
+    // Default cadence: windup (45) + cooldown (60) = 105 ticks between strikes.
+    const p = addPlayer(room2, "p_a");
+    p.x = plain.x - 30;
+    p.y = plain.y;
+    const hitTicks: number[] = [];
+    let lastHp = p.hp;
+    for (let i = 0; i < 300; i++) {
+      stepRoom(room2);
+      if (p.hp < lastHp) {
+        hitTicks.push(room2.tick);
+        lastHp = p.hp;
+      }
+    }
+    expect(hitTicks.length).toBeGreaterThanOrEqual(2);
+    expect(hitTicks[1] - hitTicks[0]).toBe(TELEGRAPH_WINDUP_TICKS + ENEMY_COOLDOWN_TICKS);
+    expect(hitTicks[1] - hitTicks[0]).toBe(105);
   });
 });
 

@@ -12,6 +12,7 @@ import {
   createRoom,
   isDown,
   levelFor,
+  restorePlayer,
   setDirection,
   setPlayerPower,
   spawnEnemy,
@@ -111,12 +112,126 @@ describe("combat primitives", () => {
     expect(a.respawnAtTick).toBeUndefined();
   });
 
+  it("setPlayerPower with heal:false keeps a downed player down and its respawn timer", () => {
+    const room = createRoom();
+    const a = addPlayer(room, "p_a");
+    a.hp = 0;
+    a.respawnAtTick = room.tick + RESPAWN_TICKS;
+    expect(setPlayerPower(room, "p_a", { maxHp: 140, damage: 30 }, { heal: false })).toBe(true);
+    expect(a.maxHp).toBe(140);
+    expect(a.damage).toBe(30);
+    expect(a.hp).toBe(0);
+    expect(a.respawnAtTick).toBe(RESPAWN_TICKS);
+    // The down state survives a step: still no revive and no movement.
+    stepRoom(room);
+    expect(a.hp).toBe(0);
+    expect(isDown(a, room.tick)).toBe(true);
+  });
+
+  it("setPlayerPower with heal:false keeps a damaged player's hp", () => {
+    const room = createRoom();
+    const a = addPlayer(room, "p_a");
+    a.hp = 40;
+    expect(setPlayerPower(room, "p_a", { maxHp: 120, damage: 30 }, { heal: false })).toBe(true);
+    expect(a.maxHp).toBe(120);
+    expect(a.hp).toBe(40);
+    expect(a.damage).toBe(30);
+    expect(a.respawnAtTick).toBeUndefined();
+  });
+
+  it("setPlayerPower with heal:false clamps hp when the ceiling shrinks", () => {
+    const room = createRoom();
+    const a = addPlayer(room, "p_a");
+    a.hp = 120;
+    a.maxHp = 120;
+    expect(setPlayerPower(room, "p_a", { maxHp: 80, damage: 10 }, { heal: false })).toBe(true);
+    expect(a.maxHp).toBe(80);
+    expect(a.hp).toBe(80);
+  });
+
+  it("setPlayerPower still validates power when heal:false", () => {
+    const room = createRoom();
+    const a = addPlayer(room, "p_a");
+    a.hp = 50;
+    expect(setPlayerPower(room, "p_a", { maxHp: 0, damage: 10 }, { heal: false })).toBe(false);
+    expect(setPlayerPower(room, "p_a", { maxHp: 100, damage: -1 }, { heal: false })).toBe(false);
+    expect(setPlayerPower(room, "p_a", { maxHp: Number.NaN, damage: 10 }, { heal: false })).toBe(false);
+    expect(setPlayerPower(room, "p_a", { maxHp: 100, damage: 10 }, { heal: false })).toBe(true);
+    expect(a.hp).toBe(50);
+  });
+
+  it("restorePlayer restores saved state, clears direction, and survives a step", () => {
+    const room = createRoom();
+    const saved = {
+      id: "p_a",
+      x: 321,
+      y: 456,
+      dirX: 1,
+      dirY: 0,
+      hp: 37,
+      maxHp: 140,
+      damage: 33,
+      slot: 7,
+      lastAttackTick: 12,
+      respawnAtTick: 500,
+    };
+    const restored = restorePlayer(room, saved);
+    expect(restored).toBe(room.players.get("p_a"));
+    expect(restored).not.toBe(saved);
+    expect(restored.id).toBe("p_a");
+    expect(restored.x).toBe(321);
+    expect(restored.y).toBe(456);
+    expect(restored.hp).toBe(37);
+    expect(restored.maxHp).toBe(140);
+    expect(restored.damage).toBe(33);
+    expect(restored.slot).toBe(7);
+    expect(restored.lastAttackTick).toBe(12);
+    expect(restored.respawnAtTick).toBe(500);
+    expect(restored.dirX).toBe(0);
+    expect(restored.dirY).toBe(0);
+    expect(saved.dirX).toBe(1); // the saved state is not mutated
+
+    // The restored down state stays put (never snapped back to its spawn point).
+    stepRoom(room);
+    expect(restored.x).toBe(321);
+    expect(restored.y).toBe(456);
+    expect(restored.hp).toBe(37);
+    expect(restored.respawnAtTick).toBe(500);
+  });
+
+  it("restorePlayer keeps an up player at its saved spot instead of a spawn point", () => {
+    const room = createRoom();
+    const saved = {
+      id: "p_a",
+      x: 222,
+      y: 333,
+      dirX: 1,
+      dirY: 1,
+      hp: 55,
+      maxHp: 100,
+      damage: 25,
+      slot: 3,
+      lastAttackTick: 4,
+    };
+    const restored = restorePlayer(room, saved);
+    expect(restored.dirX).toBe(0);
+    expect(restored.dirY).toBe(0);
+    expect(restored.x).not.toBe(spawnPoint(3).x);
+    expect(restored.y).not.toBe(spawnPoint(3).y);
+    stepRoom(room);
+    expect(restored.x).toBe(222);
+    expect(restored.y).toBe(333);
+    expect(restored.hp).toBe(55);
+    expect(restored.slot).toBe(3);
+    expect(restored.respawnAtTick).toBeUndefined();
+  });
+
   it("refuses to spawn a different kind under an existing enemy id", () => {
     const room = createRoom();
-    spawnEnemy(room, "e_1", "husk", { x: 10, y: 10 }, { hp: 50 });
+    spawnEnemy(room, "e_1", "husk", { x: 50, y: 50 }, { hp: 50 });
     expect(() => spawnEnemy(room, "e_1", "warden", { x: 900, y: 900 }, { hp: 999 })).toThrow(/already a husk/);
     // The same kind stays idempotent: the existing state is authoritative.
-    expect(spawnEnemy(room, "e_1", "husk", { x: 900, y: 900 }).x).toBe(10);
+    expect(spawnEnemy(room, "e_1", "husk", { x: 900, y: 900 }).x).toBe(50);
   });
 
   it("damages enemies with character power, not the melee constant", () => {

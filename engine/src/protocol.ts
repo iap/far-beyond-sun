@@ -28,6 +28,9 @@
  * `behavior` (field line) and `maxHp` (activity-HUD line, so a bar shows a
  * fraction), and `PROTOCOL_VERSION` bumps to 8 because the field line's v7
  * and the activity line's v7 were never wire-compatible.
+ *
+ * `server_outdated` is an additive error code added without bumping
+ * `PROTOCOL_VERSION`: older clients already treat any `error` status as fatal.
  */
 export const PROTOCOL_VERSION = 8 as const;
 
@@ -113,6 +116,7 @@ export type ErrorCode =
   | "already_authenticated"
   | "invalid_token"
   | "token_expired"
+  | "server_outdated"
   | "room_full"
   | "bad_input"
   | "session_replaced"
