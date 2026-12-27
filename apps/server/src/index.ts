@@ -498,7 +498,6 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       record(room.log, { tick: room.world.tick, type: "kill", player: playerId, enemy: enemy.id, xp: kind.xp });
       return;
     }
-    if (!character) return;
     rec.stats = character.stats;
     if (leveledUp) {
       // The field can run indefinitely, so a level-up must change combat power
@@ -552,6 +551,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     touchSessionDuringTick(hashToken(rec.session.token), rec.expiresAt, target.id);
     joinRoom(target, rec.session.playerId);
     applyPower(target, rec);
+    // applyPower full-heals via setPlayerPower. That is intentional for
+    // power/reconciliation and replay; in the passive field there is no
+    // damage, but for damaging content a room move resets HP. Design
+    // decision for the briarback line, not a bug in this slice.
     if (rec.ws) {
       sendRoom(rec.ws, target);
       // The client clears chat on a room change: replay the destination's
@@ -808,14 +811,16 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       sendError(ws, "room_full", "the field is full");
       return;
     }
-    record(room.log, { tick: room.world.tick, type: "enter", player: playerId, target: area.id });
     for (const member of members) {
       if (bots.has(member)) {
         moveBotTo(member, area);
-        continue;
+      } else {
+        const memberRec = sessionByPlayer.get(member);
+        if (memberRec) moveTo(memberRec, area);
       }
-      const memberRec = sessionByPlayer.get(member);
-      if (memberRec) moveTo(memberRec, area);
+      // One audit event per member, not just the initiator. Replay ignores
+      // enter, but the audit should reflect the whole group's move.
+      record(room.log, { tick: room.world.tick, type: "enter", player: member, target: area.id });
     }
     if (group) {
       for (const [groupId, membersOfGroup] of room.groups) if (membersOfGroup === group) room.groups.delete(groupId);
