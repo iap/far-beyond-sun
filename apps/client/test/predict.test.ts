@@ -214,6 +214,103 @@ describe("LocalPredictor", () => {
     p.onSnapshot(110, 100, 1, 40); // catches up internally: not a frame
     expect(p.stats().frames).toBe(2);
   });
+
+  it("counts a stationary correction (the zero direction is not moving)", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 0, 0, 10); // normalizeDirection(0, 0) is truthy, not movement
+    const predicted = p.advance(110)!;
+    expect(predicted).toEqual({ x: 100, y: 100 });
+    p.onSnapshot(200, 100, 1, 110);
+    expect(p.counters.reconciles).toBe(1);
+    expect(p.counters.corrections).toBe(1);
+    expect(p.counters.lastCorrection).toBeCloseTo(100);
+    expect(p.stats().rollbacks).toBe(1);
+    expect(p.stats().maxCorrection).toBeCloseTo(100);
+  });
+
+  it("does not count a purely forward moving correction as a rollback", () => {
+    // Existing coverage above: forward snap, stats rollbacks/maxCorrection stay 0
+    // while the raw visible-correction counter still sees the jump.
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 10);
+    const predicted = p.advance(110)!;
+    p.onSnapshot(predicted.x + ROLLBACK_EPSILON + 5, predicted.y, 1, 110);
+    expect(p.stats().rollbacks).toBe(0);
+    expect(p.stats().maxCorrection).toBe(0);
+  });
+
+  it("caps the replay after a 60 s no-frame gap instead of teleporting", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 0);
+    p.onSnapshot(100, 100, 0, 60_000); // pending input spans a hidden-tab gap
+    expect(p.position?.x).toBeCloseTo(100 + SPEED * 0.25);
+  });
+
+  it("does not cap the replay while frames are running (500 ms ack delay)", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 1000);
+    p.onSent(1, 1, 0, 1000);
+    p.advance(1250);
+    p.advance(1500); // frames kept the prediction current
+    p.onSnapshot(100, 100, 0, 1500); // server acks nothing yet, 500 ms late
+    expect(p.position?.x).toBeCloseTo(100 + SPEED * 0.5, 6);
+    expect(p.counters.reconciles).toBe(1);
+    expect(p.counters.corrections).toBe(0);
+    expect(p.counters.lastCorrection).toBeCloseTo(0);
+  });
+
+  it("keeps multiple pending inputs during a stall within one MAX_ADVANCE_MS total", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 0);
+    p.onSent(2, 0, 1, 100);
+    p.onSnapshot(100, 100, 0, 60_000);
+    expect(p.position?.x).toBeCloseTo(100 + SPEED * 0.1);
+    expect(p.position?.y).toBeCloseTo(100 + SPEED * 0.15);
+    // Total displacement equals one MAX_ADVANCE_MS of movement (100 ms x + 150 ms y).
+    expect((p.position?.x ?? 0) - 100 + ((p.position?.y ?? 0) - 100)).toBeCloseTo(SPEED * 0.25, 6);
+  });
+
+  it("keeps the stall cap across several snapshots while no frame renders", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 0);
+    // Hidden tab: snapshots keep arriving (every 16 ms) but rAF is stopped.
+    for (let t = 60_000; t <= 60_032; t += 16) {
+      p.onSnapshot(100, 100, 0, t);
+      expect(p.position?.x).toBeCloseTo(100 + SPEED * 0.25, 6);
+      expect(p.position?.y).toBe(100);
+    }
+  });
+
+  it("does not count a rollback on a stalled snapshot (no rendered frames)", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 0);
+    p.onSent(2, 0, 1, 100);
+    p.onSnapshot(100, 100, 0, 60_000);
+    expect(p.stats().frames).toBe(0);
+    expect(p.stats().reconciliations).toBe(0);
+    expect(p.stats().rollbacks).toBe(0);
+    expect(p.counters.reconciles).toBe(0);
+  });
+
+  it("counts a partial analog direction with its full magnitude", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 0.5, 0, 10); // half-deflected stick pointing right: 11u by t=110
+    const predicted = p.advance(110)!;
+    expect(predicted.x).toBeCloseTo(111);
+    // The snapshot is 10u behind the prediction: snapshot 90 + 11u replay = 101
+    // against the 111 the frames showed. At 0.5 deflection the old projection
+    // reported 5u instead of 10u.
+    p.onSnapshot(90, 100, 0, 110);
+    expect(p.stats().rollbacks).toBe(1);
+    expect(p.stats().maxCorrection).toBeCloseTo(10);
+  });
 });
 
 describe("percentile", () => {

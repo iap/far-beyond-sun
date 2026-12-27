@@ -52,3 +52,12 @@ export function nextZoom(current: number, wheelDeltaY: number): number {
 export function isTextEntry(tagName: string | undefined): boolean {
   return tagName === "INPUT" || tagName === "SELECT" || tagName === "TEXTAREA";
 }
+
+/**
+ * Whether gameplay input may act this frame: only after pressing Play, outside
+ * a pause dialog or host pause, and only while this tab still owns the
+ * character (a replaced session must not send inputs).
+ */
+export function inputAllowed(state: { entered: boolean; paused: boolean; sessionReplaced: boolean }): boolean {
+  return state.entered && !state.paused && !state.sessionReplaced;
+}

@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <!--
       Defence in depth: the bearer token lives in localStorage, so an injected
       script could exfiltrate it. Scripts only from this bundle; styles allow
@@ -312,6 +312,22 @@
         pointer-events: none;
         max-width: 60vw;
       }
+      #session-banner {
+        position: fixed;
+        top: calc(12px + env(safe-area-inset-top));
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 20;
+        max-width: min(520px, calc(100vw - 24px));
+        margin: 0;
+        padding: calc(var(--u) * 0.5) calc(var(--u) * 0.8);
+        background: #3b0d0d;
+        border: 1px solid var(--danger);
+        border-radius: 8px;
+        color: #fecaca;
+        text-align: center;
+        pointer-events: none;
+      }
       @media (prefers-reduced-motion: reduce) {
         * {
           transition: none !important;
@@ -322,6 +338,7 @@
   </head>
   <body>
     <canvas id="view" role="img" aria-label="Game world" aria-describedby="controls-hint"></canvas>
+    <p id="session-banner" role="alert" hidden>This character is open in another tab. Reload this page to play here again.</p>
 
     <section id="title">
       <h1>Far Beyond the Sun</h1>
@@ -361,13 +378,13 @@
     <nav id="area-bar" hidden>
       <button id="leave-area">Return to hub</button>
     </nav>
-    <ol id="invites" aria-label="Group invites"></ol>
+    <ol id="invites" aria-label="Group invites" aria-live="polite"></ol>
 
     <div id="xp-toast" role="status" hidden></div>
 
     <dialog id="pause" aria-label="Paused">
       <h2>Paused</h2>
-      <p>The world keeps running.</p>
+      <p id="pause-detail" aria-live="polite">The world keeps running.</p>
       <p class="controls-hint">Drag moves · Click or hold attacks · Enter opens chat · P resumes</p>
       <button id="resume">Resume</button>
       <button id="hud-toggle">HUD: on</button>

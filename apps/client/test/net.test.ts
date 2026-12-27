@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROTOCOL_VERSION, type RoomInfo } from "@far-beyond-the-sun/engine";
-import { RoomClient, type RoomClientHandlers } from "../src/net";
+import { RoomClient, clearsToken, stopsRetry, type RoomClientHandlers } from "../src/net";
 
 const TOKEN_KEY = "far-beyond-the-sun-token";
 
@@ -358,5 +358,54 @@ describe("RoomClient reconnect behaviour", () => {
 
     first.simulateClose(); // late close event from the superseded socket
     expect(client.sendInput(0, 1)).toBe(2);
+  });
+});
+
+describe("RoomClient error classification", () => {
+  it("clears the token only for the token error codes and stops retry only for terminal ones", () => {
+    for (const code of ["invalid_token", "token_expired"]) expect(clearsToken(code)).toBe(true);
+    for (const code of ["session_replaced", "origin", "version", "server_outdated", "bad_json", "room_full", "internal"]) {
+      expect(clearsToken(code)).toBe(false);
+    }
+    for (const code of ["session_replaced", "origin", "version", "server_outdated"]) expect(stopsRetry(code)).toBe(true);
+    for (const code of ["invalid_token", "token_expired", "bad_json", "room_full", "internal"]) expect(stopsRetry(code)).toBe(false);
+  });
+
+  it("keeps retrying and keeps the token after a transient error", () => {
+    vi.useFakeTimers();
+    const { ws } = connectAndWelcome("tok-1");
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "error", code: "room_full", message: "busy" });
+    expect(handlers.onStatus).toHaveBeenLastCalledWith("error: room_full");
+    expect(storage.peek(TOKEN_KEY)).toBe("tok-1");
+    const before = FakeWebSocket.instances.length;
+    ws.simulateClose();
+    vi.advanceTimersByTime(1000);
+    expect(FakeWebSocket.instances.length).toBe(before + 1);
+  });
+
+  it("stops retrying after server_outdated, keeps the token and keeps the error status", () => {
+    vi.useFakeTimers();
+    const { ws } = connectAndWelcome("tok-1");
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "error", code: "server_outdated", message: "update" });
+    expect(handlers.onStatus).toHaveBeenLastCalledWith("error: server_outdated");
+    expect(storage.peek(TOKEN_KEY)).toBe("tok-1");
+    const before = FakeWebSocket.instances.length;
+    ws.simulateClose();
+    vi.advanceTimersByTime(20_000);
+    expect(FakeWebSocket.instances.length).toBe(before);
+    expect(handlers.onStatus).toHaveBeenLastCalledWith("error: server_outdated");
+    expect(storage.peek(TOKEN_KEY)).toBe("tok-1");
+  });
+
+  it("stops retrying after origin and version errors", () => {
+    vi.useFakeTimers();
+    for (const code of ["origin", "version"]) {
+      const { ws } = connectAndWelcome("tok-1");
+      ws.simulateMessage({ v: PROTOCOL_VERSION, t: "error", code, message: "no" });
+      const before = FakeWebSocket.instances.length;
+      ws.simulateClose();
+      vi.advanceTimersByTime(20_000);
+      expect(FakeWebSocket.instances.length).toBe(before);
+    }
   });
 });
