@@ -8,12 +8,12 @@ Related: [0001](ADR-0001-authoritative-server.md),
 
 ## Context
 
-Every room is the same empty 1000x1000 plane (`ARENA` in
-`engine/src/sim.ts`). There is no layout, no obstacle, no zone and no way to
-express "the hub has a door to the arena" -- the world graph lives only in the
-server's room table. The interaction blueprint needs places (a portal is a
-zone; a beacon is a zone), and an empty hub is what kill criterion 1 is
-testing.
+Every room -- the hub and the field area -- is the same empty 1000x1000 plane
+(`ARENA` in `engine/src/sim.ts`; the client draws decoration props only). There
+is no layout, no obstacle, no zone and no way to express "the hub has a door to
+the field" -- the world graph (`HUB_ID` -> `AREA_ID`) lives only in the server's
+room table. The interaction blueprint needs places (a portal is a zone; a
+beacon is a zone), and an empty hub is what kill criterion 1 is testing.
 
 A map mechanism is also the largest architectural step since the engine
 split, so it must not be able to break determinism or replay.
@@ -29,8 +29,8 @@ session through the existing `moveTo`, subject to capacity.
 
 ## Consequences
 
-- Rooms stop sharing one hard-coded arena; the hub can hold portals and an
-  arena can hold cover and objective zones.
+- Rooms stop sharing one hard-coded arena; the hub can hold portals and the
+  field can hold cover and objective zones.
 - The checkpoint gains a map id; a map definition is content, versioned with
   the engine, not per-log data.
 - The client draws from the same definition, so it cannot disagree with the

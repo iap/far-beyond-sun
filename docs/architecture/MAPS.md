@@ -1,6 +1,6 @@
 # Maps
 
-Status: **design** (blueprint; the arena is still the only map)
+Status: **design** (blueprint; every room still shares the same plain floor)
 Owner: iap (creator)
 Related: [MMORPG-RUNTIME.md](MMORPG-RUNTIME.md),
 [INTERACTIONS.md](INTERACTIONS.md),
@@ -13,14 +13,18 @@ Two different things share the word "map", so they are kept apart:
   (spawn, beacon, safe, portal, objective) and spawn points.
 - **World map** -- the graph of rooms and the portals that connect them
   (hub <-> activities <-> districts). Today that graph exists only implicitly
-  in the server's room table.
+  in the server's room table (`rooms.ts`: `HUB_ID` -> `AREA_ID`).
 
 ## What exists today
 
-One constant arena: `ARENA = 1000` (engine/src/sim.ts:12), an empty room
-(`createWorld()`), and a flat plane with a grid drawn by the client
-(apps/client/src/renderer.ts:107-111). Every room -- hub and activities --
-is that same plane. There are no obstacles, zones, portals or map data.
+One constant arena: `ARENA = 1000` (engine/src/sim.ts:12) and an empty
+engine world (`createRoom()`, engine/src/sim.ts:149). The server builds its
+two rooms from it -- `createHub()` and `createArea()` in
+apps/server/src/rooms.ts:54,67 -- and the client draws a flat floor plus
+decoration props only: a plaza, gate ring and lamp pillars in the hub
+(`buildHubProps`, apps/client/src/renderer.ts:345) and trees and rocks in
+the field (`buildProps`, apps/client/src/renderer.ts:378). Every room is that
+same 1000x1000 plane. There are no obstacles, zones, portals or map data.
 
 ## Local map (proposed shape)
 
@@ -43,7 +47,7 @@ interface MapDefinition {
 ```
 
 A room references one definition (`room.map`). The hub gets a map with a
-portal per activity, an arena gets cover and an objective zone. The
+portal per activity, the field gets cover and an objective zone. The
 definition is content: data in the engine, not a file format with an editor.
 
 ## Rules
@@ -69,12 +73,12 @@ definition is content: data in the engine, not a file format with an editor.
 ## Out of scope
 
 A level editor, tile art, destructible terrain, dynamic maps, and pathfinding.
-Enemies chase in a straight line today; static obstacles will need steering or
-a nav grid before they are placed in an enemy room.
+Hostile enemies chase in a straight line today; static obstacles will need
+steering or a nav grid before they are placed in an enemy room.
 
 ## Open questions
 
-- Are maps shared by many rooms (one arena map, many activity instances)? Yes
+- Are maps shared by many rooms (one field map, many activity instances)? Yes
   by the static rule, but confirm when the room lifecycle is touched.
 - Does the hub map hold the activity portals or does the client draw them as
   UI? Portals are the honest in-world version, but they need interaction
@@ -92,6 +96,7 @@ a nav grid before they are placed in an enemy room.
 
 ## Where the code stands
 
-`engine/src/sim.ts` (bounds, body separation), `apps/server/src/rooms.ts`
-(rooms created from `createWorld`), `apps/client/src/renderer.ts` (flat floor
-and grid). No map type exists yet.
+`engine/src/sim.ts` (bounds, body separation, `createRoom`), `apps/server/src/rooms.ts`
+(rooms created from `createRoom`; the hub/field decoration is client-side only),
+`apps/client/src/renderer.ts` (flat floor plus hub and field props). No map type
+exists yet.
