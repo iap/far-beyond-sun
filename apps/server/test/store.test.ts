@@ -592,6 +592,30 @@ describe("SqliteStore", () => {
     }
   });
 
+  it("refuses a second writer through a dangling symlink and its target", () => {
+    const root = mkdtempSync(join(tmpdir(), "fbts-store-"));
+    const file = join(root, "world.db");
+    const link = join(root, "link.db");
+    try {
+      symlinkSync(file, link, "file");
+    } catch {
+      // Symlink creation needs privileges on some Windows configurations.
+      return;
+    }
+    // The link's target does not exist yet: opening the link creates it, and
+    // the lock must still be the target's lock, not one beside the link.
+    const first = new SqliteStore(link);
+    try {
+      expect(() => new SqliteStore(file)).toThrow(/already in use/);
+      expect(existsSync(`${file}.lock`)).toBe(true);
+      expect(existsSync(`${link}.lock`)).toBe(false);
+    } finally {
+      first.close();
+    }
+    expect(existsSync(`${file}.lock`)).toBe(false);
+    expect(existsSync(file)).toBe(true);
+  });
+
   it("refuses a second writer through a non-normalized path", () => {
     const root = mkdtempSync(join(tmpdir(), "fbts-store-"));
     const file = join(root, "world.db");

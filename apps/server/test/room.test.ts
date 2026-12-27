@@ -97,6 +97,7 @@ interface ReadyBody {
   ok: boolean;
   uptimeMs: number;
   connections: number;
+  sessions: number;
   rooms: Array<{ id: string; kind: string; players: number; enemies: number; tick: number }>;
 }
 
@@ -1351,6 +1352,7 @@ describe("mmorpg room prototype", () => {
     expect(ready.ok).toBe(true);
     expect(ready.uptimeMs).toBeGreaterThanOrEqual(0);
     expect(ready.connections).toBe(0);
+    expect(ready.sessions).toBe(0);
     expect(ready.rooms.map((room) => room.id).sort()).toEqual(["area-1", "hub-1"]);
     for (const room of ready.rooms) {
       expect(room.kind === "hub" || room.kind === "area").toBe(true);
@@ -1483,6 +1485,18 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "token_expired"), 3000);
     expect(a.messages.some((m) => m.t === "error" && m.code === "token_expired" && m.message === "the session expired; reconnect without a token")).toBe(true);
     await waitFor(() => store.listSessions().length === 0);
+    // The stored row is revoked while the socket is still open; the runtime
+    // record must be released when that socket closes (not kept forever), and
+    // the player must leave the room.
+    const deadline = Date.now() + 3000;
+    let ready = await fetchReady(server.port);
+    while ((ready.sessions !== 0 || ready.connections !== 0) && Date.now() < deadline) {
+      await sleep(20);
+      ready = await fetchReady(server.port);
+    }
+    expect(ready.sessions).toBe(0);
+    expect(ready.connections).toBe(0);
+    expect(ready.rooms.find((room) => room.id === "hub-1")?.players).toBe(0);
   });
 
   it("closes a live socket when its session passes the absolute age cap", async () => {

@@ -429,5 +429,13 @@ describe("command-log replay", () => {
     expect(invalidPower({ maxHp: 100, damage: -1 })).toThrow(/power event at tick 0 is invalid/);
     expect(invalidPower({ maxHp: 100, damage: Number.POSITIVE_INFINITY })).toThrow(/power event at tick 0 is invalid/);
     expect(invalidPower({ maxHp: 100 })).toThrow(/power event at tick 0 is invalid/);
+    // A non-boolean heal must never turn into an implicit "heal" request.
+    expect(invalidPower({ maxHp: 100, damage: 10, heal: 0 })).toThrow(/power event at tick 0 is invalid/);
+    expect(invalidPower({ maxHp: 100, damage: 10, heal: "false" })).toThrow(/power event at tick 0 is invalid/);
+    expect(invalidPower({ maxHp: 100, damage: 10, heal: null })).toThrow(/power event at tick 0 is invalid/);
+    // Absent, true and false remain valid (absent means the default: heal).
+    expect(() => invalidPower({ maxHp: 100, damage: 10 })()).not.toThrow();
+    expect(() => invalidPower({ maxHp: 100, damage: 10, heal: true })()).not.toThrow();
+    expect(() => invalidPower({ maxHp: 100, damage: 10, heal: false })()).not.toThrow();
   });
 });

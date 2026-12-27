@@ -74,10 +74,22 @@ describe("Keyboard held-key lifecycle", () => {
     expect(keyboard.dx()).toBe(0);
     win.dispatch("keydown", { key: "ArrowRight", code: "ArrowRight" });
     expect(keyboard.dx()).toBe(1);
-    // A keyup carrying a modifier is ignored too; blur still clears the key.
-    win.dispatch("keyup", { key: "ArrowRight", code: "ArrowRight", ctrlKey: true });
+    win.dispatch("keyup", { key: "ArrowRight", code: "ArrowRight" });
+    expect(keyboard.dx()).toBe(0);
+  });
+
+  it("releases a held movement key even when a modifier is held at keyup", () => {
+    const { win, keyboard } = fakeKeyboard();
+    win.dispatch("keydown", { key: "ArrowRight", code: "ArrowRight" });
     expect(keyboard.dx()).toBe(1);
-    win.dispatch("blur");
+    // Pressing Ctrl after the movement key and releasing the movement key
+    // first must still stop the character (no stuck input).
+    win.dispatch("keyup", { key: "ArrowRight", code: "ArrowRight", ctrlKey: true });
+    expect(keyboard.dx()).toBe(0);
+
+    win.dispatch("keydown", { key: "d", code: "KeyD" });
+    expect(keyboard.dx()).toBe(1);
+    win.dispatch("keyup", { key: "d", code: "KeyD", altKey: true });
     expect(keyboard.dx()).toBe(0);
   });
 

@@ -212,8 +212,9 @@ function checkPlayerState(p: LogBasePlayer, where: string): void {
 
 /**
  * Validate a logged power event before replay: a non-finite or non-positive
- * maxHp, or a negative/non-finite damage, would poison the player's combat
- * state (and every later hash).
+ * maxHp, a negative/non-finite damage or a non-boolean `heal` would poison the
+ * player's combat state (and every later hash). An absent `heal` means the
+ * default (heal), exactly as `setPlayerPower` treats it.
  */
 function checkPower(event: Extract<LogEvent, { type: "power" }>, where: string): void {
   if (
@@ -224,7 +225,8 @@ function checkPower(event: Extract<LogEvent, { type: "power" }>, where: string):
     event.maxHp <= 0 ||
     typeof event.damage !== "number" ||
     !Number.isFinite(event.damage) ||
-    event.damage < 0
+    event.damage < 0 ||
+    (event.heal !== undefined && typeof event.heal !== "boolean")
   ) {
     throw new Error(`${where} is invalid: ${JSON.stringify(event)}`);
   }

@@ -158,7 +158,7 @@ methods get 405 with `allow: GET, HEAD`):
 
 - `/health` - `200` with `text/plain` body `ok` (no body for `HEAD`).
 - `/ready` - `200` with `application/json`: `{ ok: true, uptimeMs, connections,
-  rooms: [{ id, kind, players, enemies, tick }] }` (no body for `HEAD`). It
+  sessions, rooms: [{ id, kind, players, enemies, tick }] }` (no body for `HEAD`). It
   reads the live room state and does not touch the store.
 
 ## Resume and reconnect

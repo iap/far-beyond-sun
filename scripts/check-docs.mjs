@@ -7,8 +7,8 @@
 //
 // Prints each failure as `<md-file>:<md-line>: message`, prints a summary on
 // success and exits 1 if anything failed.
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, extname, join, resolve, sep } from "node:path";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -98,6 +98,23 @@ export function countLines(text) {
   return text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n").length;
 }
 
+/** True when `target` is inside `root` (lexically, and after resolving symlinks when it exists). */
+export function insideRoot(root, target) {
+  const base = resolve(root);
+  const resolved = resolve(target);
+  const rel = relative(base, resolved);
+  if (rel !== "" && (rel.startsWith("..") || isAbsolute(rel))) return false;
+  try {
+    const realBase = realpathSync(base);
+    const realTarget = realpathSync(resolved);
+    const realRel = relative(realBase, realTarget);
+    return realRel === "" || (!realRel.startsWith("..") && !isAbsolute(realRel));
+  } catch {
+    // The target does not exist yet: the lexical containment check is all there is.
+    return true;
+  }
+}
+
 function markdownFiles(root) {
   const files = [];
   const walk = (dir) => {
@@ -147,14 +164,20 @@ export function checkDocs(root = ROOT) {
         const target = linkTarget(match[1]);
         if (target === null) continue;
         links++;
-        if (!existsSync(join(dirname(file), target))) failures.push(`${shown}:${lineNo}: link target does not exist: ${target}`);
+        const targetPath = resolve(dirname(file), target);
+        if (!insideRoot(root, targetPath)) failures.push(`${shown}:${lineNo}: link target escapes the docs root: ${target}`);
+        else if (!existsSync(targetPath)) failures.push(`${shown}:${lineNo}: link target does not exist: ${target}`);
       }
       for (const span of codeSpans(line)) {
         for (const match of span.content.matchAll(CITATION)) {
           const [, cited, startStr, endStr] = match;
           if (IPV4.test(cited)) continue;
           citations++;
-          const target = join(root, cited);
+          const target = resolve(root, cited);
+          if (!insideRoot(root, target)) {
+            failures.push(`${shown}:${lineNo}: citation escapes the docs root: ${cited}`);
+            continue;
+          }
           if (!existsSync(target) || !statSync(target).isFile()) {
             failures.push(`${shown}:${lineNo}: citation file not found: ${cited}`);
             continue;

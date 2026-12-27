@@ -169,6 +169,12 @@ interface SessionRecord {
   /** Origin of this session chain; rotation keeps it (absolute lifetime). */
   createdAt: number;
   /**
+   * Set by the sweeper when it revoked this session's stored row while its
+   * socket was still open: the close handler then releases the runtime record
+   * instead of touching a row that no longer exists.
+   */
+  revoked?: boolean;
+  /**
    * Cached character stats, so applying power when the tick moves a player
    * needs no store read (ADR 0003: the loop does not touch the store).
    * Loaded at hello, updated after every award or loot change.
@@ -327,12 +333,14 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         res.end("method not allowed: use GET or HEAD");
         return;
       }
-      // Readiness: connection count and per-room population (bots included in
-      // players, as in snapshots) without touching the store.
+      // Readiness: connection and runtime-session counts plus per-room
+      // population (bots included in players, as in snapshots) without
+      // touching the store.
       const body = JSON.stringify({
         ok: true,
         uptimeMs: Date.now() - startedAt,
         connections: clients.size,
+        sessions: sessionByPlayer.size,
         rooms: [...rooms.values()].map((room) => ({
           id: room.id,
           kind: room.kind,
@@ -1418,6 +1426,23 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         if (!sessionRecord || !playerId) return;
         if (sessionRecord.ws !== ws) return; // a newer connection owns this session now
         sessionRecord.ws = undefined;
+        if (sessionRecord.revoked) {
+          // The sweeper already revoked this session's stored row while the
+          // socket was still open: there is no row to touch, and the runtime
+          // record must not be kept (a revoked session can never resume).
+          if (sessionByPlayer.get(playerId) === sessionRecord) sessionByPlayer.delete(playerId);
+          socketsByPlayer.delete(playerId);
+          const revokedRoom = rooms.get(sessionRecord.session.roomId);
+          if (revokedRoom) {
+            leaveRoom(revokedRoom, playerId);
+            broadcastRoomInfo(revokedRoom);
+            if (revokedRoom === area) sendBotsHomeIfFieldEmpty();
+          }
+          forgetDeparted(playerId);
+          acks.delete(playerId);
+          lastSeq.delete(playerId);
+          return;
+        }
         sessionRecord.expiresAt = Date.now() + sessionTtlMs;
         try {
           store.touchSession(hashToken(sessionRecord.session.token), sessionRecord.expiresAt, sessionRecord.session.roomId);
@@ -1557,8 +1582,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         if (isLiveToken) {
           // An open socket must not live forever: when the live token's own
           // expiry or absolute age cap passes, fail it and drop the stored row.
+          // `revoked` makes the close handler release the runtime record too.
           if (!expired && !tooOld) continue;
           if (live?.ws) {
+            live.revoked = true;
             fail(live.ws, "token_expired", tooOld ? "the session is too old; reconnect without a token" : "the session expired; reconnect without a token");
           }
           try {

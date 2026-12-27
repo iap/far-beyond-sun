@@ -13,8 +13,21 @@
  * the caller saves it back.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import {
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Character, CharacterId, Session } from "@far-beyond-the-sun/engine";
 
@@ -573,6 +586,36 @@ function releaseStoreLock(lockPath: string | undefined): void {
 
 const SCHEMA_VERSION = 3;
 
+/**
+ * Canonical path for DATA_FILE, used for both the lock file and the SQLite
+ * handle: a symlink (even a dangling one whose target does not exist yet), a
+ * relative link target or a non-normalized path must resolve to the same
+ * `name` the real path would, or two servers could open one database as two
+ * writers with two different locks.
+ */
+function canonicalDataFilePath(requested: string): string {
+  let current = requested;
+  for (let depth = 0; depth < 40; depth++) {
+    try {
+      return realpathSync(current);
+    } catch (error) {
+      if ((error as { code?: string }).code !== "ENOENT") throw error;
+    }
+    const stats = lstatSync(current, { throwIfNoEntry: false });
+    if (stats?.isSymbolicLink()) {
+      // Resolve the link even when its target does not exist yet: the link's
+      // own parent exists, so the target's parent is made now (SQLite needs
+      // it too) and the loop canonicalizes whatever it lands on.
+      const target = resolve(dirname(current), readlinkSync(current));
+      mkdirSync(dirname(target), { recursive: true });
+      current = target;
+      continue;
+    }
+    return join(realpathSync(dirname(current)), basename(current));
+  }
+  throw new Error(`too many levels of symbolic links: ${requested}`);
+}
+
 export class SqliteStore implements Store {
   private db: DatabaseSync;
   private txDepth = 0;
@@ -612,10 +655,11 @@ export class SqliteStore implements Store {
         throw new Error("SqliteStore: could not create the directory for DATA_FILE " + requested + " (" + dir + "): " + String(error));
       }
       try {
-        // Canonicalize after the parent exists: a symlink or a non-normalized
-        // path (dir/sub/../world.db) must name the same lock and database as
-        // the real path, or one of them could bypass the single-writer lock.
-        path = existsSync(requested) ? realpathSync(requested) : join(realpathSync(dir), basename(requested));
+        // Canonicalize after the parent exists: a symlink (dangling or not),
+        // a relative link target or a non-normalized path (dir/sub/../world.db)
+        // must name the same lock and database as the real path, or one of
+        // them could bypass the single-writer lock.
+        path = canonicalDataFilePath(requested);
       } catch (error) {
         throw new Error("SqliteStore: could not resolve DATA_FILE " + requested + ": " + String(error));
       }

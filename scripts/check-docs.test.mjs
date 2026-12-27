@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -126,6 +126,48 @@ test("a citation to a missing file is reported and exits 1", () => {
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("links and citations that escape the docs root are reported and exit 1", () => {
+  const root = fixture({
+    "README.md":
+      ["# Docs", "", "Escape link: [outside](../outside.md).", "Escape citation: `sub/../../outside.ts:1`.", "Ok: [self](README.md) and `src/a.ts:1`."].join(
+        "\n",
+      ) + "\n",
+    "src/a.ts": "one\n",
+  });
+  try {
+    const result = checkDocs(root);
+    assert.deepEqual(result.failures, [
+      "README.md:3: link target escapes the docs root: ../outside.md",
+      "README.md:4: citation escapes the docs root: sub/../../outside.ts",
+    ]);
+    const r = runCli(["--root", root]);
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, "");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("links through a symlink pointing outside the root are reported", () => {
+  const outside = mkdtempSync(join(tmpdir(), "check-docs-outside-"));
+  writeFileSync(join(outside, "secret.md"), "# secret\n");
+  const root = fixture({ "README.md": "# Docs\n\n[escape](linked/secret.md)\n" });
+  try {
+    mkdirSync(join(root, "linked"), { recursive: true });
+    try {
+      symlinkSync(join(outside, "secret.md"), join(root, "linked", "secret.md"), "file");
+    } catch {
+      // Symlink creation needs privileges on some Windows configurations.
+      return;
+    }
+    const result = checkDocs(root);
+    assert.deepEqual(result.failures, ["README.md:3: link target escapes the docs root: linked/secret.md"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });
 

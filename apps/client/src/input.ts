@@ -71,7 +71,9 @@ export class Keyboard {
     target.addEventListener(
       "keyup",
       (e) => {
-        if (modified(e)) return;
+        // No modifier guard here: a movement key pressed plainly and then
+        // released while Ctrl/Meta/Alt is held must still leave the held set,
+        // or the character would keep moving until a blur or pause.
         const token = movementToken(e);
         if (token !== undefined) this.keys.delete(token);
       },
