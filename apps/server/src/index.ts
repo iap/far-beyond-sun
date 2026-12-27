@@ -688,12 +688,13 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (room.chat.length > CHAT_HISTORY) room.chat.shift();
     record(room.log, { tick: line.tick, type: "chat", player: playerId, text: line.text });
     broadcastChat(room, line);
-    // Companions answer in any room; the speaker alternates by tick.
+    // Companions answer what they can act on in any room, with room-appropriate
+    // replies; the speaker alternates by tick. Unactionable chat stays unanswered.
     const present = botsIn(room);
     if (present.length === 0) return;
     const speaker = present[line.tick % present.length];
-    const reply = botReply(line.text, speaker, playerId) ?? "I'm here.";
-    broadcastChat(room, botSays(room, speaker, reply));
+    const reply = botReply(line.text, speaker, playerId, room.kind);
+    if (reply) broadcastChat(room, botSays(room, speaker, reply));
   }
 
   function handleGroup(ws: WebSocket, playerId: PlayerId, other: PlayerId): void {

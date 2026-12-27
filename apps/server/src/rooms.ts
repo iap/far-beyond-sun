@@ -93,11 +93,12 @@ export function createArea(id: RoomId, content: AreaContent): Room {
  * One tick of the field's spawner: a killed creature comes back at its spawn
  * point after the content's delay. Every return is recorded as a `spawn`
  * event, so replay follows it exactly like the initial spawns.
+ *
+ * Pending respawn timers live in this in-memory runtime and are not persisted.
+ * A restart recreates the area and populates its initial creatures immediately
+ * (`createArea`), so no creature waits out a lost timer; chat and logs are
+ * ephemeral on restart too.
  */
-// Respawn timers live in this in-memory runtime. A server restart loses
-// them, so dead creatures respawn on the next tick rather than after the
-// configured delay; rooms/chat/logs are ephemeral on restart (the area
-// runtime is not persisted).
 export function stepArea(room: Room): void {
   const runtime = room.area;
   if (!runtime) return;

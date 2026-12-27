@@ -4,6 +4,7 @@ import { startServer, type RunningServer } from "../src/index";
 import { PROTOCOL_VERSION, type ServerMessage } from "@far-beyond-the-sun/engine";
 import { replay } from "../src/replay";
 import { hashSnapshot } from "../src/canonical";
+import { botReply } from "../src/bots";
 import type { AreaContent } from "../src/rooms";
 
 interface TestClient {
@@ -203,5 +204,48 @@ describe("companion bots", () => {
     // The log really carries the bots, not just the human.
     expect(frozen.log.events.some((e) => e.type === "join" && e.player.startsWith("bot_"))).toBe(true);
     expect(frozen.log.events.some((e) => e.type === "input" && e.player.startsWith("bot_"))).toBe(true);
+  });
+
+  it("answers field chat with field advice and stays quiet on unactionable lines", async () => {
+    server = await startServer({ port: 0, botCount: 1, areaContent: FAST_FIELD });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: "bot_1" }));
+    await waitFor(() => (lastRoom(a)?.room.groups ?? []).some((group) => group.includes("bot_1")));
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area" && (lastRoom(a)?.room.players ?? []).includes("bot_1"));
+
+    const botLines = () => a.messages.flatMap((m) => (m.t === "chat" && m.from === "bot_1" ? [m.text] : []));
+    const before = botLines().length;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "ok" }));
+    await sleep(250);
+    expect(botLines().length).toBe(before); // no generic echo for unactionable chat
+
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "hello" }));
+    await waitFor(() => botLines().some((text) => text.startsWith("Hi ")));
+    expect(botLines().at(-1)).not.toMatch(/Invite me|press Group/);
+
+    // A grouping question in the field gets field-accurate advice, not the hub button.
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "how do I group?" }));
+    await waitFor(() => botLines().some((text) => text.includes("only happen in the hub")));
+    expect(botLines().at(-1)).not.toMatch(/press Group/);
+  }, 30000);
+});
+
+describe("companion chat replies", () => {
+  it("keeps hub-only instructions out of field replies", () => {
+    expect(botReply("hello", "bot_1", "p_1", "hub")).toBe("Hi p_1! I'm bot_1. Invite me to a group and we can hunt in the field together.");
+    expect(botReply("hello", "bot_1", "p_1", "area")).toBe("Hi p_1! I'm bot_1, right behind you. Let's find some creatures.");
+    expect(botReply("how do I group?", "bot_1", "p_1", "hub")).toContain("press Group");
+    expect(botReply("how do I group?", "bot_1", "p_1", "area")).toContain("only happen in the hub");
+    expect(botReply("how do I group?", "bot_1", "p_1", "area")).not.toContain("press Group");
+    expect(botReply("bot_1", "bot_1", "p_1", "area")).not.toContain("Invite me");
+    expect(botReply("what do you do?", "bot_1", "p_1", "area")).toContain("only work back in the hub");
+    expect(botReply("what is a bot?", "bot_1", "p_1", "area")).not.toContain("keep the hub company");
+    expect(botReply("where are the creatures?", "bot_1", "p_1", "area")).toContain("Use Return");
+  });
+
+  it("stays quiet when the line does not ask for a reply", () => {
+    expect(botReply("ok", "bot_1", "p_1", "hub")).toBeUndefined();
+    expect(botReply("lol", "bot_1", "p_1", "area")).toBeUndefined();
   });
 });
