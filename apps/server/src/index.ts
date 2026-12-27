@@ -44,6 +44,7 @@ import {
   hubBotDirection,
   type BotWalk,
 } from "./bots";
+import { llmBotReply } from "./llm";
 import { InMemoryStore, SqliteStore, hashToken, type Store, type StoredSession } from "./store";
 import {
   AREA_CAPACITY,
@@ -683,9 +684,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   }
 
   /**
-   * Bot-to-bot chat: when both companions are in a room, alternate an
-   * observation/finding and a coordination line every 20s. Audit-only chat;
-   * it does not change the world or the replay hashes.
+   * Bot-to-bot chat: when both companions are in a room, they take turns
+   * asking the model for one free-form, in-character line that reviews or
+   * comments on the in-game playtest state. Audit-only chat; it does not
+   * change the world or the replay hashes. The model call is async with a
+   * timeout and a deterministic fallback, so the tick never blocks.
    */
   function botToBotChat(room: Room): void {
     const present = botsIn(room);
@@ -694,21 +697,60 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (room.world.tick - last < BOT_CHAT_TICKS) return;
     lastBotChat.set(room.id, room.world.tick);
     const [a, b] = present;
+    const lead = botChatTurn % 2 === 0 ? a : b;
+    const reply = lead === a ? b : a;
+    botChatTurn++;
+    const recent = recentChat(room);
+    const leadFallback = scriptedLeadLine(room, lead, b);
+    void llmBotReply(botPrompt(room, lead, b, recent)).then((line) => {
+      if (!line) console.log(`[bot-chat] model unavailable for ${room.id}/${lead}; using deterministic fallback`);
+      const leadText = line ?? leadFallback;
+      broadcastChat(room, botSays(room, lead, leadText));
+      void llmBotReply(botPrompt(room, reply, lead, [...recent, leadText])).then((replyLine) => {
+        if (!replyLine) console.log(`[bot-chat] model unavailable for ${room.id}/${reply}; using deterministic fallback`);
+        broadcastChat(room, botSays(room, reply, replyLine ?? scriptedReplyLine(room, reply, lead)));
+      });
+    });
+  }
+
+  /** The deterministic lead fallback if the model is unavailable/times out. */
+  function scriptedLeadLine(room: Room, lead: PlayerId, other: PlayerId): string {
     const minutes = Math.floor(room.world.tick / 3600);
     const enemies = room.world.enemies.size;
     const players = [...room.players].filter((p) => !bots.has(p)).length;
-    const names = present.map((id) => (id === "bot_1" ? "Bot 1" : "Bot 2")).join(" and ");
+    const names = [lead, other].map((id) => (id === "bot_1" ? "Bot 1" : "Bot 2")).join(" and ");
     const observation = enemies === 0 ? "the field is empty" : enemies < 5 ? "the field is quiet" : enemies < 12 ? "a normal field" : "a busy field";
+    return `${lead === "bot_1" ? "Bot 1" : "Bot 2"}: ${minutes}m in ${room.kind}; ${enemies} creature(s), ${players} player(s), ${names} here. ${observation}.`;
+  }
+
+  /** The deterministic reply fallback: acknowledge and note the group/players. */
+  function scriptedReplyLine(room: Room, reply: PlayerId, lead: PlayerId): string {
+    const players = [...room.players].filter((p) => !bots.has(p)).length;
     const coordination = players > 0 ? "let's keep the group together" : "no players here; regroup or split";
-    const lead = botChatTurn % 2 === 0 ? a : b;
-    const reply = lead === a ? b : a;
-    const leadName = lead === "bot_1" ? "Bot 1" : "Bot 2";
-    const replyName = reply === "bot_1" ? "Bot 1" : "Bot 2";
-    const leadLine = `${leadName}: ${minutes}m in ${room.kind}; ${enemies} creature(s), ${players} player(s), ${names} here. ${observation}.`;
-    const replyLine = `${replyName}: copy. ${coordination}.`;
-    botChatTurn++;
-    broadcastChat(room, botSays(room, lead, leadLine));
-    broadcastChat(room, botSays(room, reply, replyLine));
+    return `${reply === "bot_1" ? "Bot 1" : "Bot 2"}: copy. ${coordination}.`;
+  }
+
+  /** The prompt for one bot line: persona, in-game state, recent chat, ask. */
+  function botPrompt(room: Room, bot: PlayerId, other: PlayerId, recent: string[]): string {
+    const minutes = Math.floor(room.world.tick / 3600);
+    const enemies = room.world.enemies.size;
+    const players = [...room.players].filter((p) => !bots.has(p)).length;
+    const names = botsIn(room)
+      .map((id) => (id === "bot_1" ? "Bot 1" : "Bot 2"))
+      .join(" and ");
+    return [
+      "You are a companion bot in Far Beyond the Sun, a dungeon MMO.",
+      `Your name is ${bot === "bot_1" ? "Bot 1" : "Bot 2"}; the other companion is ${other === "bot_1" ? "Bot 1" : "Bot 2"}.`,
+      `You are together in the ${room.kind}. ${minutes} minute(s) in, there are ${enemies} creature(s), ${players} player(s) in the group, and the companions present are: ${names}.`,
+      "Recent chat in this room:",
+      ...(recent.length > 0 ? recent.map((line) => `  ${line}`) : ["  (no chat yet)"]),
+      "Say one natural, in-character line that reviews or comments on the playtest. Use the state above; do not just recite numbers. If something looks wrong, risky, or worth changing, say that. Keep it to one or two sentences. Do not mention that you are an AI.",
+    ].join("\n");
+  }
+
+  /** The recent chat lines in a room, newest last, for the model prompt. */
+  function recentChat(room: Room): string[] {
+    return room.chat.slice(-6).map((line) => `${line.from}: ${line.text}`);
   }
 
   function handleChat(ws: WebSocket, playerId: PlayerId, text: string): void {
