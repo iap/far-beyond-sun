@@ -27,6 +27,9 @@ on both sides.
 - Two performance budgets (server tick, client frame) and two deploy targets.
 - Renderer choices (including Three.js) are client-only.
 - Offline play against bots must keep working without any server.
+  *Current state (2026-12-26): not implemented in this repository -- the engine
+  has no bot or offline mode, and `apps/client` connects to the server; the
+  standalone offline game is not part of this repository.*
 
 ## Alternatives
 

@@ -15,6 +15,7 @@
 | `architecture/INTERACTIONS.md` | Interaction blueprint: the actor x actor matrix and its open cells |
 | `architecture/CONTROLS.md` | Desktop and touch controls: the intent map and its rules |
 | `reports/README.md` | Evidence for one concept gate: measured numbers and their method |
+| `reports/slice-1.md` | Slice 1 evidence kit: metrics, kill criteria and the session log |
 | `world/timeline.json` | Story timeline data (`TIMELINE.md` is generated from it) |
 | `decisions/` | Architecture decision records (one page per decision) |
 

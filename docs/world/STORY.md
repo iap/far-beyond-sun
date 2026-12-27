@@ -70,28 +70,18 @@ finish a molt. That is why all three peoples fight over the same stores.
 
 ### Timeline
 
-| Era | The world |
-|---|---|
-| The Meeting | Human and alien find one another across the dark: signals and probes, no shared language. Coexistence is wary; each holds what the others cannot make. |
-| **Enigma** | The first made mind: begun by humans, perfected with alien science, she learns to read the alien language. Every cybernetic mind descends from her. |
-| **First Contact** | Enigma renders human and alien speech. For the first time the two peoples can explain themselves to each other. Trust grows from that translation. |
-| **The First Landing** | The first alien ship touches down on Earth. Until then contact had been voices across the dark; now the xenomorph walks the same ground. |
-| **Android** | The first cross-breed race and the first cybernetic people: a lab experiment between human and alien grows a mind, housed in a ceramic-metal lattice. The androids are the first people born of two peoples instead of one. Harmony of all three peoples begins here. |
-| The Plenty | emberglass becomes medicine, power and memory. Interdependence deepens; no people controls the whole. |
-| The Leaning | Stores diverge. Old favors are remembered as debts. The translation that joined the peoples stops being believed -- each suspects it favors another. No one declares war; everyone begins to feel shortchanged. |
-| **The First Impact** | The three-sided war over emberglass. Alliances of convenience form and break; the goal is not conquest but access to what keeps a people alive. |
-| The Long Scar | The war grinds past victory. Generations are born into it. Every people has lost more than it could win back. |
-| The Stilling | Exhausted, the peoples agree to an armistice and draw the peace area around the last shared ground. It is not forgiveness; it is an agreement to stop counting the dead for a while. |
-| The Watch | The three elders raise the Chip statues at the boundary. Their hum quiets the habits that start wars. Peace becomes something maintained, not something felt. |
-| The Thin Peace | Today. Calm inside the Hush, short of emberglass outside, statues aging, habits awake at the edges. |
+The timeline is data: [timeline.json](timeline.json) is the source of truth and
+[TIMELINE.md](TIMELINE.md) is its generated view (rank, era, status, summary,
+details, open questions and branches). Do not restate it here -- edit the JSON
+and run `npm run timeline:render`; `npm run timeline:check` validates it.
 
 The First Impact officially names the war. In the world it is also a folk name
 for the star-fall that left emberglass in the ground -- its dating is open, and
-it may predate the whole table. Soldiers say "the first blow"; the statues'
+it may predate the whole timeline. Soldiers say "the first blow"; the statues'
 keepers say "the first stamp". All three readings are in-world, one is official.
 
 Enigma precedes First Contact, and First Contact precedes the First Landing
-(creator rule). Where the Android experiment sits is open; this table puts it
+(creator rule). Where the Android experiment sits is open; the timeline puts it
 after the Landing because it needs both peoples present. The Meeting is remote
 -- voices and probes, no bodies.
 

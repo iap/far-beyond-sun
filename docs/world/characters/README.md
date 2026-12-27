@@ -6,7 +6,7 @@ draws.
 
 - `wanderer-0N.json` - six records: each form (`human`, `android`, `alien`)
   in each gender (`male`, `female`). The same base character; values from the
-  server's default character (`spark`, 100 hp, 10 damage, 220 u/s).
+  server's default character (`spark`, 100 hp, 25 damage, 220 u/s).
   Proposals, not canon.
 - `wanderer-0N.svg` - generated from the matching record; never hand-edited.
 - Generator: `scripts/character-sheet.mjs`. Tests:
@@ -35,7 +35,7 @@ form:
   },
   "screen": {
     "id": "c_1", "side": "blue", "level": 1, "xp": 0, "items": [],
-    "stats": { "hp": 100, "damage": 10, "speed": 220 },
+    "stats": { "hp": 100, "damage": 25, "speed": 220 },
     "acceptance": { "silhouette": "pass", "camera": "pass", "lod": "n/a", "reviewer": "<you>" }
   }
 }
@@ -51,17 +51,19 @@ chip is filled - and there is never a second sheet per team.
 
 `screen.acceptance` is required. It is the sign-off the sheet displays:
 `silhouette`, `camera` and `lod` (each `pass` or `n/a`) plus `reviewer`. The
-generator also derives five checks from its own output - dimension stack, scale
-labels, minimum type size, text contrast, finite geometry - and refuses to
-render if one of them fails.
+generator also derives six checks from its own output - dimension stack
+(`STACK`), scale labels (`SCALE`), minimum type size and type roles (`TYPE`),
+text contrast (`CONTRAST`), finite geometry (`GEOM`) and the layout grid
+(`GRID`) - and refuses to render if one of them fails.
 
 `print.body.heightM` is the single anchor every drawn dimension derives from,
 at 300 px per meter. The hero panel fits figures up to 1.86 m; the generator
 refuses rather than clipping. `gender` is a width preset over the same
 landmarks, so the vertical dimensions do not move.
 
-The `.png` files beside the SVGs are local previews rendered for review; they
-are not checked by `--check` and can be deleted.
+Local previews are rendered as `.png` files beside the SVGs for review only;
+they are gitignored, not committed, not checked by `--check`, and can be
+deleted.
 
 ## What the sheet is for
 

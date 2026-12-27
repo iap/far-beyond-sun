@@ -72,14 +72,18 @@ Rules:
   invalidate a live token.
 - **Secrets stay secrets.** Tokens are hashed at rest, never logged, never in a
   URL.
-- **Write at boundaries, not per tick.** Sessions and characters are saved on
-  hello, result and disconnect; the 60 Hz loop never touches the store.
+- **Write at boundaries, not per tick (target).** Sessions and characters are
+  saved on hello, result and disconnect. Today tick-side writes (the activity
+  award transaction and room-move session touches) are deferred to a post-step
+  flush, but reads still happen there (the award transaction loads the
+  characters to award xp, pending a character cache); see the note at the top.
 
 ## Consequences
 
 - Progress and login survive a deploy; rooms do not, which matches the concept
   (activities are instanced, the world persists).
-- The server gains one dependency and a schema version to migrate.
+- The store adds no dependency: it uses the built-in `node:sqlite`. The schema
+  gains a version to migrate.
 - Tests keep using the in-memory store; the durable one needs a restart test
   that kills and restarts the process.
 - Durable counters mean ids never collide across restarts.

@@ -5,7 +5,7 @@ universe.
 
 This repository is the home of the setting, the concept registry and the MMORPG
 code built in it. An idea starts here as a concept, becomes a prototype only if
-it survives review, and ships as an independent package elsewhere.
+it survives review, and ships as an independent package under `games/<slug>/`.
 
 ## Workspaces
 
@@ -29,6 +29,7 @@ repository.
 | `docs/concepts/` | Concept-first lifecycle, gates, registry and backlog |
 | `docs/decisions/` | Architecture decision records |
 | `docs/architecture/` | Runtime architecture for the MMORPG |
+| `docs/reports/` | Slice evidence: measured numbers and their method (`slice-1.md`) |
 | `engine/` | Pure simulation, protocol and content contracts |
 | `platform/<name>/` | Host adapters (OpenGame today) |
 | `apps/<name>/` | Deployable client and server |
@@ -38,7 +39,7 @@ repository.
 
 ## Development
 
-Requires Node 24 (see `.nvmrc`) and npm.
+Requires Node.js >= 24.0.0 (`package.json` `engines`; `.nvmrc` pins 24) and npm.
 
 ```bash
 npm install          # installs every workspace's dependencies
@@ -53,9 +54,15 @@ npm run timeline     # story timeline tooling (check, render, show, ...)
 npm run character-sheet # renders the character record sheets
 ```
 
-Run the server and the client in two terminals. The client connects to
-`ws://<host>:8787` unless `VITE_WS_URL` is set at build time, which a deployed
-client needs to point at the creator's server.
+Run the server and the client in two terminals. In dev (`npm run dev`) the
+client falls back to `ws://<host>:8787` when `VITE_WS_URL` is unset. A
+production build has no fallback: `VITE_WS_URL` is baked in at build time and
+must point at the creator's server, otherwise the client shows
+`misconfigured: VITE_WS_URL was not set at build time` on the title screen and
+refuses to connect.
+
+`npm run format:check` skips Markdown: `.prettierignore` lists `*.md`, so
+Markdown files are not checked by Prettier.
 
 ## Design-first
 

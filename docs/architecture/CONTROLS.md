@@ -65,16 +65,30 @@ more than one ability; an ability bar with one button is noise.
   pointing device is never required.
 - **Release at the source.** Pausing, blurring the window or losing the pointer
   clears the held attack, exactly like held movement keys.
+- **Pause is local only.** Opening the pause dialog with `P` or a host pause
+  (OpenGame `platform.onPause`, e.g. a tab switch or poster) sends a stop input
+  `(0, 0)` and stops local movement, attack and prediction, but the shared room
+  keeps running on the server -- the dialog says "The world keeps running."
+  Host pause opens the same dialog. A focused text field owns `P`, so pause is
+  ignored while typing.
 
 ## Not decided
 
-- Touch support: `apps/client/opengame.json` declares `desktopOnly` with
-  keyboard/mouse/gamepad, while the client ships a touch stick. Pick one.
+- **Open decision** -- touch support: `apps/client/opengame.json` declares
+  `desktopOnly` with keyboard/mouse/gamepad, while the client ships a touch
+  stick. Pick one.
 - Remapping: the map is data, so a settings UI could rebind it later.
 
 ## What the tests cover
 
 `apps/client/test/controls.test.ts`: the key map (including prototype keys),
-the zoom clamp and step, the attack gate and the keyboard-ownership rules.
-`apps/client/test/input.test.ts`: the stick ignores the mouse and keeps touch,
-and dispose stops its listeners.
+the zoom clamp and step, the attack gate, the keyboard-ownership rules and
+the `inputAllowed` gameplay-input gate (input only after Enter, outside pause
+and with a live session). `apps/client/test/input.test.ts`: the stick ignores
+the mouse and keeps touch, `clear()` drops every held key (host pause), and
+dispose stops its listeners. `apps/client/test/ui.test.ts`: the `session_replaced`
+banner (shown/hidden, its text and live regions in `index.html`), error/fatal
+classification (Play disabled, Retry hidden for `session_replaced`), and the
+host-locked pause dialog (Escape cannot close it and the note is shown).
+`apps/client/test/net.test.ts`: error classification, token clearing, and
+retry stopping for `session_replaced`.

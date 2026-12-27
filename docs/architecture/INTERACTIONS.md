@@ -69,12 +69,21 @@ neither.
 ## Invariants
 
 1. The server decides every interaction; clients send intent only (ADR 0001).
-2. Every target is an address `{ kind, id }`, never a bare string
-   ([ADR-0004](../decisions/ADR-0004-actor-address-model.md)).
+2. **Target shape (not implemented today):** every target is an address
+   `{ kind, id }`, never a bare string
+   ([ADR-0004](../decisions/ADR-0004-actor-address-model.md)). *Today:* the wire
+   carries an untagged string (`attack { target: string }`) and the engine
+   resolves it as `PlayerId | EnemyId`, player first; ADR-0004 is still
+   proposed.
 3. Harm between players needs explicit consent (a duel or activity invite),
-   never a stray target string.
-4. A refused interaction answers something -- an error or a UI cue -- never
-   silence.
+   never a stray target string. *Today:* the server accepts only enemy ids as
+   attack targets, so player-vs-player harm is refused and no duel exists yet.
+4. **Refusal feedback (not implemented in full today):** a refused interaction
+   answers something -- an error or a UI cue -- never silence. *Today:* an
+   attack whose target is not an enemy in the room, or that the engine refuses
+   (self, attacker or target down, cooldown, out of range), is silently dropped:
+   no `error` message and no UI cue. Invalid direction, group and launch
+   refusals do send `error` (codes `bad_input` or `room_full`).
 5. NPCs are server-owned content actors: they never hold player state, and
    their behavior must be deterministic and replayable like an enemy's.
 6. Interaction state is ephemeral unless an ADR makes it durable. The only

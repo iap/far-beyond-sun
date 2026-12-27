@@ -36,7 +36,10 @@ Exact commands, from the repository root (Node 24):
 # terminal 1 -- authoritative server, in-memory
 npm run dev:server
 
-# ... or the durable configuration metric 1 needs
+# ... or the durable configuration metric 1 needs.
+# npm runs the workspace script with cwd apps/server, so ./data/world.sqlite
+# is apps/server/data/world.sqlite (not repo-root data/). The store creates
+# the parent directory if it is missing.
 DATA_FILE=./data/world.sqlite npm run dev:server
 
 # terminal 2 -- Three.js client
@@ -62,7 +65,9 @@ Two testers, two browsers, one machine.
 
 Setup (once):
   1. Terminal 1: npm run dev:server
-     (use DATA_FILE=./data/world.sqlite npm run dev:server to test persistence)
+     (for persistence: DATA_FILE=./data/world.sqlite npm run dev:server;
+     this resolves to apps/server/data/world.sqlite because npm runs the
+     workspace script in apps/server, and the store creates the directory)
   2. Terminal 2: npm run dev
   3. Open http://localhost:5173?debug in two separate browser profiles
      (or one normal window and one private window) so each has its own
@@ -144,8 +149,10 @@ not decide metrics 1-3 or kill criteria 1-2.
 What ran: two fresh identities joined the hub, one invited the other, the
 invite was accepted, a spar was launched and played 30 s to a result (Victory,
 +100 xp / Defeat, +25 xp), Continue returned both to the hub, and a dungeon was
-launched and fought for 187 s until its five-minute timer ended it (Defeat,
-+25 xp). Two activity rooms ran one after the other.
+launched and fought until its five-minute timer ended it (Defeat, +25 xp).
+An earlier note recorded the dungeon as "187 s", which contradicts the 300 s
+`DUNGEON_TICKS` timer; the 187 s figure is not relied on and no replacement
+duration is claimed. Two activity rooms ran one after the other.
 
 Measured during the spar: rollback share 0.4% of frames (2/513, max correction
 44.0u) and 0.6% (3/528, max 45.1u) -- below the 2% line. RTT 167-182 ms. The
@@ -157,8 +164,8 @@ produced.
 Gaps the run exposed (fixed in the kit or reported):
 - Launching consumes the group: the script now says to invite again before
   the second activity.
-- The player who did not launch the activity sees a generic "Arena" label,
-  because `RoomInfo` carries no activity kind.
+- Fixed in protocol v7: the player who did not launch the activity sees the
+  activity kind (`spar` / `dungeon`), because `RoomInfo` carries `activity`.
 - Rare rollback spikes of ~45u: body separation runs on the server but is not
   predicted by the client, so overlapping bodies reconcile with a visible
   correction.

@@ -44,7 +44,7 @@ Each layer has one loop of at most five verbs.
 | Layer | Loop | Typical length |
 |---|---|---|
 | World | arrive -> meet -> choose -> launch | 30 s - 5 min |
-| Activity | enter -> compete -> result -> return | 8 - 15 min |
+| Activity | enter -> compete -> result -> return | 30 s (spar) - 5 min (dungeon) |
 | Progression | earn -> spend -> unlock -> repeat | hours |
 | Social | meet -> group -> return | days |
 
@@ -66,7 +66,7 @@ together, talk, form a group and launch an activity, then come back changed.
 ## Scope (first slice)
 
 - One shard process: one hub room and two activity rooms.
-- 8 concurrent players in the hub, 2-4 per activity, 16 concurrent total.
+- 8 concurrent players in the hub, 1-4 per activity, 16 concurrent total.
 - One hub map and one activity arena.
 - One character archetype with one ability.
 - Basic chat and grouping.
@@ -84,7 +84,7 @@ together, talk, form a group and launch an activity, then come back changed.
 | Content | First slice | Later |
 |---|---|---|
 | Character archetypes | 1 | classes from the world's canon |
-| Activities | 1 arena skirmish | side games and jobs |
+| Activities | 2: spar (30 s), dungeon (up to 5 min) | side games and jobs |
 | Hub spaces | 1 room | districts of a world |
 | Social systems | chat, group | guilds, friends |
 | Economy | none | currency, trade |
@@ -119,7 +119,7 @@ measure.
 ## Risks
 
 - **Scope.** An MMORPG is the largest genre there is. The slice is a hub plus
-  one activity, and anything more is a later concept.
+  two activities (spar and dungeon), and anything more is a later concept.
 - **An empty world is lonely.** With few players online, a social-only hub is
   dead on arrival. The slice needs a fallback: bots, or a solo activity.
 - **Canon is not settled.** Names, factions and tone may change. This concept

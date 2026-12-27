@@ -59,6 +59,7 @@ Local commands:
 
 ```bash
 npm install        # install all workspaces
+npm run check      # typecheck, build, tests, format:check, timeline check, timeline render check, character-sheet check
 npm test           # every workspace's tests + timeline and character-sheet suites
 npm run build      # every workspace's build
 npm run typecheck
@@ -69,10 +70,13 @@ npm run dev        # Three.js client (Vite)
 npm run dev:server # authoritative world server
 ```
 
-CI (GitHub Actions) runs: `ci.yml` -- `npm ci`, build, typecheck, tests, the
-timeline check and render check, the character-sheet check, and actionlint;
+CI (GitHub Actions) runs: `ci.yml` -- `npm ci`, `npm run format:check`,
+`npm run build`, `npm run typecheck`, `npm test`, the timeline check and render
+check, the character-sheet check, and actionlint (a separate job);
 `format.yml` -- `npm run format:check`; `codeql.yml` -- CodeQL for
-JavaScript/TypeScript; `labeler.yml` -- PR path labels. The dev servers are
+JavaScript/TypeScript; `labeler.yml` -- PR path labels. `npm run check` runs
+the same local gate chain (typecheck, build, tests, format:check, timeline
+check, timeline render check, character-sheet check). The dev servers are
 local only.
 
 `npm test` also covers the replay suite; a single workspace runs with

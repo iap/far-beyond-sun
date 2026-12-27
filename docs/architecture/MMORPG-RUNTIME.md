@@ -2,7 +2,7 @@
 
 Status: **implemented in part.** The authoritative server, shared engine and
 replay test run this shape (`apps/server`, `engine/`); see ADR 0001 (accepted).
-Date: 2026-12-14 (updated 2026-12-16)
+Date: 2026-12-14 (updated 2026-12-26)
 
 ## The question
 
@@ -58,16 +58,24 @@ creator's server (Node)
   snapshots at 20 Hz (delta compression is not implemented yet). Clients
   interpolate remote entities and reconcile the local hero against the
   server's acknowledged state.
-- **Determinism:** seeded RNG, ordered command log, shared `step`. The server's
-  command log replays world state and activity outcomes (scores, winner, xp)
-  exactly; social commands are recorded for audit but not replayed into state.
-- **Rooms:** each match (`spar` today) is an isolated room. The persistent
-  world layer (characters, inventory, social) sits beside it and never shares
-  mutable state with a room.
+- **Determinism:** no randomness in the simulation (the engine has no RNG, no
+  wall clock and no `Math.random`), an ordered command log and the shared pure
+  `stepRoom` (`engine/src/sim.ts`). The server's command log replays world
+  state and activity outcomes (scores, winner, xp) exactly; social commands are
+  recorded for audit but not replayed into state.
+- **Rooms:** each room is isolated: one hub (`hub-1`, capacity 8) plus up to two
+  activity rooms (capacity 4 each, kinds `spar` and `dungeon`). Rooms and their
+  social state (groups, invites, chat) are ephemeral; the durable world layer
+  holds only characters, hashed sessions and id counters (ADR 0003) and never
+  shares mutable state with a room.
 - **Sharding:** one process per world shard; rooms are independent; no
   cross-room state.
-- **Auth:** the creator's auth endpoint issues a token; the first socket message
-  carries it. The Origin allowlist is exact.
+- **Auth:** the server issues the session token itself on the first socket
+  message (`hello { token? }`, `handleHello` in `apps/server/src/index.ts`);
+  there is no separate auth endpoint. Without a token it creates a new identity
+  with a random 32-byte base64url token; with a token it resumes the session
+  and rotates the token (the previous one keeps a short, one-shot grace
+  window). The Origin allowlist is exact.
 
 ## Session flow
 
@@ -80,7 +88,9 @@ creator's server (Node)
 
 ## Workspace shape (staged)
 
-- **Phase 1 (done):** a standalone game ships as an offline, deployable client.
+- **Phase 1 (not in this repository):** the standalone offline game artifact
+  is not in this repository (there is no `games/<slug>/` package and no offline
+  or bot mode here); this repository holds the shared engine, server and client.
 - **Phase 2 (done):** `engine/` holds the pure shared rules and the versioned
   protocol; the client and the server both consume it.
 - **Phase 3 (in progress):** `apps/server` is the authoritative room, the
