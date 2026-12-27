@@ -25,6 +25,8 @@ export function writeAtomic(path, content) {
   renameSync(tmp, path);
 }
 export const DEFAULT_RECORD = join(ROOT, "docs/world/characters/wanderer-01.json");
+/** Directory the no-argument set mode reads; CHARACTERS_DIR lets a test point at a missing set. */
+export const CHARACTERS_DIR = process.env.CHARACTERS_DIR ? resolve(process.env.CHARACTERS_DIR) : dirname(DEFAULT_RECORD);
 
 /** Sheet scale: every view is drawn from this, and labels its own ratio. */
 export const PX_PER_M = 300;
@@ -42,6 +44,8 @@ export const GENDERS = ["male", "female"];
 export const EMBLEMS = ["spark"];
 export const ACCEPTANCE_STATUSES = ["pass", "n/a"];
 export const MIN_TYPE = 14;
+/** Longest free text drawn in a title-block value slot; keeps fit() from throwing. */
+export const MAX_TEXT_LENGTH = 24;
 /** Apple HIG type roles, in sheet units. Nothing here is below the skill's floor. */
 export const TYPE = {
   micro: 14, // table rows, notes
@@ -190,6 +194,8 @@ export function validateRecord(record) {
   if (!isObj(print)) errors.push("print must be an object: the layer that reaches paper");
   else {
     for (const f of ["slug", "name", "archetype"]) if (typeof print[f] !== "string" || !print[f]) errors.push(`print.${f} must be a non-empty string`);
+    if (typeof print.archetype === "string" && print.archetype.length > MAX_TEXT_LENGTH)
+      errors.push(`print.archetype must be at most ${MAX_TEXT_LENGTH} characters`);
     if (typeof print.slug === "string" && print.slug && !/^[a-z0-9]+(?:-[a-z0-9]+)*-\d+$/.test(print.slug))
       errors.push("print.slug must be lowercase kebab-case ending in a number: the document id derives from it");
     if (!EMBLEMS.includes(print.emblem)) errors.push(`print.emblem must be one of ${EMBLEMS.join(", ")}`);
@@ -205,6 +211,7 @@ export function validateRecord(record) {
   if (!isObj(screen)) errors.push("screen must be an object: runtime state and review");
   else {
     if (typeof screen.id !== "string" || !screen.id) errors.push("screen.id must be a non-empty string");
+    else if (screen.id.length > MAX_TEXT_LENGTH) errors.push(`screen.id must be at most ${MAX_TEXT_LENGTH} characters`);
     if (!Number.isInteger(screen.level) || screen.level < 1) errors.push("screen.level must be an integer >= 1");
     if (!Number.isInteger(screen.xp) || screen.xp < 0) errors.push("screen.xp must be an integer >= 0");
     if (!Array.isArray(screen.items) || !screen.items.every((i) => typeof i === "string")) errors.push("screen.items must be a string array");
@@ -220,6 +227,7 @@ export function validateRecord(record) {
       for (const k of ["silhouette", "camera", "lod"])
         if (!ACCEPTANCE_STATUSES.includes(a[k])) errors.push(`screen.acceptance.${k} must be one of ${ACCEPTANCE_STATUSES.join(", ")}`);
       if (typeof a.reviewer !== "string" || !a.reviewer) errors.push("screen.acceptance.reviewer must be a non-empty string");
+      else if (a.reviewer.length > MAX_TEXT_LENGTH) errors.push(`screen.acceptance.reviewer must be at most ${MAX_TEXT_LENGTH} characters`);
     }
   }
   return errors;
@@ -1169,7 +1177,13 @@ function one(recordPath, outDir, check) {
     console.error(`${recordPath}:\n- ${errors.join("\n- ")}`);
     return 2;
   }
-  const svg = renderSheet(record);
+  let svg;
+  try {
+    svg = renderSheet(record);
+  } catch (e) {
+    console.error(`${recordPath}: ${oneLine(e.message)}`);
+    return 2;
+  }
   const out = join(outDir, `${basename(recordPath, ".json")}.svg`);
   if (check) {
     if (!existsSync(out) || readFileSync(out, "utf8") !== svg) {
@@ -1204,8 +1218,15 @@ function main() {
   // No record means the whole set, for render and --check alike: one record
   // is not the artifact, and the stale-file message points at this command.
   if (rest.length === 0) {
-    const dir = dirname(DEFAULT_RECORD);
-    const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    const dir = CHARACTERS_DIR;
+    let files;
+    try {
+      files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    } catch (e) {
+      console.error(`error: cannot read ${dir}: ${oneLine(e.message)}`);
+      process.exitCode = 1;
+      return;
+    }
     let records;
     try {
       records = files.map((f) => readRecord(join(dir, f)));
@@ -1222,7 +1243,8 @@ function main() {
       return;
     }
     const codes = files.map((f) => one(join(dir, f), dir, check));
-    process.exitCode = codes.some(Boolean) ? 1 : 0;
+    const failure = codes.find((c) => c !== 0);
+    process.exitCode = failure ?? 0;
     return;
   }
   if (rest.length > 2) {

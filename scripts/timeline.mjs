@@ -11,11 +11,11 @@
 //   node scripts/timeline.mjs promote <branch-id>   merge a branch as proposals
 //
 // Only the creator grants canon: promote never sets status to canon.
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Write via a sibling temp file + rename, so a crash never truncates the target. */
 export function writeAtomic(path, content) {
@@ -60,7 +60,11 @@ const DECISION_FIELDS = new Set(["status", "by", "on", "adr", "merged", "rationa
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 const isString = (v) => typeof v === "string" && v.length > 0;
 const isStringArray = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
-const isDate = (v) => typeof v === "string" && ISO_DATE.test(v) && !Number.isNaN(Date.parse(v));
+const isDate = (v) => {
+  if (typeof v !== "string" || !ISO_DATE.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+};
 const unknown = (obj, allowed) => Object.keys(obj).filter((k) => !allowed.has(k));
 
 export function validateTimeline(data, root = ROOT) {
@@ -211,6 +215,12 @@ export function validateTimeline(data, root = ROOT) {
   return { errors, warnings };
 }
 
+/** Escape a Markdown table cell: pipes cannot split the row and line breaks cannot end it. */
+const cell = (v) =>
+  String(v)
+    .replace(/\|/g, "\\|")
+    .replace(/\r\n|\r|\n/g, " ");
+
 export function renderMarkdown(data) {
   const out = [];
   const events = [...(data.events ?? [])].sort((a, b) => a.rank - b.rank);
@@ -223,7 +233,9 @@ export function renderMarkdown(data) {
 
   out.push("## Main line", "", "| Rank | Era | Id | Status | Title | Games |", "|---|---|---|---|---|---|");
   for (const e of events) {
-    out.push(`| ${e.rank} | ${e.era} | ${e.id} | ${e.status} | ${e.title} | ${(e.games ?? []).map((g) => g.slug).join(", ") || "-"} |`);
+    out.push(
+      `| ${cell(e.rank)} | ${cell(e.era)} | ${cell(e.id)} | ${cell(e.status)} | ${cell(e.title)} | ${cell((e.games ?? []).map((g) => g.slug).join(", ") || "-")} |`,
+    );
   }
   out.push("");
 
@@ -253,10 +265,10 @@ export function renderMarkdown(data) {
     for (const be of b.events ?? []) {
       out.push(`- **${be.title}** (\`${be.id}\`)${merged.has(be.id) ? " -- merged into the main line" : ""}: ${be.summary}`);
       for (const d of be.details ?? []) out.push(`  - ${d}`);
-      if (be.game_seed) out.push(`  Game seed: ${be.game_seed}`);
+      if (be.game_seed) out.push(`  - Game seed: ${be.game_seed}`);
       if (be.open_questions?.length) {
-        out.push("  Open questions:");
-        for (const q of be.open_questions) out.push(`  - ${q}`);
+        out.push("  - Open questions:");
+        for (const q of be.open_questions) out.push(`    - ${q}`);
       }
     }
     for (const n of b.notes ?? []) out.push(`- ${n}`);
@@ -279,7 +291,10 @@ export function renderMarkdown(data) {
   for (const b of branches) {
     out.push(`  ${node(b.id)}["${label(b.question)}"]`);
     out.push(`  ${node(b.from)} -.-> ${node(b.id)}`);
-    for (const be of b.events ?? []) out.push(`  ${node(b.id)} -.-> ${node(be.id)}`);
+    for (const be of b.events ?? []) {
+      out.push(`  ${node(be.id)}["${label(be.title)}"]`);
+      out.push(`  ${node(b.id)} -.-> ${node(be.id)}`);
+    }
   }
   out.push("```", "");
 
@@ -470,6 +485,26 @@ function main(argv) {
     process.exitCode = 2;
     return;
   }
+  if ((cmd === "show" || cmd === "promote") && rest.length === 0) {
+    console.error(`error: ${cmd} requires an id (try --help)`);
+    process.exitCode = 2;
+    return;
+  }
+  if (cmd === "render" && flags.stdout && flags.check) {
+    console.error("error: --stdout and --check are mutually exclusive");
+    process.exitCode = 2;
+    return;
+  }
+  if (cmd === "list" || cmd === "branches") {
+    if (flags.status !== undefined) {
+      const allowed = cmd === "list" ? EVENT_STATUSES : BRANCH_STATUSES;
+      if (!allowed.includes(flags.status)) {
+        console.error(`error: unknown status '${flags.status}' for ${cmd} (expected one of ${allowed.join(", ")})`);
+        process.exitCode = 2;
+        return;
+      }
+    }
+  }
 
   let data;
   try {
@@ -491,6 +526,13 @@ function main(argv) {
       break;
     }
     case "render": {
+      const { errors, warnings } = validateTimeline(data);
+      for (const w of warnings) console.warn(`warning: ${w}`);
+      if (errors.length) {
+        for (const e of errors) console.error(`error: ${e}`);
+        process.exitCode = 1;
+        break;
+      }
       const md = renderMarkdown(data);
       if (flags.stdout) return void process.stdout.write(md);
       if (flags.check) {
@@ -501,13 +543,21 @@ function main(argv) {
         } else console.log("TIMELINE.md is up to date");
         return;
       }
-      writeAtomic(VIEW_PATH, md);
-      console.log(`wrote ${VIEW_PATH.slice(ROOT.length + 1)}`);
+      try {
+        mkdirSync(dirname(VIEW_PATH), { recursive: true });
+        writeAtomic(VIEW_PATH, md);
+      } catch (e) {
+        console.error(`error: cannot write ${VIEW_PATH}: ${e.message}`);
+        process.exitCode = 1;
+        return;
+      }
+      const rel = relative(ROOT, VIEW_PATH);
+      const shown = !rel.startsWith("..") && !isAbsolute(rel) ? rel : VIEW_PATH;
+      console.log(`wrote ${shown}`);
       break;
     }
     case "show": {
       const id = rest[0];
-      if (!id) return usage();
       const e = data.events.find((x) => x.id === id);
       if (e) {
         console.log(`${e.title} (${e.id}) -- ${e.status}, rank ${e.rank}, era ${e.era}`);
@@ -562,7 +612,6 @@ function main(argv) {
     }
     case "promote": {
       const id = rest[0];
-      if (!id) return usage();
       const result = promoteBranch(data, id);
       if (!result.ok) {
         console.error(result.error);

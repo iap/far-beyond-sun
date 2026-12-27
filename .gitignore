@@ -41,10 +41,18 @@ docs/world/characters/*.png
 # OpenGame
 .opengame/
 
-# Local durable store files (npm runs workspace scripts with cwd apps/server, so data/ is unanchored)
-data/
+# Local durable store files (npm runs workspace scripts with cwd apps/server)
+apps/server/data/
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.lock
+*.db.lock.takeover
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
 *.sqlite.lock
+*.sqlite.lock.takeover
 
