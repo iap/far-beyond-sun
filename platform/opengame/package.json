@@ -19,6 +19,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@opengamehq/sdk": "^0.5.1"
+    "@opengamehq/sdk": "^0.6.0"
   }
 }
