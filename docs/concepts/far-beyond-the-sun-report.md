@@ -3,9 +3,10 @@
 Status: **in progress.** Metric 2's tick budget was measured; metrics 1 and 3
 need human testers, and the browser path has run once headless (software
 rendering), so the latency signal still needs a real-GPU session.
-Date: 2026-12-19
-Machine: Intel(R) Core(TM) i5-5350U @ 1.80 GHz, macOS 12.7.6 (darwin 21.6.0),
-Node v24.13.1
+Date: 2026-12-26 (latest addendum; first measurement was 2026-12-19)
+Machine: Windows 10 x64, Node v24.15.0 (latest addendum; the first measurement
+was Intel(R) Core(TM) i5-5350U @ 1.80 GHz, macOS 12.7.6 (darwin 21.6.0),
+Node v24.13.1)
 Related: [the concept and its gate](far-beyond-the-sun.md),
 [the runtime](../architecture/MMORPG-RUNTIME.md)
 
@@ -22,6 +23,14 @@ LOAD_MEASURE_MS=30000 npm run bench -w @far-beyond-the-sun/server
 ```
 
 ## Metric 2: authority holds
+
+Measured configuration for the first measurement: revision `eb9dbd1`,
+storage mode in-memory (the default `InMemoryStore`, no `DATA_FILE`), workload
+16 players (8 in hub, 8 in field) driving movement, chat and creature attacks
+over a 15 s measurement window, environment Intel(R) Core(TM) i5-5350U @
+1.80 GHz, macOS 12.7.6 (darwin 21.6.0), Node v24.13.1. Later measurements
+were taken on Windows 10 x64, Node v24.15.0; see the addendum for the current
+revision.
 
 ### Replay equality - pass
 
@@ -62,8 +71,8 @@ people. No playtest has been run for this report.
 | # | Criterion | State |
 |---|---|---|
 | 1 | Two players have nothing to do together after 10 minutes | **Not measured** (needs testers). The empty-world fallbacks exist: the field can be entered alone, and the hub runs two companion bots that chat, accept group invites and fight in the field (see below). Whether that is enough company is still the playtest's question. |
-| 2 | Input-to-visual p95 > 150 ms, or visible rollback on > 2% of frames | **Instrumented; one headless browser session run, latency still uncertified.** `?debug` shows rtt and the rollback share (corrections / advanced frames, a correction being a reconcile that moves the hero more than `VISIBLE_ROLLBACK` = 2 world units). A Playwright session (headless Chromium, software WebGL) drove the real client through title, hub, companion chat, grouping, the field and back with no browser errors; it read rtt 498 ms and a 24% rollback share (26/110 frames) while moving, which is software rendering on a loaded machine, not real hardware (the numbers swing run to run). The criterion stays open until a real-GPU session on a quiet machine. |
-| 3 | Any seed diverges between server and client replay | **Swept at the engine level.** Server replay equality is tested, and `apps/client/test/divergence.test.ts` drives the real predictor against the shared engine step (the server's movement authority) for 40 seeds at 1-4 ticks of pipeline latency: reconciliation lands exactly on the snapshot when nothing is pending, and the prediction never leads by more than the pipeline. The sweep was proven to fail on a planted ack off-by-one (`seed-0 diverged at tick 3`). Real network jitter in a browser session is still unmeasured (`?debug`). |
+| 2 | Input-to-visual p95 > 150 ms, or visible rollback on > 2% of frames | **Instrumented; one headless browser session run, latency still uncertified.** `?debug` shows rtt and the rollback share (corrections / advanced frames, a correction being a reconcile that moves the hero more than `VISIBLE_ROLLBACK` = 2 world units). Input-to-visual p95 (`lat p95`) is measured only in `?debug&nopredict`, where the local hero is drawn from server snapshots (`apps/client/src/main.ts`); `?debug` alone does not show it, and a p95 over 150 ms with `?debug&nopredict` also fails kill criterion 2. A Playwright session (headless Chromium, software WebGL) drove the real client through title, hub, companion chat, grouping, the field and back with no browser errors; it read rtt 498 ms and a 24% rollback share (26/110 frames) while moving, which is software rendering on a loaded machine, not real hardware (the numbers swing run to run). The criterion stays open until a real-GPU session on a quiet machine. |
+| 3 | Any seed diverges between server and client replay | **Swept at the engine level.** Server replay equality is tested, and `apps/client/test/divergence.test.ts` drives the real predictor against the shared engine step (the server's movement authority) for 40 seeds at 1-4 ticks of pipeline latency: reconciliation lands exactly on the snapshot when nothing is pending, and the prediction never leads by more than the pipeline. The sweep was proven to fail on a planted ack off-by-one (`seed-0 diverged at tick 3`), a manual check. Real network jitter in a browser session is still unmeasured (`?debug`). |
 | 4 | The slice cannot be built in one timebox | Not applicable - the slice exists. |
 
 ## What changed in this pass
@@ -101,7 +110,7 @@ people. No playtest has been run for this report.
   field and back to the hub, with no browser or page errors - and read the
   latency numbers recorded under criterion 2, which are not usable as evidence.
 
-Test suite: 214 tests pass (server 68, engine 36, client 60, opengame 12,
+Test suite at that pass: 214 tests pass (server 68, engine 36, client 60, opengame 12,
 timeline 16, character sheet 22), plus typecheck, format and build.
 
 ## Next moves
@@ -110,11 +119,11 @@ timeline 16, character sheet 22), plus typecheck, format and build.
    criterion 1; that is the only way the slice's fun signal exists at all.
    The recipe and the recording sheet are in
    [the two-tester playtest kit](far-beyond-the-sun-playtest.md).
-2. **Run one browser session on a quiet machine** with `?debug`: record rtt and
-   the rollback share for kill criterion 2, and re-run the bench to certify the
-   wall-clock p99. The browser path itself is exercised (headless, software
-   rendering - see criterion 2); what is missing is a real-GPU run for the
-   numbers.
+2. **Run one browser session on a quiet machine** with `?debug` (rtt and the
+   rollback share) and `?debug&nopredict` (`lat p95`), recording all three for
+   kill criterion 2, and re-run the bench to certify the wall-clock p99. The
+   browser path itself is exercised (headless, software rendering - see
+   criterion 2); what is missing is a real-GPU run for the numbers.
 3. **Field depth: after the playtest, not before.** The research notes that
    shaped this pass (creature variety, flee-on-hit, clustered spawns with
    props, landmarks, level bands) are the backlog; the playtest decides which
@@ -148,6 +157,17 @@ Re-measured after merging the companion-chat, map-blueprint and agent-docs PRs
 and the dependency updates (Windows 10 x64, Node v24.15.0): `npm test` -- 367
 pass, 0 fail (engine 59, opengame 15, client 124, server 114, timeline 27,
 character sheet 28), and `npm run check` exits 0.
+Further deep-audit fixes bump `SIM_VERSION` to 14 (from 13):
+`spawnEnemy` validates id, kind, an integer hp and an integer cooldown before
+its idempotent return; `restorePlayer` validates and clamps its state,
+advances `nextSlot` and normalises an expired respawn timer; `attack` refuses
+an hp-0 attacker or player target; body separation runs up to 32 passes with
+early exit and `stepRoom` sorts players once per tick. `PROTOCOL_VERSION`
+stays at 8 and `LOG_VERSION` at 6.
+Re-measured after the second deep-review fixes (Windows 10 x64, Node v24.15.0):
+`npm test` -- 499 pass, 0 fail (engine 88, opengame 25, client 165, server 142,
+timeline 37, character sheet 33, docs 9), and `npm run check` (typecheck,
+build, tests, format, timeline, character-sheet and docs checks) exits 0.
 Metrics 1 and 3 and
 kill criteria 1-2 remain **not measured**: nothing here is a claim about fun,
 and the next step is still the two-tester playtest above.

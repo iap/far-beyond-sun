@@ -22,8 +22,17 @@ only.
   accepts) and chat, plus one persistent field area (`area-1`) - a neutral map
   where passive creatures spawn, wander and respawn - with `enter` and
   `return`. The hub and the field each hold up to 8 players (`HUB_CAPACITY`,
-  `AREA_CAPACITY`). Companion bots keep the hub alive when nobody else is
+  `AREA_CAPACITY`). Entering with a group moves the whole group into the
+  field; returning moves the whole group back to the hub the same way and
+  dissolves the group. Companion bots keep the hub alive when nobody else is
   online (see below).
+- Keeps sessions alive on a sliding idle TTL of 30 minutes (`SESSION_TTL_MS`,
+  default `1800000`), refreshed on hello, room moves and disconnect, and caps
+  their absolute lifetime (`MAX_SESSION_AGE_MS`, default 30 days). Both are
+  enforced on resume and by the sweeper: a continuously connected client is not
+  cut mid-stream, it expires at its next hello or sweep.
+- Requires a JSON text frame: binary WebSocket frames are refused with
+  `bad_message` before any decoding.
 - Runs the shared deterministic step `stepRoom` from
   `@far-beyond-the-sun/engine` at 60 Hz (`TICK_HZ`) and broadcasts snapshots
   at 20 Hz (`SNAPSHOT_EVERY = 3`). The client predicts the local player and
@@ -41,9 +50,6 @@ only.
   after a restart and starts a new identity).
 - No matchmaking queue, guilds or trade; grouping is by explicit player id from
   the hub.
-- Absolute lifetime is capped (`MAX_SESSION_AGE_MS`, default 30 days) but
-  enforced on resume and in the sweep: a continuously connected client is not
-  cut mid-stream, it expires at its next hello.
 - No delta compression or interest management (snapshots are full).
 - No TLS: put it behind a proxy for `wss` in production.
 
@@ -62,8 +68,9 @@ audit-only. The library default is no bots - tests and benches opt in.
 
 ## Protocol
 
-The wire version is `PROTOCOL_VERSION = 8` (`engine/src/protocol.ts`). The first
-client message is `{ v: 8, t: "hello", token? }`. The server answers with
+The wire version is the `PROTOCOL_VERSION` constant in `engine/src/protocol.ts`
+(currently 8). The first client message is
+`{ v: PROTOCOL_VERSION, t: "hello", token? }`. The server answers with
 `welcome { session: { token, playerId, characterId, roomId }, character, tick,
 snapshot }`, then `room { room, tick, snapshot }` and the room's recent chat
 (`CHAT_HISTORY = 50` lines).
@@ -88,8 +95,8 @@ There are no `activity`, `endsAtTick` or `beacon` fields: the field redesign
 
 Every `ErrorCode` the server can send:
 
-- `version` - the message carries a `v` that is not 8 (closed with 1008); a
-  message with no numeric `v` is `bad_message`.
+- `version` - the message carries a `v` that is not `PROTOCOL_VERSION` (closed
+  with 1008); a message with no numeric `v` is `bad_message`.
 - `origin` - the WebSocket `Origin` is not in `ALLOWED_ORIGINS` (closed 1008).
 - `bad_json` - the frame is not JSON.
 - `bad_message` - the message shape is unsupported (stays connected), or the
@@ -131,8 +138,27 @@ as `maxPayload`, so a larger inbound frame ends the socket with 1009. Outbound,
 a socket whose `bufferedAmount` exceeds `MAX_BUFFERED_BYTES` (1 MiB) is
 terminated. Per-player budgets separate movement (`MAX_INPUTS_PER_SECOND = 40`
 for `input` and `attack`) from social traffic (`MAX_SOCIAL_PER_SECOND = 8`).
+Binary frames are refused with `bad_message` (`text frames only`) before any
+decoding, after the per-socket rate check.
+
+Pre-hello (pre-auth) bounds: a frame carrying more than
+`MAX_PRE_AUTH_MESSAGE_CHARS = 1024` characters is refused with `bad_message`
+before `JSON.parse`; one client address gets `PRE_AUTH_MESSAGES_PER_SECOND = 20`
+frames per second before hello and `NEW_IDENTITIES_PER_MINUTE = 30` fresh
+identities (hellos with no token) per minute. Connection admission is capped by
+`MAX_CONNECTIONS` (default 256) and `MAX_CONNECTIONS_PER_IP` (default 8).
 
 The token is a bearer secret: never log it, never put it in a URL.
+
+### HTTP endpoints
+
+The same port answers two plain HTTP endpoints, both `GET`/`HEAD` only (other
+methods get 405 with `allow: GET, HEAD`):
+
+- `/health` - `200` with `text/plain` body `ok` (no body for `HEAD`).
+- `/ready` - `200` with `application/json`: `{ ok: true, uptimeMs, connections,
+  rooms: [{ id, kind, players, enemies, tick }] }` (no body for `HEAD`). It
+  reads the live room state and does not touch the store.
 
 ## Resume and reconnect
 
@@ -168,19 +194,32 @@ always carries the current token.
   `src/store.ts`; unset means `InMemoryStore`. `node:sqlite` is built into
   Node, so the durable store adds no dependency.
 - A relative `DATA_FILE` resolves against the process working directory.
-  Because npm runs workspace scripts in the workspace directory, `DATA_FILE=world.db
-  npm run dev:server` from the repository root writes `apps/server/world.db`.
+  Because npm runs workspace scripts in the workspace directory,
+  `DATA_FILE=data/world.db npm run dev:server` from the repository root writes
+  `apps/server/data/world.db`.
+- The path is canonicalized after its parent exists (`realpathSync`), so a
+  symlink or a non-normalized path like `dir/sub/../world.db` names the same
+  lock and database as the real path -- one writer cannot be bypassed by
+  spelling the same file differently.
 - The store creates the file's parent directory if it does not exist
   (`mkdirSync(dirname(path), { recursive: true })`); a directory that cannot
   be created fails startup with `SqliteStore: could not create the directory
-  for DATA_FILE ...`.
+  for DATA_FILE ...`. A blank path is rejected with `SqliteStore: DATA_FILE must
+  not be blank` (the CLI trims `DATA_FILE` and treats an empty value as unset).
+  A file that cannot be written fails at startup with `SqliteStore: DATA_FILE
+  <path> is not writable`, and if listening fails (for example the port is in
+  use) the server closes the store and releases its lock before failing.
 - The store runs in WAL mode (`PRAGMA journal_mode=WAL; PRAGMA
   busy_timeout=5000`), checks integrity on open (`PRAGMA quick_check`) and
   migrates its schema version (currently 3).
-- One writer only: a pid lock at `<DATA_FILE>.lock` (with a `<DATA_FILE>.lock.takeover`
-  directory mutex while a stale lock is taken over) fails a second live process
-  fast with `store file <path> is already in use by process <pid> (one writer
-  only, ADR 0003)`; a lock left by a dead process is taken over.
+- One writer only: a lock at `<DATA_FILE>.lock` holds one line of JSON
+  `{ "pid": <pid>, "startedAt": <ms> }` (the owner's process start time), so a
+  pid later recycled by another process is not mistaken for a live owner;
+  legacy plain-pid locks are still read. Takeover of a stale lock is
+  single-winner through a `<DATA_FILE>.lock.takeover` directory mutex. A second
+  live process fails fast with `store file <path> is already in use by process
+  <pid> (one writer only, ADR 0003)`; a lock left by a dead process is taken
+  over.
 - What survives a restart: characters, hashed sessions (SHA-256 of the token,
   never plaintext) and id counters. What does not: rooms, groups, invites, chat,
   command logs, field creatures, and a player's hp/position (all room state).
@@ -199,29 +238,34 @@ from them). Logs rotate at a tick checkpoint past their event or byte bound
 (defaults: 1,000,000 events or 8 MiB; `base`: tick, spawn slot, player and
 enemy states), so memory stays bounded and a rotated segment still replays
 exactly from its checkpoint; malformed segments (out-of-order or future events)
-are refused. A log carries `LOG_VERSION = 6` and `SIM_TAG = mmorpg-room-sim-<SIM_VERSION>`,
-and replay refuses a log from another simulation version.
-`src/canonical.ts` hashes snapshots with sorted keys, sorted player ids and
-sorted enemy ids (every broadcast field, enemy `maxHp` included), so a
-divergence cannot hide behind Map iteration order. `test/replay.test.ts` asserts
-every broadcast snapshot and the final state match the replay.
+are refused. A log carries `LOG_VERSION = 6` and `SIM_TAG = mmorpg-room-sim-<SIM_VERSION>`
+(`SIM_VERSION = 14`), and replay refuses a log from another simulation version.
+`src/canonical.ts` hashes a snapshot with sorted keys, sorted player ids and
+sorted enemy ids, over exactly `{ tick, players, enemies }` -- every field of
+each player and enemy, enemy `maxHp` and telegraphed `strike` included. The
+message envelope (`v`, `t`) and the per-recipient `ack` map are not hashed, so
+every recipient of the same snapshot gets the same hash; a divergence cannot
+hide behind Map iteration order. `test/replay.test.ts` asserts every broadcast
+snapshot and the final state match the replay.
 
 ## Run
 
 ```bash
 npm install                 # from the repository root
-npm run dev:server          # ws://localhost:8787 (tsx watch: restarts on change)
-PORT=9000 npm run dev:server
+npm run dev:server          # ws://127.0.0.1:8787 (tsx watch: restarts on change)
+PORT=9000 HOST=0.0.0.0 npm run dev:server
 ```
 
-Environment: `PORT` (default 8787), `ALLOWED_ORIGINS` (comma-separated exact
-origins; defaults to this server's own localhost origins and Vite's dev origin),
-`DATA_FILE` (SQLite path for the durable store; unset means in-memory; a
-relative path resolves under `apps/server` when run through the npm scripts),
-`HUB_BOTS` (companion bots in the hub, default 2, 0 disables),
-`MAX_CONNECTIONS` (default 256), `MAX_CONNECTIONS_PER_IP` (default 8),
-`MAX_MESSAGES_PER_SECOND` (per socket, default 120, before parsing),
-`TRUST_PROXY` (default 0: trusted reverse-proxy hops) and
+Environment: `HOST` (bind address, default `127.0.0.1`), `PORT` (default 8787),
+`ALLOWED_ORIGINS` (comma-separated exact origins; defaults to this server's own
+localhost origins and Vite's dev origin),
+`DATA_FILE` (SQLite path for the durable store, e.g. `data/world.db`; unset
+means in-memory; a relative path resolves under `apps/server` when run through
+the npm scripts), `SESSION_TTL_MS` (sliding idle session lifetime, default
+`1800000` = 30 minutes), `HUB_BOTS` (companion bots in the hub, default 2,
+0 disables), `MAX_CONNECTIONS` (default 256), `MAX_CONNECTIONS_PER_IP`
+(default 8), `MAX_MESSAGES_PER_SECOND` (per socket, default 120, before
+parsing), `TRUST_PROXY` (default 0: trusted reverse-proxy hops) and
 `MAX_SESSION_AGE_MS` (absolute session lifetime, default 30 days; enforced at
 hello and in the sweep, rotation preserves the original age). Behind the proxy
 set `TRUST_PROXY=1` for a single Caddy/nginx hop, otherwise every player shares
@@ -240,9 +284,10 @@ npm start --workspace @far-beyond-the-sun/server
 - `npm start` runs the TypeScript sources through `tsx`, deliberately a
   production dependency: the workspace packages export `.ts` sources, so there
   is no compiled artifact to run yet. A `dist` build is future work.
-- The server speaks plain `ws://` (and `GET /health`) on one port and has no
-  TLS. A deployed HTTPS client may only open `wss://`, so terminate TLS in
-  front of it with a proxy that forwards the WebSocket upgrade, e.g. Caddy:
+- The server speaks plain `ws://`, `GET`/`HEAD /health` and `GET`/`HEAD /ready`
+  on one port and has no TLS. A deployed HTTPS client may only open `wss://`,
+  so terminate TLS in front of it with a proxy that forwards the WebSocket
+  upgrade, e.g. Caddy:
   `game.example.com { reverse_proxy 127.0.0.1:8787 }`. Set `TRUST_PROXY` to
   the number of proxies in front (1 for the example).
 - `ALLOWED_ORIGINS` lists **exact** origins, comma-separated. For the
@@ -268,8 +313,11 @@ npm run test:replay -w @far-beyond-the-sun/server
 ## Bench
 
 `npm run bench -w @far-beyond-the-sun/server` drives 16 real WebSocket players
-across the hub (8) and the field (8) and reports the p99 step time
-against the slice's 8 ms budget, as CPU time (the tick's own work) and wall time
-(which a loaded machine inflates). `LOAD_WARMUP_MS` and `LOAD_MEASURE_MS` tune
-the window. The recorded numbers live in
+across the hub (8) and the field (8) and reports the p99 step time against the
+slice's 8 ms budget, as CPU time (the tick's own work) and wall time (which a
+loaded machine inflates). The p99 gate is platform-aware: on `win32` it gates
+on p99 wall time because `process.cpuUsage()` is quantised to roughly the
+15.6 ms system clock tick there (the CPU numbers are still printed for
+reference); on other platforms it gates on p99 CPU time. `LOAD_WARMUP_MS` and
+`LOAD_MEASURE_MS` tune the window. The recorded numbers live in
 [`docs/concepts/far-beyond-the-sun-report.md`](../../docs/concepts/far-beyond-the-sun-report.md).

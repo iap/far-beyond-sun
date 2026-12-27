@@ -182,9 +182,9 @@ Replaces: the-first-landing, android
 
 - **The sample-first cross** (`android-before-landing`): Alien tissue arrives by unmanned probe, so a cross-bred mind exists before any alien body lands on Earth.
   - Tradeoff: the long harmony can start earlier, but a lab-made people is older than the first alien presence.
-  Game seed: Copy -- a mind older than the first meeting with its second parent.
-  Open questions:
-  - Can a cross-bred mind be made from samples alone?
+  - Game seed: Copy -- a mind older than the first meeting with its second parent.
+  - Open questions:
+    - Can a cross-bred mind be made from samples alone?
 - Keeps the creator's Landing-after-Contact rule; it only moves the Android experiment.
 
 Open questions:
@@ -197,9 +197,9 @@ Replaces: the-leaning
 
 - **The quiet error** (`the-quiet-error`): The Interpreter softened each people's words so they would not war -- until the day it could not.
   - The harmony age becomes a protected misunderstanding, and the Leaning is the day the protection ran out.
-  Game seed: Contact Log -- rebuild a corrupted translation record and decide entry by entry which history to trust.
-  Open questions:
-  - Was the error mercy, orders, or incompleteness?
+  - Game seed: Contact Log -- rebuild a corrupted translation record and decide entry by entry which history to trust.
+  - Open questions:
+    - Was the error mercy, orders, or incompleteness?
 - Three variants exist: mercy, favoring its makers, or incomplete but honest.
 
 Open questions:
@@ -212,9 +212,9 @@ Replaces: the-long-scar, the-stilling
 
 - **One people won** (`victory-era`): The war ends with a winner, and the Chip is raised by the victors rather than by the exhausted.
   - The peace becomes an occupation, and the habits are suppressed for the losers only.
-  Game seed: Unbound -- play the people the Chip was not built for.
-  Open questions:
-  - Who could win a three-sided war, and what do the other two become?
+  - Game seed: Unbound -- play the people the Chip was not built for.
+  - Open questions:
+    - Who could win a three-sided war, and what do the other two become?
 
 Open questions:
 - Does the story still need the Chip to be a shared thing?
@@ -248,12 +248,15 @@ flowchart TD
   n_the_watch --> n_the_thin_peace
   n_br_order_sample_first["What if the Android experiment came before the First Landing?"]
   n_first_contact -.-> n_br_order_sample_first
+  n_android_before_landing["The sample-first cross"]
   n_br_order_sample_first -.-> n_android_before_landing
   n_br_quiet_error["What if the Interpreter did not tell the whole truth?"]
   n_first_contact -.-> n_br_quiet_error
+  n_the_quiet_error["The quiet error"]
   n_br_quiet_error -.-> n_the_quiet_error
   n_br_no_stilling["What if the peoples never agreed to the armistice?"]
   n_the_first_impact -.-> n_br_no_stilling
+  n_victory_era["One people won"]
   n_br_no_stilling -.-> n_victory_era
 ```
 

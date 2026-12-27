@@ -1,5 +1,9 @@
 # Character record sheets
 
+This file is the documented exception to the world-docs rule in
+[`docs/README.md`](../../README.md): it describes a generated artifact and its
+generator, because the character records live under `docs/world/characters/`.
+
 A character is one record, and the sheet is generated from it. Nothing on a
 sheet is typed by hand, so a labelled number is the same number the skeleton
 draws.
@@ -36,7 +40,7 @@ form:
   "screen": {
     "id": "c_1", "side": "blue", "level": 1, "xp": 0, "items": [],
     "stats": { "hp": 100, "damage": 25, "speed": 220 },
-    "acceptance": { "silhouette": "pass", "camera": "pass", "lod": "n/a", "reviewer": "<you>" }
+    "acceptance": { "silhouette": "pass", "camera": "pass", "lod": "n/a", "reviewer": "iap" }
   }
 }
 ```
@@ -58,8 +62,7 @@ and refuses to render if one of them fails.
 
 `print.body.heightM` is the single anchor every drawn dimension derives from,
 at 300 px per meter. The hero panel fits figures up to 1.86 m; the generator
-refuses rather than clipping. `gender` is a width preset over the same
-landmarks, so the vertical dimensions do not move.
+refuses rather than clipping.
 
 The `.png` files beside the SVGs are local previews rendered for review; they
 are not checked by `--check` and can be deleted.
@@ -100,11 +103,13 @@ The conventions the generator enforces, so a new sheet needs no redesign:
   `MIN_TYPE` (14 px).
 - **Forms:** human, android and alien share one skeleton; `FORM_SCALE`
   narrows the non-human widths, it does not change the layout.
-- **Document identity:** `DOC / REV` is `FBS-CHR-<slug number> / <revision>`,
-  where the revision is the first six hex of SHA-256 over the canonical JSON of
-  the record's `print` layer plus the screen fields the sheet draws (`id`,
-  `side`, `level`, `items`, `acceptance`) -- not `screen.stats` or `xp` -- so
-  it changes exactly when what reaches paper changes.
+- **Document identity:** `DOC / REV` is `FBS-CHR-<4-digit> / <revision>`:
+  `docId` in `scripts/character-sheet.mjs` takes the numeric suffix of the
+  slug and pads it to four digits (slug `wanderer-01` -> `FBS-CHR-0001`). The
+  revision is the first six hex of SHA-256 over the canonical JSON of the
+  record's `print` layer plus the screen fields the sheet draws (`id`, `side`,
+  `level`, `items`, `acceptance`) -- not `screen.stats` or `xp` -- so it
+  changes exactly when what reaches paper changes.
 - **Validation:** besides determinism, derivation and panel checks, a test
   parses every committed SVG and asserts each label stays inside the canvas
   and no two labels overlap (rotated dimension text measured vertically),

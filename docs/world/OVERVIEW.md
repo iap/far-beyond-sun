@@ -44,7 +44,8 @@ inside it.
 - **Heat** - the cost of thinking faster than you can cool.
 - **Overclock** - winning a moment by spending your margin.
 
-See [GLOSSARY.md](GLOSSARY.md).
+See [GLOSSARY.md](GLOSSARY.md). The working vocabulary above belongs to this
+alternate draft and is not in the glossary, which follows STORY.md.
 
 ## Open questions
 

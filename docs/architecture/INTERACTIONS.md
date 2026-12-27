@@ -57,6 +57,7 @@ neither.
 | Block (push apart) | any -> any | yes | server step | n/a | body radii (player 16, enemy 18) | none | visible push |
 | Chat | player -> room | yes | server | n/a | same room | ephemeral (50 lines per room) | chat log |
 | Invite / group | player -> player | yes, hub only | server | target accepts | same room, group <= area capacity (8) | ephemeral | invite row, group roster |
+| Group enter / return | player -> group | yes: `enter` moves the whole group to the field; `return` moves the whole group back to the hub and dissolves it | server | n/a | same room, target room capacity | ephemeral | room change for every member |
 | Attack | player -> enemy | yes | server | n/a | 70 units, 30-tick cooldown | none | hp bar, hit flash |
 | Attack | player -> player | **no, silently dropped** | - | - | - | - | **none** |
 | Strike | enemy -> player | engine yes; **no hostile enemy content today** (the field's creatures are passive and never attack) | server | n/a | enemy range, telegraphed | none | telegraph ring, hp |
@@ -81,8 +82,13 @@ neither.
    silently (open cell below).
 5. NPCs are server-owned content actors: they never hold player state, and
    their behavior must be deterministic and replayable like an enemy's.
-6. Interaction state is ephemeral unless an ADR makes it durable. The only
-   durable effects today are character fields (xp, level, stats, items).
+6. Interaction state is ephemeral unless an ADR makes it durable. Under
+   [ADR 0003](../decisions/ADR-0003-persistence-boundary.md) the durable world
+   layer holds character fields (id, owning player id, name, archetype, level,
+   xp, items, stats), hashed sessions with their expiry and creation time, and
+   monotonic id counters; everything else (rooms, groups, invites, chat and
+   command logs) is ephemeral. Groups in particular are room state and are
+   never persisted, and their ids are in-memory only.
 7. Every new actor kind or verb ships with a replay test.
 
 ## Open cells (decide before code)

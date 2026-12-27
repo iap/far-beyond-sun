@@ -55,7 +55,7 @@ together, talk, form a group and enter the field, then come back changed.
 
 - Fights have win and lose; the world does not. The field area is a neutral
   place: its creatures are passive and only fight back once attacked.
-- A session is 15-40 minutes and ends when the player leaves; the character
+- A session is 30-40 minutes and ends when the player leaves; the character
   persists across sessions.
 - What a player can lose: consumables, position, standing. Never level,
   owned items or identity.
