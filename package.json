@@ -3,9 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "description": "Central world and game catalog for the Far Beyond the Sun universe",
+  "license": "MIT",
   "engines": {
-    "node": ">=24.0.0"
+    "node": "^24.0.0"
   },
+  "packageManager": "npm@11.12.1",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iap/far-beyond-sun.git"
+  },
+  "bugs": {
+    "url": "https://github.com/iap/far-beyond-sun/issues"
+  },
+  "homepage": "https://github.com/iap/far-beyond-sun#readme",
   "workspaces": [
     "engine",
     "platform/*",
@@ -15,7 +25,7 @@
     "dev": "npm run dev --workspace @far-beyond-the-sun/client",
     "dev:server": "npm run dev --workspace @far-beyond-the-sun/server",
     "build": "npm run build --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present && npm run test:timeline && npm run test:character-sheet",
+    "test": "npm run test --workspaces --if-present && npm run test:timeline && npm run test:character-sheet && npm run test:docs",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -26,7 +36,9 @@
     "character-sheet": "node scripts/character-sheet.mjs",
     "character-sheet:check": "node scripts/character-sheet.mjs --check",
     "test:character-sheet": "node --test scripts/character-sheet.test.mjs",
-    "check": "npm run typecheck && npm run build && npm test && npm run format:check && npm run timeline:check && node scripts/timeline.mjs render --check && npm run character-sheet:check"
+    "docs:check": "node scripts/check-docs.mjs",
+    "test:docs": "node --test scripts/check-docs.test.mjs",
+    "check": "npm run typecheck && npm run build && npm test && npm run format:check && npm run timeline:check && node scripts/timeline.mjs render --check && npm run character-sheet:check && npm run docs:check"
   },
   "devDependencies": {
     "prettier": "^3.10.3"

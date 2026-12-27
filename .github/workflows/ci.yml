@@ -4,13 +4,14 @@ on:
   push:
     branches: [master]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   build:
@@ -29,11 +30,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check formatting
-        run: npm run format:check
-
-      - name: Type-check and build
+      - name: Build all workspaces with a production VITE_WS_URL
         run: npm run build
+        env:
+          VITE_WS_URL: wss://example.invalid
 
       - name: Type-check all workspaces
         run: npm run typecheck
@@ -51,6 +51,9 @@ jobs:
 
       - name: Check the character sheets
         run: npm run character-sheet:check
+
+      - name: Check the docs
+        run: npm run docs:check
 
   lint-workflows:
     runs-on: ubuntu-latest

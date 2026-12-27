@@ -10,10 +10,12 @@
 
 <!-- The commands you actually ran, with their result. Never claim a check you did not run. -->
 
+- [ ] `npm run build`
+- [ ] `npm run check`
 - [ ] `npm test`
 - [ ] `npm run typecheck`
 - [ ] `npm run format:check`
-- [ ] artifact checks (timeline / character sheet) when docs changed
+- [ ] artifact checks (timeline / character sheet / docs) when docs changed
 
 ## Not verified / known limits
 

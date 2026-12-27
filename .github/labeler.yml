@@ -10,7 +10,9 @@ world:
 
 concept:
   - changed-files:
-      - any-glob-to-any-file: "docs/concepts/**"
+      - any-glob-to-any-file:
+          - "docs/concepts/**"
+          - "docs/reports/**"
 
 adr:
   - changed-files:
@@ -57,3 +59,7 @@ ci:
           - ".prettierignore"
           - ".gitignore"
           - ".gitattributes"
+          - "scripts/character-sheet.mjs"
+          - "scripts/character-sheet.test.mjs"
+          - "scripts/check-docs.mjs"
+          - "scripts/check-docs.test.mjs"
