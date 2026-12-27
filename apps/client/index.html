@@ -15,6 +15,11 @@
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss: https://api.opengame.gg; img-src 'self' data:; object-src 'none'; base-uri 'none'"
     />
     <title>Far Beyond the Sun</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23050a12'/%3E%3Ccircle cx='16' cy='16' r='9' fill='%23facc15'/%3E%3C/svg%3E"
+    />
+    <meta name="theme-color" content="#050a12" />
     <style>
       :root {
         /* One HUD unit: everything scales from it, nothing from raw viewport width. */
@@ -132,6 +137,13 @@
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      /* Touch Pause button: shown only on coarse pointers / small screens. */
+      #pause-button {
+        display: none;
+        pointer-events: auto;
+        min-height: 44px;
+        padding: calc(var(--u) * 0.35) calc(var(--u) * 0.6);
+      }
       #hp {
         position: fixed;
         left: 50%;
@@ -245,7 +257,7 @@
       }
       #chat-log .from {
         color: var(--accent);
-        margin-right: 6px;
+        margin-right: 0;
       }
       #chat-log li[data-self="true"] {
         color: var(--accent);
@@ -328,6 +340,74 @@
         text-align: center;
         pointer-events: none;
       }
+      #notice {
+        position: fixed;
+        left: 50%;
+        transform: translateX(-50%);
+        bottom: calc(120px + env(safe-area-inset-bottom));
+        z-index: 25;
+        max-width: min(520px, calc(100vw - 24px));
+        margin: 0;
+        padding: calc(var(--u) * 0.5) calc(var(--u) * 0.8);
+        background: var(--surface);
+        border: 1px solid var(--accent);
+        border-radius: 8px;
+        color: var(--fg);
+        text-align: center;
+        pointer-events: none;
+      }
+      #notice[data-tone="error"] {
+        background: #2a0d0d;
+        border-color: var(--danger);
+        color: #fecaca;
+      }
+      #webgl-note {
+        position: fixed;
+        left: 50%;
+        transform: translateX(-50%);
+        top: calc(12px + env(safe-area-inset-top));
+        z-index: 22;
+        max-width: min(520px, calc(100vw - 24px));
+        margin: 0;
+        padding: calc(var(--u) * 0.5) calc(var(--u) * 0.8);
+        background: #3a2a05;
+        border: 1px solid var(--warn);
+        border-radius: 8px;
+        color: #fde68a;
+        text-align: center;
+        pointer-events: none;
+      }
+      .noscript {
+        position: fixed;
+        inset: 0;
+        z-index: 40;
+        display: grid;
+        place-items: center;
+        margin: 0;
+        padding: 24px;
+        background: var(--bg);
+        color: var(--fg);
+        text-align: center;
+      }
+      @media (pointer: coarse), (max-width: 480px) {
+        #hud > #pause-button {
+          display: inline-flex;
+          align-items: center;
+        }
+        #hud span {
+          max-width: 32vw;
+        }
+        /* 390px-wide phones: lift the hp bar above the bottom action bar. */
+        #hp {
+          bottom: calc(68px + env(safe-area-inset-bottom));
+          width: min(320px, calc(100vw - 24px));
+        }
+        /* >= 16px stops iOS from auto-zooming the page on input focus. */
+        #chat-input,
+        #chat-form button {
+          font-size: 16px;
+        }
+      }
       @media (prefers-reduced-motion: reduce) {
         * {
           transition: none !important;
@@ -337,23 +417,27 @@
     </style>
   </head>
   <body>
+    <noscript><p class="noscript">Far Beyond the Sun needs JavaScript to run.</p></noscript>
     <canvas id="view" role="img" aria-label="Game world" aria-describedby="controls-hint"></canvas>
     <p id="session-banner" role="alert" hidden>This character is open in another tab. Reload this page to play here again.</p>
+    <p id="webgl-note" role="alert" hidden>3D view unavailable (WebGL2 required). Chat and connection still work.</p>
+    <p id="notice" role="status" aria-live="polite" aria-atomic="true" hidden></p>
 
     <section id="title">
       <h1>Far Beyond the Sun</h1>
       <button id="play" disabled>Enter</button>
       <button id="retry" hidden>Retry</button>
       <p id="title-status" role="status">connecting…</p>
-      <p class="controls-hint">WASD / arrows / gamepad / drag to move · Click or hold to attack · P pauses · Wheel zooms</p>
+      <p class="controls-hint">WASD / arrows / gamepad / drag to move · F / click or hold to attack · P pauses · Wheel zooms</p>
     </section>
     <p id="controls-hint" class="visually-hidden">
-      Move with WASD, arrow keys, gamepad, or by dragging. Click or hold to attack. P pauses; the mouse wheel zooms.
+      Move with WASD, arrow keys, gamepad, or by dragging. Press F or click or hold to attack. P pauses; the mouse wheel zooms.
     </p>
 
     <header id="hud" hidden>
       <span id="who"></span>
       <span id="where"></span>
+      <button id="pause-button" type="button" aria-label="Pause">Pause</button>
     </header>
 
     <div id="hp" role="progressbar" aria-label="Health" aria-valuemin="0" hidden>
@@ -385,7 +469,7 @@
     <dialog id="pause" aria-label="Paused">
       <h2>Paused</h2>
       <p id="pause-detail" aria-live="polite">The world keeps running.</p>
-      <p class="controls-hint">Drag moves · Click or hold attacks · Enter opens chat · P resumes</p>
+      <p class="controls-hint">Drag moves · F or click attacks · Enter opens chat · P resumes</p>
       <button id="resume">Resume</button>
       <button id="hud-toggle">HUD: on</button>
     </dialog>

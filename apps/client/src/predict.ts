@@ -34,14 +34,18 @@ interface SentInput {
 
 /**
  * One integration segment, using the engine's own constants, normaliser and
- * clamps. A non-finite direction moves nothing (the engine rejects it; the
- * predictor must not produce NaN from it).
+ * clamps. A non-finite direction or dt moves nothing (the engine rejects it;
+ * the predictor must not produce NaN from it).
  */
 export function integrate(pos: Position, dx: number, dy: number, dtSeconds: number): Position {
   const clamp = (v: number) => Math.min(Math.max(v, PLAYER_RADIUS), ARENA - PLAYER_RADIUS);
   const dir = normalizeDirection(dx, dy);
   if (!dir) return { x: clamp(pos.x), y: clamp(pos.y) };
-  return { x: clamp(pos.x + dir.x * SPEED * dtSeconds), y: clamp(pos.y + dir.y * SPEED * dtSeconds) };
+  // A non-finite or negative dt must never poison the position: treat it as
+  // no movement instead of multiplying by NaN/Infinity.
+  const dt = Number.isFinite(dtSeconds) ? Math.max(0, dtSeconds) : 0;
+  if (dt === 0) return { x: clamp(pos.x), y: clamp(pos.y) };
+  return { x: clamp(pos.x + dir.x * SPEED * dt), y: clamp(pos.y + dir.y * SPEED * dt) };
 }
 
 /**
@@ -71,11 +75,12 @@ export interface PredictorStats {
 }
 
 /**
- * Nearest-rank percentile of `samples` (0-1), or undefined when empty. It
- * copies and sorts, so the caller's sample buffer is untouched.
+ * Nearest-rank percentile of `samples` (0-1), or undefined when empty or
+ * when the percentile itself is not a finite number. It copies and sorts, so
+ * the caller's sample buffer is untouched.
  */
 export function percentile(samples: readonly number[], p: number): number | undefined {
-  if (samples.length === 0) return undefined;
+  if (samples.length === 0 || !Number.isFinite(p)) return undefined;
   const sorted = [...samples].sort((a, b) => a - b);
   const rank = Math.ceil(Math.min(Math.max(p, 0), 1) * sorted.length) - 1;
   return sorted[Math.min(Math.max(rank, 0), sorted.length - 1)];
@@ -83,6 +88,9 @@ export function percentile(samples: readonly number[], p: number): number | unde
 
 /** Upper bound on one advance, so a backgrounded tab cannot teleport on return. */
 const MAX_ADVANCE_MS = 250;
+
+/** Upper bound on unacknowledged inputs kept for replay; the oldest are dropped first. */
+export const MAX_PENDING_INPUTS = 128;
 
 /**
  * A correction smaller than this many world units is a fraction of a body
@@ -147,6 +155,12 @@ export class LocalPredictor {
       this.lastAdvance = at;
     }
     this.pending.push({ seq, dx, dy, at });
+    // Bound the replay buffer: a long-lived unacked stream (or a reconnect
+    // storm) must not grow it forever. Dropping the oldest keeps the newest
+    // inputs, the ones still in flight.
+    if (this.pending.length > MAX_PENDING_INPUTS) {
+      this.pending.splice(0, this.pending.length - MAX_PENDING_INPUTS);
+    }
     this.dir = { dx, dy };
   }
 
@@ -219,7 +233,9 @@ export class LocalPredictor {
       if (correction > ROLLBACK_EPSILON) this.rollbacks++;
     }
     this.predicted = pos;
-    this.lastAdvance = receivedAt;
+    // Monotonic like advanceTo(): a reconciliation timestamp older than the
+    // last advanced frame must not rewind the clock.
+    this.lastAdvance = this.lastAdvance === undefined ? receivedAt : Math.max(this.lastAdvance, receivedAt);
     if (before && expected) {
       // Same-time comparison (the `expected` position above): comparing to
       // the last drawn frame would count ordinary forward motion since that
@@ -250,16 +266,23 @@ export class LocalPredictor {
    * stay pending, so reconciliation still replays what the server may ack.
    */
   stop(at: number): void {
+    if (!Number.isFinite(at)) {
+      this.dir = { dx: 0, dy: 0 };
+      return;
+    }
     if (this.predicted && this.lastAdvance !== undefined && at > this.lastAdvance) {
       const dtMs = Math.min(at - this.lastAdvance, MAX_ADVANCE_MS);
       this.predicted = integrate(this.predicted, this.dir.dx, this.dir.dy, dtMs / 1000);
     }
-    this.lastAdvance = at;
+    // lastAdvance is monotonic: a stale timestamp must not rewind it.
+    if (this.lastAdvance === undefined || at > this.lastAdvance) this.lastAdvance = at;
     this.dir = { dx: 0, dy: 0 };
   }
 
   /** Advance the prediction to `now`, integrating the latest sent direction. */
   advance(now: number): Position | undefined {
+    // A non-finite clock reading is not a frame: no counters, no state change.
+    if (!Number.isFinite(now)) return this.predicted;
     // Frames count only with a prediction to advance: title/connecting
     // frames before the first snapshot have no hero to roll back, and
     // counting them would dilute the rollback share (kill criterion 2).
@@ -278,8 +301,15 @@ export class LocalPredictor {
    */
   private advanceTo(now: number): Position | undefined {
     if (!this.predicted) return undefined;
-    if (this.lastAdvance === undefined) this.lastAdvance = now;
-    const dtMs = Math.min(Math.max(0, now - this.lastAdvance), MAX_ADVANCE_MS);
+    if (!Number.isFinite(now)) return this.predicted; // no-op on a bad clock reading
+    if (this.lastAdvance === undefined) {
+      this.lastAdvance = now;
+      return this.predicted;
+    }
+    // Never rewind the clock: a frame stamp earlier than the last one must
+    // not re-integrate the same interval on the next in-order frame.
+    if (now <= this.lastAdvance) return this.predicted;
+    const dtMs = Math.min(now - this.lastAdvance, MAX_ADVANCE_MS);
     this.lastAdvance = now;
     this.predicted = integrate(this.predicted, this.dir.dx, this.dir.dy, dtMs / 1000);
     return this.predicted;

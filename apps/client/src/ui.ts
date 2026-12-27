@@ -17,6 +17,8 @@ export interface UiIntents {
   chat(text: string): void;
   resume(): void;
   toggleHud(): void;
+  /** The touch Pause button: same toggle as the P key. */
+  pause(): void;
 }
 
 export type Screen = "title" | "hub" | "area";
@@ -88,6 +90,41 @@ export const NON_RETRYABLE_ERROR_CODES: readonly string[] = ["session_replaced",
 /** The note under "Paused" when the host has not paused us. */
 export const PAUSE_DETAIL = "The world keeps running.";
 
+/** How long a #notice explanation stays up before auto-hiding. */
+export const NOTICE_MS = 4000;
+
+export type NoticeTone = "info" | "error";
+
+/**
+ * Human-readable explanation for a server `error` frame. The code stays in
+ * onStatus for classification; this is what the player actually reads.
+ * `message` is the server's own text (used where it is the useful detail).
+ */
+export function serverErrorText(code: string, message: string, context: { onTitle: boolean; inHub: boolean } = { onTitle: false, inHub: false }): string {
+  switch (code) {
+    case "room_full":
+      // On the title the hub itself is full and the client keeps retrying;
+      // in the hub the server message names the room that refused you.
+      if (context.onTitle) return "The hub is full - waiting for a seat…";
+      return message || "The world is full - waiting for a seat…";
+    case "origin":
+      return "This site address is not allowed (set ALLOWED_ORIGINS on the server).";
+    case "version":
+      return "Client and server versions differ - reload the page.";
+    case "invalid_token":
+    case "token_expired":
+      return "Your session expired - starting a new character.";
+    case "server_outdated":
+      return "The server is outdated - update it and retry.";
+    case "bad_input":
+      return message || `Connection error (${code}) - retrying…`;
+    case "session_replaced":
+      return "This character is open in another tab.";
+    default:
+      return `Connection error (${code}) - retrying…`;
+  }
+}
+
 /** The error code in a status line (`error: <code>`), or undefined for any other text. */
 export function errorCode(text: string): string | undefined {
   if (!text.startsWith("error:")) return undefined;
@@ -141,6 +178,8 @@ export class Ui {
   private readonly pause = qs<HTMLDialogElement>("#pause");
   private readonly pauseDetail = qs<HTMLElement>("#pause-detail");
   private readonly sessionBanner = qs<HTMLElement>("#session-banner");
+  private readonly notice = qs<HTMLElement>("#notice");
+  private readonly webglNote = qs<HTMLElement>("#webgl-note");
   private readonly debug = qs<HTMLElement>("#debug");
   private readonly chat = qs<HTMLElement>("#chat");
   private readonly chatLog = qs<HTMLOListElement>("#chat-log");
@@ -150,9 +189,13 @@ export class Ui {
   private screen: Screen = "title";
   private hudVisible = loadHudSetting();
   private lastTitle = "";
+  private lastTitleDisplay = "";
   private lastWhere = "";
+  private lastWho = "";
+  private lastHpKey = "";
   private pauseLocked = false;
   private xpTimer?: ReturnType<typeof setTimeout>;
+  private noticeTimer?: ReturnType<typeof setTimeout>;
 
   /** Every DOM listener this Ui owns; dispose aborts them all at once. */
   private readonly listeners = new AbortController();
@@ -172,6 +215,20 @@ export class Ui {
     qs<HTMLButtonElement>("#leave-area").addEventListener("click", () => this.intents.returnToHub(), { signal });
     qs<HTMLButtonElement>("#resume").addEventListener("click", () => this.intents.resume(), { signal });
     qs<HTMLButtonElement>("#hud-toggle").addEventListener("click", () => this.intents.toggleHud(), { signal });
+    qs<HTMLButtonElement>("#pause-button").addEventListener("click", () => this.intents.pause(), { signal });
+    // One delegated listener for the invite list: rebuilding it on every room
+    // update must not attach a fresh listener per button every time.
+    this.invites.addEventListener(
+      "click",
+      (event) => {
+        const button = (event as { target?: { dataset?: Record<string, string> } }).target;
+        const from = button?.dataset?.from;
+        if (!from) return;
+        if (button.dataset?.action === "accept") this.intents.accept(from);
+        else if (button.dataset?.action === "decline") this.intents.decline(from);
+      },
+      { signal },
+    );
     this.chatForm.addEventListener(
       "submit",
       (event) => {
@@ -210,12 +267,18 @@ export class Ui {
     );
     this.pauseDetail.textContent = PAUSE_DETAIL;
     this.sessionBanner.hidden = true;
+    this.notice.hidden = true;
+    this.webglNote.hidden = true;
     this.applyHud();
   }
 
   /** Stop listening (hot reload, teardown): an aborted listener is removed by the browser. */
   dispose(): void {
     this.listeners.abort();
+    if (this.xpTimer !== undefined) clearTimeout(this.xpTimer);
+    this.xpTimer = undefined;
+    if (this.noticeTimer !== undefined) clearTimeout(this.noticeTimer);
+    this.noticeTimer = undefined;
   }
 
   /** One chat line from the field: trimmed, cleared, and keyboard handed back. */
@@ -227,11 +290,16 @@ export class Ui {
     this.chatInput.blur(); // hand the keyboard back to movement
   }
 
-  /** Connection status under the title; Play lights up once the world answers. */
-  setTitleStatus(text: string, canEnter: boolean): void {
-    if (text !== this.lastTitle) {
-      this.titleStatus.textContent = text;
+  /**
+   * Connection status under the title; Play lights up once the world answers.
+   * `display` lets the caller show a friendly explanation while `text` stays
+   * the raw status the gate classifies (so error codes are never shown raw).
+   */
+  setTitleStatus(text: string, canEnter: boolean, display: string = text): void {
+    if (text !== this.lastTitle || display !== this.lastTitleDisplay) {
+      this.titleStatus.textContent = display;
       this.lastTitle = text;
+      this.lastTitleDisplay = display;
       // Retry appears only for fatal states a reload may fix (not session_replaced).
       this.retryButton.hidden = !isRetryableStatus(text);
     }
@@ -257,12 +325,15 @@ export class Ui {
     this.invites.hidden = screen !== "hub" || !this.hudVisible || this.invites.childElementCount === 0;
     this.hud.hidden = screen === "title" || !this.hudVisible;
     this.chat.hidden = screen === "title" || !this.hudVisible;
-    if (screen !== "area") this.hp.hidden = true;
-    else if (this.hudVisible) this.setHpText(this.hpText.textContent ?? "");
+    if (screen !== "area" || !this.hudVisible) this.hp.hidden = true;
+    else this.setHpText(this.hpText.textContent ?? "");
   }
 
   setIdentity(who: string, place: string): void {
-    this.who.textContent = who;
+    if (who !== this.lastWho) {
+      this.who.textContent = who;
+      this.lastWho = who;
+    }
     if (place !== this.lastWhere) {
       this.where.textContent = place;
       this.lastWhere = place;
@@ -276,6 +347,11 @@ export class Ui {
       return;
     }
     this.hp.hidden = false;
+    // Snapshots arrive at 20 Hz: skip every DOM write when the numbers did
+    // not change, so the HUD only touches the page on an actual hp change.
+    const key = `${hp.hp}/${hp.maxHp}`;
+    if (key === this.lastHpKey) return;
+    this.lastHpKey = key;
     const fraction = hp.maxHp > 0 ? Math.min(Math.max(hp.hp / hp.maxHp, 0), 1) : 0;
     this.hpFill.style.width = `${fraction * 100}%`;
     this.hpFill.style.background = fraction > 0.5 ? "var(--good)" : fraction > 0.25 ? "var(--warn)" : "var(--danger)";
@@ -315,11 +391,13 @@ export class Ui {
         const accept = document.createElement("button");
         accept.textContent = "Accept";
         accept.setAttribute("aria-label", `Accept invite from ${invite.from}`);
-        accept.addEventListener("click", () => this.intents.accept(invite.from), { signal: this.listeners.signal });
+        accept.dataset.action = "accept";
+        accept.dataset.from = invite.from;
         const decline = document.createElement("button");
         decline.textContent = "Decline";
         decline.setAttribute("aria-label", `Decline invite from ${invite.from}`);
-        decline.addEventListener("click", () => this.intents.decline(invite.from), { signal: this.listeners.signal });
+        decline.dataset.action = "decline";
+        decline.dataset.from = invite.from;
         row.append(label, accept, decline);
         return row;
       }),
@@ -334,7 +412,9 @@ export class Ui {
     if (message.from === me) row.dataset.self = "true";
     const author = document.createElement("span");
     author.className = "from";
-    author.textContent = chatAuthor(message.from, me);
+    // The separator is part of the author span so a line reads
+    // "name: message" without a third node, and the CSS keeps the gap.
+    author.textContent = `${chatAuthor(message.from, me)}: `;
     const text = document.createElement("span");
     text.textContent = message.text; // never innerHTML: chat is untrusted input
     row.append(author, text);
@@ -368,6 +448,31 @@ export class Ui {
     this.xpTimer = setTimeout(() => {
       this.xpToast.hidden = true;
     }, 1500);
+  }
+
+  /** A human-readable notice (server errors, connection trouble), auto-hiding after a few seconds. */
+  showNotice(text: string, tone: NoticeTone = "info"): void {
+    this.notice.textContent = text;
+    this.notice.dataset.tone = tone;
+    this.notice.hidden = false;
+    if (this.noticeTimer !== undefined) clearTimeout(this.noticeTimer);
+    this.noticeTimer = setTimeout(() => {
+      this.notice.hidden = true;
+      this.noticeTimer = undefined;
+    }, NOTICE_MS);
+  }
+
+  /** Hide a notice now (welcome clears a stale connection explanation). */
+  clearNotice(): void {
+    if (this.noticeTimer !== undefined) clearTimeout(this.noticeTimer);
+    this.noticeTimer = undefined;
+    this.notice.hidden = true;
+    this.notice.textContent = "";
+  }
+
+  /** Show or hide the WebGL-failure note (the 2D chat/connection still works). */
+  setWebglUnavailable(unavailable: boolean): void {
+    this.webglNote.hidden = !unavailable;
   }
 
   /** The duplicate-tab notice: this character was claimed by another tab. */

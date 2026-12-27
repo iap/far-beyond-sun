@@ -147,8 +147,17 @@ export interface RoomClientHandlers {
   /** Optional: a headless client may have no chat surface to deliver lines to. */
   onChat?(message: ChatMessage): void;
   onXp?(award: XpAward): void;
+  /**
+   * Optional: a server `error` frame, with its human message, so the UI can
+   * explain the failure instead of showing the raw code. onStatus still
+   * receives `error: <code>` for the existing classification and gating.
+   */
+  onServerError?(code: string, message: string): void;
   onStatus(status: string): void;
 }
+
+/** How long the client waits for a welcome after a socket opens before retrying. */
+export const HELLO_TIMEOUT_MS = 10_000;
 
 /**
  * Error codes that invalidate the stored token: clear it so the next hello
@@ -185,27 +194,68 @@ export class RoomClient {
   /** Grows while the server stays unreachable, so a full room is not hammered once a second. */
   private retryDelay = 1000;
   private retryTimer?: ReturnType<typeof setTimeout>;
+  /** Client-side hello timeout for the current socket; cleared on welcome/close/stop. */
+  private welcomeTimer?: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly url: string,
     private readonly handlers: RoomClientHandlers,
   ) {}
 
+  private clearWelcomeTimer(): void {
+    if (this.welcomeTimer !== undefined) {
+      clearTimeout(this.welcomeTimer);
+      this.welcomeTimer = undefined;
+    }
+  }
+
+  private scheduleRetry(): void {
+    if (this.stopped || !this.canRetry) return;
+    if (this.retryTimer !== undefined) clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.connect();
+    }, this.retryDelay);
+    this.retryDelay = Math.min(this.retryDelay * 2, 10_000);
+  }
+
   connect(): void {
     if (this.retryTimer !== undefined) {
       clearTimeout(this.retryTimer);
       this.retryTimer = undefined;
     }
+    this.clearWelcomeTimer();
+    // A new socket is unauthenticated until ITS welcome arrives: never send
+    // input on the strength of an earlier socket's handshake.
+    this.authed = false;
     this.canRetry = true;
     const previous = this.ws;
-    const ws = new WebSocket(this.url);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(this.url);
+    } catch {
+      // A blocked or malformed URL must not throw out of the connect call;
+      // report it and retry like any other transport failure.
+      this.handlers.onStatus("connection error");
+      this.scheduleRetry();
+      return;
+    }
     this.ws = ws;
-    previous?.close(); // superseded: its onclose sees a newer owner and stands down
+    previous?.close(); // superseded: its handlers see a newer owner and stand down
     ws.onopen = () => {
+      if (this.ws !== ws) return; // superseded before it opened
+      this.clearWelcomeTimer();
+      this.welcomeTimer = setTimeout(() => {
+        if (this.ws !== ws) return;
+        this.welcomeTimer = undefined;
+        this.handlers.onStatus("connection error");
+        ws.close(); // onclose schedules the existing retry
+      }, HELLO_TIMEOUT_MS);
       const token = readToken();
       ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello", token }));
     };
     ws.onmessage = (event) => {
+      if (this.ws !== ws) return; // late message from a superseded socket
       if (typeof event.data !== "string") {
         this.handlers.onStatus("bad message from server");
         return;
@@ -217,22 +267,26 @@ export class RoomClient {
         this.handlers.onStatus("bad message from server");
         return;
       }
-      this.handle(msg);
+      this.handle(msg, ws);
     };
-    ws.onerror = () => this.handlers.onStatus("connection error");
+    ws.onerror = () => {
+      if (this.ws !== ws) return;
+      this.handlers.onStatus("connection error");
+    };
     ws.onclose = () => {
       if (this.ws !== ws) return; // a newer socket owns the connection (and its auth)
+      this.clearWelcomeTimer();
       this.authed = false;
       if (!this.stopped && this.canRetry) {
         this.handlers.onStatus("reconnecting…");
-        this.retryTimer = setTimeout(() => this.connect(), this.retryDelay);
-        this.retryDelay = Math.min(this.retryDelay * 2, 10_000);
+        this.scheduleRetry();
       }
     };
   }
 
   stop(): void {
     this.stopped = true;
+    this.clearWelcomeTimer();
     if (this.retryTimer !== undefined) {
       clearTimeout(this.retryTimer);
       this.retryTimer = undefined;
@@ -288,7 +342,7 @@ export class RoomClient {
     this.handlers.onStatus("bad message from server");
   }
 
-  private handle(msg: ServerMessage): void {
+  private handle(msg: ServerMessage, ws: WebSocket): void {
     if (!isRecord(msg)) {
       this.badMessage(); // JSON null/array/scalar frames carry no version to read
       return;
@@ -296,7 +350,7 @@ export class RoomClient {
     if (typeof msg.v === "number" && msg.v !== PROTOCOL_VERSION) {
       this.canRetry = false;
       this.handlers.onStatus("protocol mismatch");
-      this.ws?.close();
+      ws.close(); // close the socket that sent the mismatched frame, not a newer one
       return;
     }
     if (msg.v !== PROTOCOL_VERSION) {
@@ -323,6 +377,7 @@ export class RoomClient {
         this.badMessage();
         return;
       }
+      this.clearWelcomeTimer();
       this.authed = true;
       this.retryDelay = 1000; // a working connection resets the backoff
       storeToken(session.token);
@@ -389,6 +444,9 @@ export class RoomClient {
         this.badMessage();
         return;
       }
+      // The friendly error surface hears first, so onStatus can explain the
+      // refusal while it still keeps the existing `error: <code>` contract.
+      this.handlers.onServerError?.(msg.code, typeof msg.message === "string" ? msg.message : "");
       this.handlers.onStatus(`error: ${msg.code}`);
       if (clearsToken(msg.code)) clearToken();
       // Retrying would steal the session back from the tab that owns it, or

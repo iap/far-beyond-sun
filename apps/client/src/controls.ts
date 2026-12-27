@@ -5,17 +5,18 @@
  * Skills 1-4 are reserved. The engine has one melee ability today, so the
  * intents exist and are tested, but nothing consumes them until abilities do.
  *
- * There is deliberately no attack intent: the field line dropped the Space
- * binding (Space activates a focused button, so an "attack" key steals clicks
- * from the HUD), and attack is the held pointer button, polled by main.ts on
- * the server's cooldown. This map owns the remaining discrete desktop
- * actions: zoom and pause.
+ * Attack is bound to F (in addition to the held pointer button and gamepad A)
+ * so a desktop player can strike without the mouse. It is intentionally not
+ * Space: Space activates a focused button, so an "attack" key there steals
+ * clicks from the HUD. This map owns the discrete desktop actions: attack,
+ * zoom and pause.
  */
 
-export type GameIntent = "skill1" | "skill2" | "skill3" | "skill4" | "zoomIn" | "zoomOut" | "pause";
+export type GameIntent = "attack" | "skill1" | "skill2" | "skill3" | "skill4" | "zoomIn" | "zoomOut" | "pause";
 
 /** Lower-case `KeyboardEvent.key` -> intent. */
 const KEYMAP: Readonly<Record<string, GameIntent>> = {
+  f: "attack",
   "1": "skill1",
   "2": "skill2",
   "3": "skill3",
@@ -26,10 +27,61 @@ const KEYMAP: Readonly<Record<string, GameIntent>> = {
   p: "pause",
 };
 
+/**
+ * Physical `KeyboardEvent.code` -> the key token KEYMAP uses. Movement and
+ * game keys read the physical key first so an AZERTY layout does not turn W
+ * into Z; the logical key remains the fallback for synthetic events (tests,
+ * virtual keyboards) that carry no usable code.
+ */
+const CODE_KEYS: Readonly<Record<string, string>> = {
+  KeyF: "f",
+  KeyP: "p",
+  Digit1: "1",
+  Digit2: "2",
+  Digit3: "3",
+  Digit4: "4",
+  Equal: "+",
+  NumpadAdd: "+",
+  Minus: "-",
+  NumpadSubtract: "-",
+};
+
+/** A key event with the fields the bindings read (structural, so tests need no DOM). */
+export interface KeyLike {
+  key: string;
+  code?: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+}
+
+/** True when an OS/browser modifier is held: shortcuts (Ctrl+P, Ctrl+Arrow) must not play the game. */
+export function isModifiedKey(event: Pick<KeyLike, "ctrlKey" | "metaKey" | "altKey">): boolean {
+  return event.ctrlKey === true || event.metaKey === true || event.altKey === true;
+}
+
+/** The logical key token for an event: physical `code` first, then `key`. */
+export function keyToken(event: Pick<KeyLike, "key" | "code">): string | undefined {
+  if (typeof event.code === "string" && Object.hasOwn(CODE_KEYS, event.code)) return CODE_KEYS[event.code];
+  if (typeof event.key === "string" && event.key.length > 0) return event.key.toLowerCase();
+  return undefined;
+}
+
 /** The intent a key means, or undefined. Own keys only: "__proto__" is not a binding. */
 export function intentFor(key: string): GameIntent | undefined {
   const k = key.toLowerCase();
   return Object.hasOwn(KEYMAP, k) ? KEYMAP[k] : undefined;
+}
+
+/**
+ * The intent a keyboard event means. Uses the physical key when known (so
+ * layouts and modifiers behave), falls back to `event.key`, and ignores any
+ * event with Ctrl/Meta/Alt held so browser shortcuts stay browser shortcuts.
+ */
+export function intentForEvent(event: KeyLike): GameIntent | undefined {
+  if (isModifiedKey(event)) return undefined;
+  const token = keyToken(event);
+  return token === undefined ? undefined : intentFor(token);
 }
 
 export const ZOOM_MIN = 0.6;

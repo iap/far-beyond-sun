@@ -1,13 +1,15 @@
 import { createPlatform } from "@far-beyond-the-sun/opengame";
 import { ATTACK_COOLDOWN_TICKS, ATTACK_RANGE, TICK_HZ, type RoomInfo } from "@far-beyond-the-sun/engine";
+import { createAudio } from "./audio";
 import { RoomClient, type RoomSnapshot } from "./net";
 import { LocalPredictor, percentile } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
-import { Ui, PAUSE_DETAIL, isDisconnectStatus } from "./ui";
-import { intentFor, isTextEntry, inputAllowed, nextZoom } from "./controls";
+import { Ui, PAUSE_DETAIL, errorCode, isDisconnectStatus, serverErrorText } from "./ui";
+import { intentForEvent, isTextEntry, inputAllowed, nextZoom } from "./controls";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
+const audio = createAudio();
 
 const platform = createPlatform();
 /** Every window/canvas listener this module adds; hot reload aborts them all. */
@@ -33,12 +35,16 @@ let characterName = "";
 let characterBaseName = "";
 let characterLevel = 0;
 let status = "";
+/** Friendly text for the current server error, kept while a full hub retries. */
+let lastErrorText = "";
 let room: RoomInfo | undefined;
 let entered = false;
 /** Another tab claimed this character: stop sending input and show the banner. */
 let sessionReplaced = false;
 /** The newest authoritative snapshot: attack targeting and the hp readout. */
 let last: RoomSnapshot | undefined;
+/** Last hp seen for the local player, to notice down/respawn transitions. */
+let lastPlayerHp: number | undefined;
 
 // WebGL has no fallback in three (r187 is WebGL2-only): a construction
 // failure must degrade to a readable note with the network alive, never
@@ -70,7 +76,7 @@ if (!url) status = "misconfigured: VITE_WS_URL was not set at build time";
 
 const ui = new Ui({
   play: () => {
-    if (sessionReplaced) return;
+    if (sessionReplaced || webglFailed) return;
     entered = true;
     ui.enterGame();
     ui.setScreen(room?.kind === "area" ? "area" : "hub");
@@ -96,12 +102,36 @@ const ui = new Ui({
     lastSent = 0;
   },
   toggleHud: () => ui.toggleHud(),
+  pause: () => togglePause(),
 });
+
+if (webglFailed) ui.setWebglUnavailable(true);
+
+/** Play is only offered when the current socket is welcomed and the 3D view exists. */
+function canPlay(): boolean {
+  return client.authenticated && !webglFailed;
+}
+
+/** The title's identity line once the world has answered. */
+function titleLabel(): string {
+  const player = platform.player();
+  return player.signedIn ? `@${player.handle ?? player.id ?? "player"}` : "connected";
+}
+
+/**
+ * The title's visible status line. Error codes are mapped to a human sentence
+ * while the raw status stays in the UI gate (isFatalStatus/errorCode).
+ */
+function titleDisplay(text: string): string {
+  const code = errorCode(text);
+  if (!code) return text;
+  return lastErrorText || serverErrorText(code, "", { onTitle: !entered, inHub: room === undefined || room.kind === "hub" });
+}
 
 /** Recompute the two HUD fields from state; cheap no-ops when nothing changed. */
 function syncHud(): void {
   const place = room?.kind === "area" ? "The Field" : room ? "The Hub" : "connecting…";
-  ui.setIdentity(characterName || me || "", status ? `${place} · ${status}` : place);
+  ui.setIdentity(characterName || me || "", place);
 }
 
 const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
@@ -111,15 +141,17 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     characterLevel = character.level;
     characterName = `${character.name} lv${character.level}`;
     status = "";
+    lastErrorText = "";
+    ui.clearNotice();
     predictor.reset();
     predictorRoomId = undefined;
     // A new connection: the previous socket's latency sample describes a
     // socket that no longer exists, and its send times can never be acked.
     lastRtt = undefined;
     sentAt.clear();
+    lastPlayerHp = undefined;
     renderer?.reset(); // never interpolate across a reconnect gap, same room or not
-    const player = platform.player();
-    ui.setTitleStatus(player.signedIn ? `@${player.handle ?? player.id ?? "player"}` : "connected", true);
+    ui.setTitleStatus(titleLabel(), canPlay());
     syncHud();
   },
   onRoom(next, snapshot) {
@@ -131,6 +163,8 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
       // A status belongs to the room that raised it: a transient error from
       // the field must not follow the player back to the hub.
       status = "";
+      lastErrorText = "";
+      ui.clearNotice();
       ui.clearChat(); // the server sends the new room's history on (re)join
     }
     renderer?.setRoom(next);
@@ -148,6 +182,11 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     if (me) {
       const mine = snapshot.players.find((p) => p.id === me);
       ui.setHp(mine);
+      if (mine) {
+        if (mine.hp === 0 && (lastPlayerHp ?? 0) > 0) audio.play("down");
+        else if (mine.hp > 0 && lastPlayerHp === 0) audio.play("respawn");
+        lastPlayerHp = mine.hp;
+      }
       // ack may be absent on room snapshots ({}): only reconcile when the
       // server actually acknowledged inputs in this snapshot.
       if (mine && me in snapshot.ack) {
@@ -179,10 +218,28 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     characterLevel = award.level;
     characterName = `${characterBaseName} lv${award.level}`;
     ui.showXp(leveled ? `Level ${award.level}!` : `+${award.gained} xp`);
+    audio.play("xp");
+    if (leveled) audio.play("levelup");
     syncHud();
   },
+  onServerError(code, message) {
+    const text = serverErrorText(code, message, { onTitle: !entered, inHub: room === undefined || room.kind === "hub" });
+    lastErrorText = text;
+    ui.showNotice(text, "error");
+    if (errorCode(status) === code) {
+      ui.setTitleStatus(status, canPlay(), text);
+    }
+    audio.play("error");
+  },
   onStatus(next) {
-    status = next;
+    // Keep explaining a full hub while the retry loop runs: the generic
+    // reconnect status must not overwrite the reason the player is waiting.
+    if (next === "reconnecting…" && errorCode(status) === "room_full") {
+      // status stays error: room_full, lastErrorText stays the explanation
+    } else {
+      status = next;
+      if (!errorCode(next)) lastErrorText = "";
+    }
     // Both a disconnect and a lost session freeze the local prediction and
     // release the server direction; a session_replaced also shows its banner.
     if (next === "error: session_replaced") {
@@ -198,12 +255,17 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     // (room_full, hello_timeout, internal...) must not leave Play enabled just
     // because an earlier connection was welcomed. In-game transient errors keep
     // the socket authenticated and keep Play enabled.
-    ui.setTitleStatus(next, client.authenticated);
+    ui.setTitleStatus(status, canPlay(), titleDisplay(status));
     syncHud();
   },
 });
 if (url) client.connect();
 ui.setTitleStatus(status || "connecting…", false);
+// Refresh the title handle if identity arrives after the title is already up.
+const offPlayer = platform.onPlayerChange(() => {
+  if (entered || !client.authenticated) return;
+  ui.setTitleStatus(titleLabel(), canPlay());
+});
 
 /** At most one swing per server cooldown, however fast the clicks or the hold. */
 let nextAttackAt = 0;
@@ -212,7 +274,11 @@ let nextAttackAt = 0;
 function swing(now: number): void {
   if (!inputAllowed({ entered, paused: hostPaused || ui.isPauseOpen(), sessionReplaced })) return;
   if (now < nextAttackAt) return;
-  if (strikeNearest()) nextAttackAt = now + (ATTACK_COOLDOWN_TICKS / TICK_HZ) * 1000;
+  if (strikeNearest()) {
+    nextAttackAt = now + (ATTACK_COOLDOWN_TICKS / TICK_HZ) * 1000;
+    audio.play("swing");
+    renderer?.swing(now);
+  }
 }
 
 /**
@@ -236,25 +302,52 @@ function strikeNearest(): boolean {
   return true;
 }
 
+/**
+ * Open the pause dialog (with the menu cue) and release our input. Used by
+ * the P key, the touch Pause button and host pause so every path behaves alike.
+ */
+function openPause(): void {
+  audio.play("menu");
+  ui.openPause();
+  releaseInput();
+}
+
+/** P / touch Pause: close when open (unless host-locked), otherwise open and release input. */
+function togglePause(): void {
+  if (!entered) return; // the title owns the keyboard until Play
+  if (ui.isPauseOpen()) {
+    if (hostPaused) {
+      ui.setPauseMessage("Paused by the host.");
+      return;
+    }
+    ui.closePause();
+  } else {
+    openPause();
+  }
+}
+
 /** P toggles the pause dialog (Escape closes it natively through the dialog). */
 window.addEventListener(
   "keydown",
   (event) => {
-    if (event.key.toLowerCase() !== "p" || event.repeat) return;
+    if (intentForEvent(event) !== "pause" || event.repeat) return;
     if (!entered) return; // the title owns the keyboard until Play
     const focus = document.activeElement;
     if (focus instanceof HTMLInputElement || focus instanceof HTMLSelectElement || focus instanceof HTMLTextAreaElement) return;
     event.preventDefault();
-    if (ui.isPauseOpen()) {
-      if (hostPaused) {
-        ui.setPauseMessage("Paused by the host.");
-        return;
-      }
-      ui.closePause();
-    } else {
-      ui.openPause();
-      releaseInput();
-    }
+    togglePause();
+  },
+  { signal: teardown.signal },
+);
+
+/** F attacks (repeat allowed: the server cooldown gates the rate). */
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (intentForEvent(event) !== "attack") return;
+    if (isTextEntry(document.activeElement?.tagName)) return;
+    event.preventDefault();
+    swing(performance.now());
   },
   { signal: teardown.signal },
 );
@@ -266,7 +359,7 @@ function zoomBy(wheelDeltaY: number): void {
 window.addEventListener(
   "keydown",
   (event) => {
-    const intent = intentFor(event.key);
+    const intent = intentForEvent(event);
     if ((intent !== "zoomIn" && intent !== "zoomOut") || event.repeat) return;
     if (isTextEntry(document.activeElement?.tagName)) return;
     event.preventDefault();
@@ -355,13 +448,14 @@ const offPause = platform.onPause((paused) => {
   if (paused) {
     releaseInput();
     ui.setPauseMessage("Paused by the host.");
-    ui.openPause(); // ignored while the title shows; play() reopens it
+    openPause(); // ignored while the title shows; play() reopens it
   } else {
     ui.setPauseMessage(PAUSE_DETAIL);
     ui.closePause();
   }
 });
 const offMute = platform.onMute((muted) => {
+  audio.setMuted(muted);
   if (muted) syncHud();
 });
 
@@ -369,6 +463,10 @@ const debugEnabled = new URLSearchParams(location.search).has("debug");
 
 let frameHandle = 0;
 let disposed = false;
+/** platform.ready() reports the first playable frame, never the title frame. */
+let readyReported = false;
+/** Throttles the per-frame failure log so a repeating error cannot flood the console. */
+let lastFrameErrorAt = -Infinity;
 
 function frame(now: number): void {
   if (disposed) return;
@@ -387,6 +485,7 @@ function frame(now: number): void {
     if (active && stick.holding()) swing(now);
     const stickMoving = stick.active() && stick.dragged();
     const pad = gamepad.poll();
+    if (active && gamepad.attacking()) swing(now);
     const padActive = pad.dx !== 0 || pad.dy !== 0;
     // Priority: a dragged pointer stick, then a deflected gamepad, then keys.
     // Before Play, while paused or after session replacement nothing moves.
@@ -408,6 +507,12 @@ function frame(now: number): void {
     // next frame and the latency sample matches what the player saw.
     const mineNow = last?.players.find((pl) => pl.id === me);
     renderer?.update(now, me, noPredict ? (mineNow ? { x: mineNow.x, y: mineNow.y } : undefined) : predictor.advance(now));
+    if (renderer) {
+      for (const event of renderer.takeEvents()) {
+        if (event.type === "hit") audio.play("hit");
+        else if (event.type === "kill") audio.play("kill");
+      }
+    }
     if (pendingVisualAt !== undefined) {
       // A sample spanning a backgrounded tab is not a rendered wait.
       if (now - pendingVisualAt < 2000) {
@@ -416,7 +521,10 @@ function frame(now: number): void {
       }
       pendingVisualAt = undefined;
     }
-    platform.ready(); // first playable frame drawn; the adapter forwards once
+    if (!readyReported && entered) {
+      readyReported = true;
+      platform.ready(); // first playable frame drawn; the adapter forwards once
+    }
     if (debugEnabled) {
       const mine = last?.players.find((p) => p.id === me);
       const hp = mine ? ` · hp ${mine.hp}/${mine.maxHp}` : "";
@@ -434,7 +542,11 @@ function frame(now: number): void {
       );
     }
   } catch (error) {
-    console.error(`frame failed: ${String(error)}`);
+    const at = Number.isFinite(now) ? now : performance.now();
+    if (at - lastFrameErrorAt >= 1000) {
+      lastFrameErrorAt = at;
+      console.error(`frame failed: ${String(error)}`);
+    }
   }
 }
 frameHandle = requestAnimationFrame(frame);
@@ -450,6 +562,8 @@ import.meta.hot?.dispose(() => {
   teardown.abort();
   offPause();
   offMute();
+  offPlayer();
+  audio.dispose();
   ui.dispose();
   keyboard.dispose();
   stick.dispose();

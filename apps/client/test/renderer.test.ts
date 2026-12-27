@@ -182,3 +182,106 @@ describe("enemy hp ring", () => {
     expect(internals(renderer).flashUntil.size).toBe(0);
   });
 });
+
+describe("renderer combat events and feedback", () => {
+  it("queues a hit event with damage and position when an enemy loses hp, and drains it once", () => {
+    stubRendererDom();
+    const renderer = new ArenaRenderer(fakeCanvas);
+    renderer.setRoom({ id: "area-1", kind: "area" });
+    renderer.push({ tick: 1, players: [], enemies: [enemy("e_1", 100, 100)], receivedAt: 100 });
+    renderer.update(200, undefined);
+    expect(renderer.takeEvents()).toEqual([]); // first sight is not a hit
+
+    renderer.push({ tick: 2, players: [], enemies: [enemy("e_1", 60, 100)], receivedAt: 200 });
+    renderer.update(300, undefined);
+    expect(renderer.takeEvents()).toEqual([{ type: "hit", id: "e_1", x: 100, y: 100, damage: 40 }]);
+    expect(renderer.takeEvents()).toEqual([]); // drained
+
+    renderer.update(310, undefined); // same snapshot, no new hit
+    expect(renderer.takeEvents()).toEqual([]);
+  });
+
+  it("queues a kill event when an enemy disappears from the snapshot", () => {
+    stubRendererDom();
+    const renderer = new ArenaRenderer(fakeCanvas);
+    renderer.setRoom({ id: "area-1", kind: "area" });
+    renderer.push({ tick: 1, players: [], enemies: [{ ...enemy("e_1", 40, 100), x: 220, y: 330 }], receivedAt: 100 });
+    renderer.update(200, undefined);
+    expect(renderer.takeEvents()).toEqual([]);
+
+    renderer.push({ tick: 2, players: [], enemies: [], receivedAt: 200 });
+    renderer.update(300, undefined);
+    expect(renderer.takeEvents()).toEqual([{ type: "kill", id: "e_1", x: 220, y: 330 }]);
+    renderer.update(310, undefined); // no duplicate kill
+    expect(renderer.takeEvents()).toEqual([]);
+  });
+
+  it("does not report a kill for enemies dropped by a room change or reset", () => {
+    stubRendererDom();
+    const renderer = new ArenaRenderer(fakeCanvas);
+    renderer.setRoom({ id: "area-1", kind: "area" });
+    renderer.push({ tick: 1, players: [], enemies: [enemy("e_1", 100, 100)], receivedAt: 100 });
+    renderer.update(200, undefined);
+    renderer.setRoom({ id: "hub-1", kind: "hub" });
+    renderer.push({ tick: 1, players: [], enemies: [], receivedAt: 300 });
+    renderer.update(400, undefined);
+    expect(renderer.takeEvents()).toEqual([]);
+    renderer.reset();
+    expect(renderer.takeEvents()).toEqual([]);
+  });
+
+  it("draws a thorncap with its own instance mesh and keeps the mossling on the base mesh", () => {
+    stubRendererDom();
+    const renderer = new ArenaRenderer(fakeCanvas);
+    renderer.setRoom({ id: "area-1", kind: "area" });
+    const mossling: EnemySnapshot = { id: "e_1", kind: "mossling", behavior: "passive", x: 100, y: 100, hp: 100, maxHp: 100 };
+    const thorncap: EnemySnapshot = { id: "e_2", kind: "thorncap", behavior: "hostile", x: 200, y: 200, hp: 240, maxHp: 240 };
+    renderer.push({ tick: 1, players: [], enemies: [mossling, thorncap], receivedAt: 100 });
+    expect(() => renderer.update(200, undefined)).not.toThrow();
+    const raw = renderer as unknown as {
+      enemyInstances: { instanceMatrix: { array: ArrayLike<number> } };
+      thornInstances: { instanceMatrix: { array: ArrayLike<number> } };
+    };
+    // Index 0 is the mossling (base mesh), index 1 the thorncap (cone mesh).
+    expect(raw.enemyInstances.instanceMatrix.array[0 * 16]).not.toBe(0);
+    expect(raw.thornInstances.instanceMatrix.array[0 * 16]).toBe(0);
+    expect(raw.enemyInstances.instanceMatrix.array[1 * 16]).toBe(0);
+    expect(raw.thornInstances.instanceMatrix.array[1 * 16]).not.toBe(0);
+  });
+
+  it("shows and hides the swing arc around the local player", () => {
+    stubRendererDom();
+    const renderer = new ArenaRenderer(fakeCanvas);
+    renderer.setRoom({ id: "area-1", kind: "area" });
+    renderer.push({ tick: 1, players: [{ id: "p_1", x: 500, y: 500, hp: 100, maxHp: 100 }], enemies: [], receivedAt: 100 });
+    renderer.update(200, "p_1");
+    const arc = (renderer as unknown as { swingArc: { visible: boolean } }).swingArc;
+    expect(arc.visible).toBe(false);
+    renderer.swing(200);
+    renderer.update(220, "p_1");
+    expect(arc.visible).toBe(true);
+    renderer.update(500, "p_1"); // past SWING_MS
+    expect(arc.visible).toBe(false);
+  });
+
+  it("does not shake the camera when the user prefers reduced motion", () => {
+    stubRendererDom();
+    vi.stubGlobal("window", {
+      devicePixelRatio: 1,
+      innerWidth: 800,
+      innerHeight: 600,
+      matchMedia: () => ({ matches: true }),
+    });
+    const renderer = new ArenaRenderer(fakeCanvas);
+    renderer.setRoom({ id: "area-1", kind: "area" });
+    const base = (renderer as unknown as { cameraBase: { x: number; y: number; z: number } }).cameraBase;
+    renderer.push({ tick: 1, players: [], enemies: [enemy("e_1", 100, 100)], receivedAt: 100 });
+    renderer.update(200, undefined);
+    renderer.push({ tick: 2, players: [], enemies: [enemy("e_1", 60, 100)], receivedAt: 200 });
+    renderer.update(210, undefined);
+    const camera = (renderer as unknown as { camera: { position: { x: number; y: number; z: number } } }).camera;
+    expect(camera.position.x).toBe(base.x);
+    expect(camera.position.y).toBe(base.y);
+    expect(camera.position.z).toBe(base.z);
+  });
+});

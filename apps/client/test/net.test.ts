@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROTOCOL_VERSION, type RoomInfo } from "@far-beyond-the-sun/engine";
-import { RoomClient, clearsToken, stopsRetry, type RoomClientHandlers } from "../src/net";
+import { HELLO_TIMEOUT_MS, RoomClient, clearsToken, stopsRetry, type RoomClientHandlers } from "../src/net";
 
 const TOKEN_KEY = "far-beyond-the-sun-token";
 
@@ -87,6 +87,7 @@ function makeHandlers() {
     onSnapshot: vi.fn(),
     onChat: vi.fn(),
     onXp: vi.fn(),
+    onServerError: vi.fn(),
     onStatus: vi.fn(),
   } satisfies RoomClientHandlers;
 }
@@ -372,6 +373,92 @@ describe("RoomClient reconnect behaviour", () => {
     first.simulateClose(); // late close event from the superseded socket
     expect(client.sendInput(0, 1)).toBe(2);
   });
+
+  it("sets authenticated false as soon as connect() starts a new socket", () => {
+    const { client } = connectAndWelcome();
+    expect(client.authenticated).toBe(true);
+    client.connect();
+    expect(client.authenticated).toBe(false);
+  });
+
+  it("reports a throwing WebSocket constructor and retries instead of throwing", () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    class ThrowingWebSocket {
+      static readonly OPEN = 1;
+      constructor() {
+        attempts += 1;
+        throw new Error("blocked");
+      }
+    }
+    vi.stubGlobal("WebSocket", ThrowingWebSocket);
+    const client = new RoomClient("ws://server.test:8787", handlers);
+    expect(() => client.connect()).not.toThrow();
+    expect(attempts).toBe(1);
+    expect(handlers.onStatus).toHaveBeenCalledWith("connection error");
+    vi.advanceTimersByTime(1000);
+    expect(attempts).toBe(2);
+  });
+
+  it("ignores late open/message/error events from a superseded socket", () => {
+    const { client, ws: first } = connectAndWelcome();
+    client.connect();
+    const second = latestSocket();
+    vi.clearAllMocks();
+    expect(first.sent).toHaveLength(1); // the first socket's original hello only
+
+    first.simulateOpen(); // late onopen must not send a second hello
+    expect(first.sent).toHaveLength(1);
+    first.simulateMessage({ v: PROTOCOL_VERSION, t: "chat", from: "p_2", text: "late", tick: 1 });
+    first.simulateMessage({ v: 999, t: "snapshot", tick: 1, players: [] });
+    first.onerror?.();
+
+    expect(handlers.onChat).not.toHaveBeenCalled();
+    expect(handlers.onStatus).not.toHaveBeenCalledWith("protocol mismatch");
+    expect(handlers.onStatus).not.toHaveBeenCalledWith("connection error");
+    expect(second.closed).toBe(false); // the stale version mismatch did not close the new socket
+  });
+
+  it("closes the socket that sent a version mismatch", () => {
+    const { ws } = connectAndWelcome();
+    ws.simulateMessage({ v: 999, t: "snapshot", tick: 1, players: [], ack: {} });
+    expect(ws.closed).toBe(true);
+    expect(handlers.onStatus).toHaveBeenCalledWith("protocol mismatch");
+  });
+
+  it("gives up on a silent server after HELLO_TIMEOUT_MS and lets onclose retry", () => {
+    vi.useFakeTimers();
+    const client = new RoomClient("ws://server.test:8787", handlers);
+    client.connect();
+    const ws = latestSocket();
+    ws.simulateOpen();
+    expect(ws.sent).toHaveLength(1);
+    vi.advanceTimersByTime(HELLO_TIMEOUT_MS - 1);
+    expect(ws.closed).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(ws.closed).toBe(true);
+    expect(handlers.onStatus).toHaveBeenCalledWith("connection error");
+    ws.simulateClose(); // the browser fires close after ws.close()
+    vi.advanceTimersByTime(1000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  it("clears the hello timeout on welcome and on stop", () => {
+    vi.useFakeTimers();
+    const { ws } = connectAndWelcome();
+    vi.advanceTimersByTime(HELLO_TIMEOUT_MS + 1000);
+    expect(ws.closed).toBe(false);
+    expect(handlers.onStatus).not.toHaveBeenCalledWith("connection error");
+
+    const client2 = new RoomClient("ws://server.test:8787", handlers);
+    client2.connect();
+    const ws2 = latestSocket();
+    ws2.simulateOpen();
+    client2.stop();
+    expect(ws2.closed).toBe(true);
+    vi.advanceTimersByTime(HELLO_TIMEOUT_MS + 1000);
+    expect(handlers.onStatus).not.toHaveBeenCalledWith("connection error");
+  });
 });
 
 describe("RoomClient error classification", () => {
@@ -389,11 +476,22 @@ describe("RoomClient error classification", () => {
     const { ws } = connectAndWelcome("tok-1");
     ws.simulateMessage({ v: PROTOCOL_VERSION, t: "error", code: "room_full", message: "busy" });
     expect(handlers.onStatus).toHaveBeenLastCalledWith("error: room_full");
+    expect(handlers.onServerError).toHaveBeenLastCalledWith("room_full", "busy");
     expect(storage.peek(TOKEN_KEY)).toBe("tok-1");
     const before = FakeWebSocket.instances.length;
     ws.simulateClose();
     vi.advanceTimersByTime(1000);
     expect(FakeWebSocket.instances.length).toBe(before + 1);
+  });
+
+  it("passes the server message to onServerError while keeping onStatus's error code", () => {
+    const { ws } = connectAndWelcome("tok-1");
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "error", code: "room_full", message: "the field is full" });
+    expect(handlers.onServerError).toHaveBeenCalledWith("room_full", "the field is full");
+    expect(handlers.onStatus).toHaveBeenCalledWith("error: room_full");
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "error", code: "bad_input", message: "bad direction" });
+    expect(handlers.onServerError).toHaveBeenLastCalledWith("bad_input", "bad direction");
+    expect(handlers.onStatus).toHaveBeenLastCalledWith("error: bad_input");
   });
 
   it("stops retrying after server_outdated, keeps the token and keeps the error status", () => {

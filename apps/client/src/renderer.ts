@@ -46,6 +46,22 @@ export interface RenderSnapshot {
 }
 
 /**
+ * One combat event for the presentation layer (sound in main.ts). The
+ * renderer detects them from snapshot diffs and queues them until taken.
+ */
+export type RenderEvent = { type: "hit"; id: string; x: number; y: number; damage: number } | { type: "kill"; id: string; x: number; y: number };
+
+/** Enemy visual families: the field's two creature kinds read differently at a glance. */
+export const MOSSLING_COLOR = 0x86efac;
+export const THORNCAP_COLOR = 0xf97316;
+
+const HIT_FLASH_MS = 120;
+const PUNCH_MS = 160;
+const DAMAGE_LABEL_MS = 650;
+const BURST_MS = 380;
+const SWING_MS = 200;
+
+/**
  * Hp fraction for an actor's hp ring. The snapshot carries maxHp, so a
  * creature first seen damaged still draws its real fraction instead of a
  * full ring; a non-finite hp draws nothing and a missing/non-positive ceiling
@@ -97,6 +113,8 @@ export class ArenaRenderer {
   /** Ground ring under your own token, so "which one is me" needs no colour memory. */
   private readonly meRing: THREE.Mesh;
   private readonly enemyInstances: THREE.InstancedMesh;
+  /** Thorncaps are tall cones; mosslings/husks keep the low icosahedron body. */
+  private readonly thornInstances: THREE.InstancedMesh;
   private readonly enemyById = new Map<string, EnemySnapshot>();
   private readonly telegraphs: THREE.InstancedMesh;
   private readonly flat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
@@ -108,6 +126,33 @@ export class ArenaRenderer {
   /** Last hp seen per actor (``e:<id>`` / ``p:<id>``) and hit-flash deadlines. */
   private readonly lastHp = new Map<string, number>();
   private readonly flashUntil = new Map<string, number>();
+  /** When each enemy's last hit landed, for the short scale punch. */
+  private readonly hitAt = new Map<string, number>();
+  /** Last world position per enemy id, so a kill effect knows where it died. */
+  private readonly lastPos = new Map<string, { x: number; y: number }>();
+  /** Reused per frame in trackHits instead of allocating a Set every frame. */
+  private readonly seen = new Set<string>();
+  /** Combat events queued for main.ts (sound feedback); drained by takeEvents(). */
+  private readonly events: RenderEvent[] = [];
+  private readonly zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+  private readonly damageLabels: Array<{
+    sprite: THREE.Sprite;
+    material: THREE.SpriteMaterial;
+    texture: THREE.CanvasTexture;
+    bornAt: number;
+    x: number;
+    y: number;
+  }> = [];
+  private readonly bursts: Array<{ mesh: THREE.Mesh; material: THREE.MeshBasicMaterial; bornAt: number; x: number; y: number }> = [];
+  private readonly burstGeometry = new THREE.RingGeometry(0.7, 1, 24);
+  private readonly swingArc: THREE.Mesh;
+  private swingStartedAt = 0;
+  private swingUntil = 0;
+  private readonly cameraBase = new THREE.Vector3();
+  private shakeStartedAt = 0;
+  private shakeUntil = 0;
+  private shakeStrength = 0;
+  private shakeDuration = 1;
   /** Framing half-width: the whole arena in both rooms (see update()). */
   private sceneHalf = ARENA / 2;
   private readonly floorMesh: THREE.Mesh;
@@ -177,6 +222,21 @@ export class ArenaRenderer {
     for (let i = 0; i < MAX_ENEMIES; i++) this.enemyInstances.setColorAt(i, this.color.set(0xef4444));
     this.scene.add(this.enemyInstances);
 
+    const thornMaterial = new THREE.MeshStandardMaterial({ roughness: 0.3, flatShading: true });
+    this.thornInstances = new THREE.InstancedMesh(new THREE.ConeGeometry(18, 40, 6), thornMaterial, MAX_ENEMIES);
+    this.thornInstances.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < MAX_ENEMIES; i++) this.thornInstances.setColorAt(i, this.color.set(THORNCAP_COLOR));
+    this.scene.add(this.thornInstances);
+
+    this.swingArc = new THREE.Mesh(
+      new THREE.RingGeometry(22, 29, 24, 1, 0, Math.PI * 0.9),
+      new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.swingArc.rotation.x = -Math.PI / 2;
+    this.swingArc.position.y = 2.6;
+    this.swingArc.visible = false;
+    this.scene.add(this.swingArc);
+
     const telegraphGeometry = new THREE.RingGeometry(0.94, 1, 48);
     const telegraphMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false });
     this.telegraphs = new THREE.InstancedMesh(telegraphGeometry, telegraphMaterial, MAX_ENEMIES);
@@ -213,7 +273,8 @@ export class ArenaRenderer {
   private fitCamera(): void {
     const distance = cameraDistance(this.camera.aspect, this.camera.fov, this.offset.y, this.offset.z, this.sceneHalf);
     // Zoom scales the fitted distance: closer for a detail view, farther for the whole arena.
-    this.camera.position.copy(this.offset).setLength(distance / this.zoom);
+    this.cameraBase.copy(this.offset).setLength(distance / this.zoom);
+    this.camera.position.copy(this.cameraBase);
     this.camera.lookAt(0, 0, 0);
   }
 
@@ -290,6 +351,7 @@ export class ArenaRenderer {
       this.placeEnemy(
         ei++,
         e.id,
+        e.kind,
         n ? e.x + (n.x - e.x) * alpha : e.x,
         n ? e.y + (n.y - e.y) * alpha : e.y,
         n?.hp ?? e.hp,
@@ -302,18 +364,20 @@ export class ArenaRenderer {
     }
     if (ei < MAX_ENEMIES) {
       for (const n of enemyById.values()) {
-        this.placeEnemy(ei++, n.id, n.x, n.y, n.hp, n.maxHp, n.behavior, now);
+        this.placeEnemy(ei++, n.id, n.kind, n.x, n.y, n.hp, n.maxHp, n.behavior, now);
         if (ei >= MAX_ENEMIES) break;
       }
     }
-    this.matrix.makeScale(0, 0, 0);
     for (; ei < MAX_ENEMIES; ei++) {
-      this.enemyInstances.setMatrixAt(ei, this.matrix);
-      this.hpRings.setMatrixAt(ei, this.matrix);
+      this.enemyInstances.setMatrixAt(ei, this.zeroMatrix);
+      this.thornInstances.setMatrixAt(ei, this.zeroMatrix);
+      this.hpRings.setMatrixAt(ei, this.zeroMatrix);
     }
     this.enemyInstances.instanceMatrix.needsUpdate = true;
+    this.thornInstances.instanceMatrix.needsUpdate = true;
     this.hpRings.instanceMatrix.needsUpdate = true;
     if (this.enemyInstances.instanceColor) this.enemyInstances.instanceColor.needsUpdate = true;
+    if (this.thornInstances.instanceColor) this.thornInstances.instanceColor.needsUpdate = true;
     if (this.hpRings.instanceColor) this.hpRings.instanceColor.needsUpdate = true;
 
     // Telegraphed strikes: the locked danger circle, yellow at wind-up start
@@ -335,6 +399,7 @@ export class ArenaRenderer {
     this.telegraphs.instanceMatrix.needsUpdate = true;
     if (this.telegraphs.instanceColor) this.telegraphs.instanceColor.needsUpdate = true;
 
+    this.updateFeedback(now);
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -360,6 +425,7 @@ export class ArenaRenderer {
       this.snapshots.length = 0; // a new room has a new entity set and tick base
       this.lastHp.clear(); // hp and flash state belong to the old room's actors
       this.flashUntil.clear();
+      this.clearFeedback();
     }
   }
 
@@ -458,6 +524,7 @@ export class ArenaRenderer {
     this.roomId = "";
     this.lastHp.clear();
     this.flashUntil.clear();
+    this.clearFeedback();
   }
 
   private pick(target: number): { prev: RenderSnapshot; next: RenderSnapshot; alpha: number } {
@@ -481,18 +548,31 @@ export class ArenaRenderer {
     this.telegraphFill.setColorAt(index, this.telegraphColor.setHSL(0.12 * (1 - progress), 1, 0.32));
   }
 
-  private placeEnemy(index: number, id: string, x: number, y: number, hp: number, maxHp: number, behavior: EnemyBehavior, now: number): void {
+  private placeEnemy(index: number, id: string, kind: string, x: number, y: number, hp: number, maxHp: number, behavior: EnemyBehavior, now: number): void {
     if (index >= MAX_ENEMIES) return;
-    // A passive creature is a squat pastel blob; a hostile one a tall crystal.
-    const passive = behavior === "passive";
-    this.matrix.compose(
-      this.position.set(x - ARENA / 2, passive ? 12 : 18, y - ARENA / 2),
-      this.upright,
-      this.scale.set(passive ? 1.15 : 1, passive ? 0.7 : 1, passive ? 1.15 : 1),
-    );
-    this.enemyInstances.setMatrixAt(index, this.matrix);
     const flashing = (this.flashUntil.get(`e:${id}`) ?? 0) > now;
-    this.enemyInstances.setColorAt(index, this.color.set(flashing ? 0xffffff : passive ? 0x86efac : 0xef4444));
+    const hitAt = this.hitAt.get(`e:${id}`);
+    const punch = hitAt !== undefined && now >= hitAt && now - hitAt < PUNCH_MS ? 1 + 0.3 * (1 - (now - hitAt) / PUNCH_MS) : 1;
+    // The two field creatures read differently by shape, size and colour:
+    // a mossling is a squat green blob, a thorncap a tall orange spike.
+    const thorncap = kind === "thorncap";
+    if (thorncap) {
+      const s = 1.25 * punch;
+      this.matrix.compose(this.position.set(x - ARENA / 2, 22, y - ARENA / 2), this.upright, this.scale.set(s, 1.3 * punch, s));
+      this.thornInstances.setMatrixAt(index, this.matrix);
+      this.thornInstances.setColorAt(index, this.color.set(flashing ? 0xffffff : THORNCAP_COLOR));
+      this.enemyInstances.setMatrixAt(index, this.zeroMatrix);
+    } else {
+      const passive = behavior === "passive";
+      this.matrix.compose(
+        this.position.set(x - ARENA / 2, passive ? 12 : 18, y - ARENA / 2),
+        this.upright,
+        this.scale.set((passive ? 1.15 : 1) * punch, (passive ? 0.7 : 1) * punch, (passive ? 1.15 : 1) * punch),
+      );
+      this.enemyInstances.setMatrixAt(index, this.matrix);
+      this.enemyInstances.setColorAt(index, this.color.set(flashing ? 0xffffff : passive ? MOSSLING_COLOR : 0xef4444));
+      this.thornInstances.setMatrixAt(index, this.zeroMatrix);
+    }
 
     // Hp as a shrinking ground ring (a shape cue, not only a colour): the
     // ceiling is the snapshot's own maxHp, so a first-seen damaged enemy
@@ -524,35 +604,190 @@ export class ArenaRenderer {
   }
 
   /**
-   * Remember each actor's hp so a drop between snapshots can flash white for
-   * a few frames. Stale ids are pruned so the maps stay bounded by the actors
-   * on screen.
+   * Combat events queued since the last call (hit/kill), drained in order so
+   * main.ts can trigger sound feedback without inspecting snapshots itself.
+   */
+  takeEvents(): RenderEvent[] {
+    return this.events.splice(0, this.events.length);
+  }
+
+  /** Show a short swing arc at the local player (called when an attack is sent). */
+  swing(now: number): void {
+    if (!Number.isFinite(now)) return;
+    this.swingStartedAt = now;
+    this.swingUntil = now + SWING_MS;
+  }
+
+  /**
+   * Remember each actor's hp so a drop between snapshots can flash white and
+   * punch for a few frames, and queue the hit/kill events. Stale ids are
+   * pruned so the maps stay bounded by the actors on screen.
    */
   private trackHits(next: RenderSnapshot, now: number): void {
-    const seen = new Set<string>();
+    const seen = this.seen;
+    seen.clear();
     for (const p of next.players) {
       const key = `p:${p.id}`;
       seen.add(key);
       const before = this.lastHp.get(key);
-      if (before !== undefined && p.hp < before) this.flashUntil.set(key, now + 120);
+      if (before !== undefined && p.hp < before) this.flashUntil.set(key, now + HIT_FLASH_MS);
       this.lastHp.set(key, p.hp);
     }
     for (const e of next.enemies) {
       const key = `e:${e.id}`;
       seen.add(key);
       const before = this.lastHp.get(key);
-      if (before !== undefined && e.hp < before) this.flashUntil.set(key, now + 120);
+      if (before !== undefined && e.hp < before) {
+        this.flashUntil.set(key, now + HIT_FLASH_MS);
+        this.hitAt.set(key, now);
+        this.events.push({ type: "hit", id: e.id, x: e.x, y: e.y, damage: before - e.hp });
+        this.spawnDamageLabel(e.x, e.y, before - e.hp, now);
+        this.triggerShake(now, 2.5, 90);
+      }
       this.lastHp.set(key, e.hp);
+      this.lastPos.set(key, { x: e.x, y: e.y });
     }
     for (const key of this.lastHp.keys()) {
       if (seen.has(key)) continue;
+      if (key.startsWith("e:")) {
+        const pos = this.lastPos.get(key);
+        const id = key.slice(2);
+        this.events.push({ type: "kill", id, x: pos?.x ?? 0, y: pos?.y ?? 0 });
+        if (pos) this.spawnBurst(pos.x, pos.y, now);
+        this.triggerShake(now, 4, 130);
+      }
       this.lastHp.delete(key);
       this.flashUntil.delete(key);
+      this.hitAt.delete(key);
+      this.lastPos.delete(key);
     }
+  }
+
+  /** Per-frame animation of damage numbers, kill bursts, swing arc and camera shake. */
+  private updateFeedback(now: number): void {
+    for (let i = this.damageLabels.length - 1; i >= 0; i--) {
+      const label = this.damageLabels[i];
+      const age = now - label.bornAt;
+      if (!(age >= 0) || age >= DAMAGE_LABEL_MS) {
+        this.scene.remove(label.sprite);
+        label.material.dispose();
+        label.texture.dispose();
+        this.damageLabels.splice(i, 1);
+        continue;
+      }
+      const t = age / DAMAGE_LABEL_MS;
+      label.sprite.position.set(label.x - ARENA / 2, 46 + 44 * t, label.y - ARENA / 2);
+      label.material.opacity = 1 - t;
+    }
+    for (let i = this.bursts.length - 1; i >= 0; i--) {
+      const burst = this.bursts[i];
+      const age = now - burst.bornAt;
+      if (!(age >= 0) || age >= BURST_MS) {
+        this.scene.remove(burst.mesh);
+        burst.material.dispose();
+        this.bursts.splice(i, 1);
+        continue;
+      }
+      const t = age / BURST_MS;
+      burst.mesh.scale.setScalar(12 + 70 * t);
+      burst.material.opacity = 0.9 * (1 - t);
+    }
+    if (now >= this.swingStartedAt && now < this.swingUntil) {
+      const t = (now - this.swingStartedAt) / SWING_MS;
+      this.swingArc.visible = true;
+      this.swingArc.position.set(this.meRing.position.x, 2.6, this.meRing.position.z);
+      this.swingArc.rotation.z = -Math.PI * t;
+      (this.swingArc.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - t);
+    } else {
+      this.swingArc.visible = false;
+    }
+    if (this.shakeUntil > now && now >= this.shakeStartedAt) {
+      const t = Math.max(0, 1 - (now - this.shakeStartedAt) / this.shakeDuration);
+      const amount = this.shakeStrength * t;
+      this.camera.position.set(this.cameraBase.x + Math.sin(now * 0.09) * amount, this.cameraBase.y + Math.cos(now * 0.13) * amount, this.cameraBase.z);
+    } else {
+      this.camera.position.copy(this.cameraBase);
+    }
+  }
+
+  private prefersReducedMotion(): boolean {
+    try {
+      return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch {
+      return false;
+    }
+  }
+
+  private triggerShake(now: number, strength: number, duration: number): void {
+    if (!Number.isFinite(now) || this.prefersReducedMotion()) return;
+    this.shakeStartedAt = now;
+    this.shakeUntil = now + duration;
+    this.shakeStrength = strength;
+    this.shakeDuration = duration;
+  }
+
+  private spawnDamageLabel(x: number, y: number, damage: number, now: number): void {
+    if (this.damageLabels.length >= 24) return;
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 128;
+      canvas.height = 64;
+      const ctx = canvas.getContext("2d");
+      // Headless tests have a bare 2d stub: skip the cosmetic label there.
+      if (!ctx || typeof ctx.fillText !== "function") return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.font = "bold 44px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#fde047";
+      ctx.fillText(`-${damage}`, canvas.width / 2, canvas.height / 2 + 2);
+      const texture = new THREE.CanvasTexture(canvas);
+      const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false });
+      const sprite = new THREE.Sprite(material);
+      sprite.scale.set(56, 28, 1);
+      sprite.position.set(x - ARENA / 2, 46, y - ARENA / 2);
+      this.scene.add(sprite);
+      this.damageLabels.push({ sprite, material, texture, bornAt: now, x, y });
+    } catch {
+      // Visual feedback only: never break the frame loop.
+    }
+  }
+
+  private spawnBurst(x: number, y: number, now: number): void {
+    if (this.bursts.length >= 16) return;
+    try {
+      const material = new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false });
+      const mesh = new THREE.Mesh(this.burstGeometry, material);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(x - ARENA / 2, 4, y - ARENA / 2);
+      mesh.scale.setScalar(12);
+      this.scene.add(mesh);
+      this.bursts.push({ mesh, material, bornAt: now, x, y });
+    } catch {
+      // Visual feedback only.
+    }
+  }
+
+  private clearFeedback(): void {
+    for (const label of this.damageLabels) {
+      this.scene.remove(label.sprite);
+      label.material.dispose();
+      label.texture.dispose();
+    }
+    this.damageLabels.length = 0;
+    for (const burst of this.bursts) {
+      this.scene.remove(burst.mesh);
+      burst.material.dispose();
+    }
+    this.bursts.length = 0;
+    this.events.length = 0;
+    this.hitAt.clear();
+    this.lastPos.clear();
   }
 
   /** Release every GPU resource this renderer owns (hot reload, embedding, tests). */
   dispose(): void {
+    this.clearFeedback();
     this.snapshots.length = 0;
     this.scene.traverse((object) => {
       if (object instanceof THREE.Mesh || object instanceof THREE.InstancedMesh || object instanceof THREE.LineSegments) {
@@ -561,6 +796,7 @@ export class ArenaRenderer {
         for (const material of materials) material.dispose();
       }
     });
+    this.burstGeometry.dispose();
     this.scene.clear();
     this.renderer.dispose();
   }
