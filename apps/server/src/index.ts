@@ -688,8 +688,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     if (room.chat.length > CHAT_HISTORY) room.chat.shift();
     record(room.log, { tick: line.tick, type: "chat", player: playerId, text: line.text });
     broadcastChat(room, line);
-    // Companions answer what they can act on in the hub; the speaker alternates by tick.
-    if (room.kind !== "hub") return;
+    // Companions answer in any room; the speaker alternates by tick.
     const present = botsIn(room);
     if (present.length === 0) return;
     const speaker = present[line.tick % present.length];
