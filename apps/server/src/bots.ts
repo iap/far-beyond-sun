@@ -134,23 +134,44 @@ export function botWelcome(bot: PlayerId, player: PlayerId): string {
 const GREETINGS = ["hi", "hello", "hey", "yo"];
 
 /**
- * A deterministic answer to hub chat, or undefined when the line does not ask
+ * A deterministic answer to room chat, or undefined when the line does not ask
  * for one: bots reply to greetings, questions and the words they can act on,
- * and stay quiet otherwise instead of echoing everything.
+ * and stay quiet otherwise instead of echoing everything. The room kind
+ * matters: grouping and invites only happen in the hub, so field replies talk
+ * about fighting and returning instead of hub-only controls.
  */
-export function botReply(text: string, bot: PlayerId, player: PlayerId): string | undefined {
+export function botReply(text: string, bot: PlayerId, player: PlayerId, kind: Room["kind"] = "hub"): string | undefined {
   const lower = text.toLowerCase();
-  if (lower.includes(bot.toLowerCase())) return `I'm here, ${player}. Invite me to a group and I'll follow you into the field.`;
+  const inField = kind === "area";
+  if (lower.includes(bot.toLowerCase())) {
+    return inField
+      ? `I'm here, ${player}. I'm following you and fighting whatever we find - say the word when you want to go back.`
+      : `I'm here, ${player}. Invite me to a group and I'll follow you into the field.`;
+  }
   if (GREETINGS.some((greeting) => lower === greeting || lower.startsWith(`${greeting} `) || lower.startsWith(`${greeting},`))) {
-    return `Hi ${player}! I'm ${bot}. Invite me to a group and we can hunt in the field together.`;
+    return inField
+      ? `Hi ${player}! I'm ${bot}, right behind you. Let's find some creatures.`
+      : `Hi ${player}! I'm ${bot}. Invite me to a group and we can hunt in the field together.`;
   }
-  if (lower.includes("group") || lower.includes("invite")) return `Pick me in the target list and press Group - I accept, then Enter the field takes us both.`;
+  if (lower.includes("group") || lower.includes("invite")) {
+    return inField
+      ? `Grouping and invites only happen in the hub - here we just fight and explore. Use Return when you want to go back.`
+      : `Pick me in the target list and press Group - I accept, then Enter the field takes us both.`;
+  }
   if (lower.includes("field") || lower.includes("fight") || lower.includes("creature") || lower.includes("play")) {
-    return `The field is the green map beyond the hub: creatures wander there, and they only fight back if you strike first.`;
+    return inField
+      ? `Creatures here only fight back if you strike first - I'll take the nearest one. Use Return to go back to the hub.`
+      : `The field is the green map beyond the hub: creatures wander there, and they only fight back if you strike first.`;
   }
-  if (lower.includes("bot")) return `I'm a companion bot: I keep the hub company, accept group invites and fight beside you in the field.`;
+  if (lower.includes("bot")) {
+    return inField
+      ? `I'm a companion bot: I follow you into the field and fight beside you.`
+      : `I'm a companion bot: I keep the hub company, accept group invites and fight beside you in the field.`;
+  }
   if (lower.includes("?") || lower.includes("help") || lower.includes("how") || lower.includes("what")) {
-    return `Group with me, then enter the field. Chat, invites and creature fights all work - the buttons do the rest.`;
+    return inField
+      ? `In the field we fight creatures; grouping and invites only work back in the hub. Use Return to go back.`
+      : `Group with me, then enter the field. Chat, invites and creature fights all work - the buttons do the rest.`;
   }
   return undefined;
 }

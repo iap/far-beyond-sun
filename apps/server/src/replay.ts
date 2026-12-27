@@ -105,6 +105,11 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
     }
   };
 
+  // The loop steps base..finalTick-1 and applies finalTick's events without
+  // a final step, so finalHash is the state after finalTick's commands but
+  // before finalTick's simulation step. This matches the server's
+  // apply-then-broadcast ordering; a caller that needs a post-step hash
+  // should step once more.
   for (let t = log.base.tick; t < finalTick; t++) {
     applyAt(t);
     stepRoom(room);
