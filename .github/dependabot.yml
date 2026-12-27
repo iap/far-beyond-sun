@@ -8,3 +8,9 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      # github/codeql-action/init and analyze must always run the same
+      # version; one group keeps them in one PR instead of two conflicting ones.
+      github-actions:
+        patterns:
+          - "*"
