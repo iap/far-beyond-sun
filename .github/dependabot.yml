@@ -8,3 +8,10 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      # github/codeql-action/init and github/codeql-action/analyze must always
+      # run the same version; one group keeps them in one PR instead of two
+      # PRs that fail Analyze with a version mismatch.
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
