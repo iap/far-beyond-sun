@@ -14,10 +14,10 @@
   "dependencies": {
     "@far-beyond-the-sun/engine": "*",
     "@far-beyond-the-sun/opengame": "*",
-    "three": "^0.187.0"
+    "three": "^0.188.0"
   },
   "devDependencies": {
-    "@types/three": "^0.187.0",
+    "@types/three": "^0.188.0",
     "typescript": "^5.9.3",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
