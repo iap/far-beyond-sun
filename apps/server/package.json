@@ -15,7 +15,7 @@
   "dependencies": {
     "@far-beyond-the-sun/engine": "*",
     "tsx": "^4.23.16",
-    "ws": "^8.18.3"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
