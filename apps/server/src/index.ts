@@ -441,7 +441,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       store.revokeSession(tokenHash);
     }
     tokens?.delete(tokenHash); // the row is gone: keep the index exact
-    forgetDeparted(playerId);
+    // Only forget the kept field state when this was the player's last stored
+    // session: a rotated-away grace row expires while the current token row is
+    // still valid, and forgetting then would let the next reconnect heal.
+    if (!referencedElsewhere) forgetDeparted(playerId);
     const live = sessionByPlayer.get(playerId);
     if (live && live.ws === undefined) sessionByPlayer.delete(playerId);
   }
@@ -1374,7 +1377,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId, references);
           dropped.add(stored.tokenHash);
         } catch (error) {
-          console.error("session drop failed: " + String(error));
+          console.error("session drop failed:", error);
         }
       }
       let remaining = storedSessions.length - dropped.size;
@@ -1393,12 +1396,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
             dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId, references);
             remaining--;
           } catch (error) {
-            console.error("session drop failed: " + String(error));
+            console.error("session drop failed:", error);
           }
         }
       }
     } catch (error) {
-      console.error("session sweep failed: " + String(error));
+      console.error("session sweep failed:", error);
     }
   }, sweepIntervalMs);
   sweeper.unref();

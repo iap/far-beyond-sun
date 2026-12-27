@@ -1154,11 +1154,16 @@ describe("mmorpg room prototype", () => {
       });
       store.listFailures = 1;
       store.revokeFailures = 1;
-      await waitFor(() => errorSpy.mock.calls.some((call) => String(call[0]).startsWith("session sweep failed: Error: list failed")), 5000);
+      await waitFor(
+        () => errorSpy.mock.calls.some((call) => call[0] === "session sweep failed:" && call[1] instanceof Error && call[1].message === "list failed"),
+        5000,
+      );
       await waitFor(() => store.listSessions().length === 0, 5000);
-      const logs = errorSpy.mock.calls.map((call) => String(call[0]));
-      expect(logs.some((line) => line.startsWith("session sweep failed: Error: list failed"))).toBe(true);
-      expect(logs.some((line) => line.startsWith("session drop failed: Error: revoke failed"))).toBe(true);
+      const failures = errorSpy.mock.calls.filter((call) => call[1] instanceof Error) as Array<[string, Error]>;
+      expect(failures.some(([message, error]) => message === "session sweep failed:" && error.message === "list failed")).toBe(true);
+      expect(failures.some(([message, error]) => message === "session drop failed:" && error.message === "revoke failed")).toBe(true);
+      // The caught error object itself is passed, so its stack is kept in the log.
+      expect(failures.every(([, error]) => typeof error.stack === "string")).toBe(true);
 
       const c = await connect(server.port); // the server kept serving
       expect(c.welcome.session.playerId).toBeDefined();

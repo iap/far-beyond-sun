@@ -257,4 +257,35 @@ describe("field disconnect and reconnect", () => {
     await waitFor(() => store.listSessions().length === 0, 10_000);
     expect(areaRoom().departed.has(aId)).toBe(false);
   }, 15000);
+
+  it("keeps a departed field player's state when a rotated-away grace row expires", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, areaContent: content, tokenGraceMs: 200, sweepIntervalMs: 20 });
+    const a = await connect(server.port);
+    const firstToken = a.welcome.session.token;
+    const aId = a.welcome.session.playerId;
+    // Resuming rotates the token: the old row becomes a short grace row that
+    // the sweeper drops after tokenGraceMs while the current session is valid.
+    const b = await connect(server.port, firstToken);
+    const currentToken = b.welcome.session.token;
+    expect(currentToken).not.toBe(firstToken);
+    const c = await connect(server.port);
+    await enterArea(b);
+    await enterArea(c);
+
+    const room = areaRoom();
+    hit(room, c.welcome.session.playerId, aId); // 100 -> 75
+    expect(room.world.players.get(aId)!.hp).toBe(75);
+    await closeSocket(b.ws);
+    await waitFor(() => areaRoom().departed.has(aId));
+
+    // Two rows remain (c's and a's current session): the grace row is gone.
+    await waitFor(() => store.listSessions().length === 2, 10_000);
+    expect(areaRoom().departed.has(aId)).toBe(true);
+
+    const back = await connect(server.port, currentToken);
+    const me = back.welcome.snapshot.players.find((p) => p.id === aId)!;
+    expect(me.hp).toBe(75); // still damaged: the grace sweep did not heal the reconnect
+    expect(me.maxHp).toBe(100);
+  }, 20000);
 });

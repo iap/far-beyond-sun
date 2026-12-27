@@ -600,9 +600,20 @@ export class SqliteStore implements Store {
     if (kind === "character") {
       return this.db.prepare("SELECT 1 FROM characters WHERE id = ? LIMIT 1").get(`c_${n}`) !== undefined;
     }
-    // Closing quote included: p_5 must not match p_50 inside the stored JSON.
-    const needle = `"playerId":"p_${n}"`;
-    return this.db.prepare("SELECT 1 FROM sessions WHERE instr(data, ?) > 0 LIMIT 1").get(needle) !== undefined;
+    const playerId = `p_${n}`;
+    // Read the stored JSON structurally instead of matching text: a valid row
+    // may carry whitespace or escapes (`{ "playerId": "p_1" }`) and still
+    // decode to the same id. Session rows are bounded by the sweep, so a scan
+    // here (only on hello) is cheap and exact.
+    const rows = this.db.prepare("SELECT data FROM sessions").all() as Array<{ data: string }>;
+    for (const row of rows) {
+      try {
+        if ((JSON.parse(row.data) as { playerId?: unknown }).playerId === playerId) return true;
+      } catch {
+        // Unreadable rows are quarantined by the session reader; not an id hit.
+      }
+    }
+    return false;
   }
 
   nextId(kind: IdKind): number {

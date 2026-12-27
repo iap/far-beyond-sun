@@ -238,6 +238,25 @@ describe("SqliteStore", () => {
     expect(quarantined.n).toBe(0);
   });
 
+  it("skips an occupied player id encoded as non-canonical JSON", () => {
+    const file = path();
+    const first = new SqliteStore(file);
+    first.close();
+
+    // A valid session row written with whitespace and a reset counter: the id
+    // is still occupied even though the text does not read `"playerId":"p_5"`.
+    const raw = new DatabaseSync(file);
+    raw
+      .prepare("INSERT INTO sessions (token_hash, data, expires_at, created_at) VALUES (?, ?, ?, ?)")
+      .run(hashToken("pretty-token"), JSON.stringify(session({ playerId: "p_5", characterId: "c_5" }), null, 2), Date.now() + 60_000, Date.now());
+    raw.exec("INSERT OR REPLACE INTO counters (kind, value) VALUES ('player', 4)");
+    raw.close();
+
+    const store = new SqliteStore(file);
+    expect(store.nextId("player")).toBe(6); // p_5 is taken, so skip to p_6
+    store.close();
+  });
+
   it("quarantines corrupt and drifted rows instead of throwing", () => {
     const file = path();
     const goodHash = hashToken("good-token");
