@@ -194,7 +194,11 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
       releaseInput();
       predictor.stop(performance.now());
     }
-    ui.setTitleStatus(next, me !== undefined);
+    // Play only while the current socket is authenticated: a closing refusal
+    // (room_full, hello_timeout, internal...) must not leave Play enabled just
+    // because an earlier connection was welcomed. In-game transient errors keep
+    // the socket authenticated and keep Play enabled.
+    ui.setTitleStatus(next, client.authenticated);
     syncHud();
   },
 });

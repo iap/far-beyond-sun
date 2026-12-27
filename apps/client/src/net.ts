@@ -171,6 +171,11 @@ export function stopsRetry(code: string): boolean {
  * group, enter, return) and treats every snapshot as immutable authoritative state.
  */
 export class RoomClient {
+  /** True only when the CURRENT socket completed its welcome handshake. */
+  get authenticated(): boolean {
+    return this.authed;
+  }
+
   private ws?: WebSocket;
   private seq = 0;
   private authed = false;

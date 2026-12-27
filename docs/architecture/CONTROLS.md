@@ -103,10 +103,11 @@ more than one ability; an ability bar with one button is noise.
 - `apps/client/test/ui.test.ts`: the Play gate (Play stays disabled for fatal
   statuses but enabled for transient error codes), error classification
   (`errorCode`, `TRANSIENT_ERROR_CODES`, `NON_RETRYABLE_ERROR_CODES`,
-  `isFatalStatus` (unknown codes fail closed), `isRetryableStatus`,
-  `isDisconnectStatus`), the `session_replaced` banner, and the pause dialog
-  (never opens on the title, cancel blocked only while host-locked, host pause
-  note and default sentence).
+  `isFatalStatus` (unknown codes fail closed), `isRetryableStatus` (Retry
+  hidden for `session_replaced` and `server_outdated`), `isDisconnectStatus`),
+  the `session_replaced` banner, and the pause dialog (never opens on the
+  title, cancel blocked only while host-locked, host pause note and default
+  sentence).
 - `apps/client/test/net.test.ts`: hello and token storage, malformed server
   messages, reconnect backoff, and the retry-stop/error-classification tests:
   `clearsToken` is true only for `invalid_token`/`token_expired`; `stopsRetry`

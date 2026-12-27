@@ -83,7 +83,7 @@ export const TRANSIENT_ERROR_CODES: readonly string[] = [
 ];
 
 /** Fatal codes a retry (reload) would not fix: the Retry button stays hidden. */
-export const NON_RETRYABLE_ERROR_CODES: readonly string[] = ["session_replaced"];
+export const NON_RETRYABLE_ERROR_CODES: readonly string[] = ["session_replaced", "server_outdated"];
 
 /** The note under "Paused" when the host has not paused us. */
 export const PAUSE_DETAIL = "The world keeps running.";

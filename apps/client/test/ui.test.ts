@@ -379,7 +379,7 @@ describe("error classification", () => {
       "bad_input",
       "internal",
     ]);
-    expect(NON_RETRYABLE_ERROR_CODES).toEqual(["session_replaced"]);
+    expect(NON_RETRYABLE_ERROR_CODES).toEqual(["session_replaced", "server_outdated"]);
     expect(isFatalStatus("error: version")).toBe(true);
     expect(isFatalStatus("error: origin")).toBe(true);
     expect(isFatalStatus("error: invalid_token")).toBe(true);
@@ -394,7 +394,8 @@ describe("error classification", () => {
   it("only retries fatal states a reload could fix", () => {
     expect(isRetryableStatus("protocol mismatch")).toBe(true);
     expect(isRetryableStatus("misconfigured: VITE_WS_URL was not set at build time")).toBe(true);
-    expect(isRetryableStatus("error: server_outdated")).toBe(true);
+    expect(isRetryableStatus("error: version")).toBe(true);
+    expect(isRetryableStatus("error: server_outdated")).toBe(false);
     expect(isRetryableStatus("error: session_replaced")).toBe(false);
     expect(isRetryableStatus("error: bad_json")).toBe(false);
     expect(isRetryableStatus("connected")).toBe(false);
@@ -408,11 +409,14 @@ describe("error classification", () => {
     expect(isDisconnectStatus("error: session_replaced")).toBe(false);
   });
 
-  it("hides Retry for session_replaced and shows it for other fatal codes", () => {
+  it("hides Retry for non-retryable fatal codes and shows it for the rest", () => {
     ui.setTitleStatus("error: session_replaced", true);
     expect(el("retry").hidden).toBe(true);
     expect(el("play").disabled).toBe(true);
     ui.setTitleStatus("error: server_outdated", true);
+    expect(el("retry").hidden).toBe(true);
+    expect(el("play").disabled).toBe(true);
+    ui.setTitleStatus("error: version", true);
     expect(el("retry").hidden).toBe(false);
     expect(el("play").disabled).toBe(true);
     ui.setTitleStatus("error: bad_json", true);

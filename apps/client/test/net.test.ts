@@ -146,6 +146,19 @@ describe("RoomClient hello and token storage", () => {
     expect(JSON.parse(ws.sent[ws.sent.length - 1])).toEqual({ v: PROTOCOL_VERSION, t: "input", seq: 1, dx: 1, dy: 0 });
   });
 
+  it("reports authenticated only for the current welcomed socket", () => {
+    const client = new RoomClient("ws://server.test:8787", handlers);
+    expect(client.authenticated).toBe(false);
+    client.connect();
+    const ws = latestSocket();
+    ws.simulateOpen();
+    expect(client.authenticated).toBe(false);
+    ws.simulateMessage(welcomeFrame("tok-1"));
+    expect(client.authenticated).toBe(true);
+    ws.simulateClose();
+    expect(client.authenticated).toBe(false);
+  });
+
   it("does not send input before welcome", () => {
     const client = new RoomClient("ws://server.test:8787", handlers);
     client.connect();
