@@ -144,6 +144,10 @@ checks. Re-measured after the deep-audit code fixes (Windows 10
 x64, Node v24.15.0): `npm test` -- 361 pass, 0 fail (engine 59, opengame 15,
 client 123, server 109, timeline 27, character sheet 28), and `npm run check`
 (typecheck, build, tests, format, timeline and character-sheet checks) exits 0.
+Re-measured after merging the companion-chat, map-blueprint and agent-docs PRs
+and the dependency updates (Windows 10 x64, Node v24.15.0): `npm test` -- 367
+pass, 0 fail (engine 59, opengame 15, client 124, server 114, timeline 27,
+character sheet 28), and `npm run check` exits 0.
 Metrics 1 and 3 and
 kill criteria 1-2 remain **not measured**: nothing here is a claim about fun,
 and the next step is still the two-tester playtest above.

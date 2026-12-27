@@ -14,8 +14,8 @@ game. Neither directory exists yet.
 
 The current workspaces are `engine/` (pure simulation and wire contracts),
 `platform/opengame/` (the OpenGame adapter), `apps/server/` (the authoritative
-room) and `apps/client/` (the Three.js OpenGame build). Chip War is developed
-outside this repository.
+rooms: hub and field) and `apps/client/` (the Three.js OpenGame build). Chip
+War is developed outside this repository.
 
 ## Choosing work
 
@@ -96,6 +96,7 @@ Local commands:
 
 ```bash
 npm ci             # clean install from the lockfile on a fresh checkout
+npm run check     # typecheck, build, tests, format, timeline and character-sheet checks
 npm test           # every workspace's tests + timeline and character-sheet suites
 npm run build      # every workspace's build
 npm run typecheck
