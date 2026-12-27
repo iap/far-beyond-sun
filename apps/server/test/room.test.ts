@@ -1,4 +1,6 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
+import { createServer } from "node:http";
+import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -68,6 +70,41 @@ function closedWith(port: number, headers?: Record<string, string>): Promise<num
     ws.on("close", (code) => resolve(code));
     ws.on("error", reject);
   });
+}
+
+/** Raw upgrade that never answers the server's close frame, to observe a lingering socket. */
+function rawUpgrade(port: number, path: string, origin: string): Promise<{ socket: Socket; received: string[] }> {
+  return new Promise((resolve, reject) => {
+    const received: string[] = [];
+    const socket = netConnect(port, "127.0.0.1", () => {
+      socket.write(
+        `GET ${path} HTTP/1.1\r\n` +
+          `Host: 127.0.0.1:${port}\r\n` +
+          `Upgrade: websocket\r\n` +
+          `Connection: Upgrade\r\n` +
+          `Sec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\n` +
+          `Sec-WebSocket-Version: 13\r\n` +
+          `Origin: ${origin}\r\n\r\n`,
+      );
+    });
+    socket.on("data", (chunk) => received.push(chunk.toString("latin1")));
+    socket.once("error", reject);
+    socket.once("connect", () => resolve({ socket, received }));
+  });
+}
+
+interface ReadyBody {
+  ok: boolean;
+  uptimeMs: number;
+  connections: number;
+  sessions: number;
+  rooms: Array<{ id: string; kind: string; players: number; enemies: number; tick: number }>;
+}
+
+async function fetchReady(port: number): Promise<ReadyBody> {
+  const response = await fetch(`http://127.0.0.1:${port}/ready`);
+  expect(response.status).toBe(200);
+  return (await response.json()) as ReadyBody;
 }
 
 function latest(client: TestClient): Extract<ServerMessage, { t: "snapshot" }> | undefined {
@@ -507,6 +544,9 @@ describe("mmorpg room prototype", () => {
     server = await startServer({ port: 0, maxMessagesPerSecond: 5 });
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
     sockets.push(ws);
+    const messages: ServerMessage[] = [];
+    const started = Date.now();
+    ws.on("message", (data) => messages.push(JSON.parse(data.toString()) as ServerMessage));
     const closed = new Promise<number>((resolve, reject) => {
       ws.on("close", (code) => resolve(code));
       ws.on("error", reject);
@@ -514,6 +554,11 @@ describe("mmorpg room prototype", () => {
     await new Promise<void>((resolve) => ws.on("open", () => resolve()));
     for (let i = 0; i < 10 && ws.readyState === WebSocket.OPEN; i++) ws.send("{not json");
     expect(await closed).toBe(1008);
+    const elapsed = Date.now() - started;
+    // The per-socket rate limit is what closed it, not the hello timeout.
+    expect(messages.some((m) => m.t === "error" && m.code === "bad_message" && m.message === "message rate exceeded")).toBe(true);
+    expect(messages.some((m) => m.t === "error" && m.code === "hello_timeout")).toBe(false);
+    expect(elapsed).toBeLessThan(1000);
   });
 
   it("does not leak a session bound to a dead socket when the hello store write fails", async () => {
@@ -838,8 +883,37 @@ describe("mmorpg room prototype", () => {
     expect(server.commandLog("area-1")).toBeDefined();
 
     a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
-    await waitFor(() => lastRoom(a)?.room.kind === "hub");
-    expect(lastRoom(b)?.room.kind).toBe("area"); // returning is per player, not the group
+    await waitFor(() => lastRoom(a)?.room.kind === "hub" && lastRoom(b)?.room.kind === "hub");
+    // Returning is symmetric with entering: the whole group comes home together.
+    expect(lastRoom(a)!.room.players).toEqual(expect.arrayContaining([aId, bId]));
+    expect(lastRoom(b)!.room.players).toEqual(expect.arrayContaining([aId, bId]));
+    expect(lastRoom(a)!.room.groups).toHaveLength(0); // the group is dissolved on return
+  });
+
+  it("refuses a group return when the hub cannot seat every member", async () => {
+    server = await startServer({ port: 0, maxPlayers: 2 });
+    const a = await connect(server.port);
+    const b = await connect(server.port);
+    const aId = a.welcome.session.playerId;
+    const bId = b.welcome.session.playerId;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: bId }));
+    await waitFor(() => (lastRoom(b)?.room.invites.length ?? 0) === 1);
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: aId }));
+    await waitFor(() => (lastRoom(a)?.room.groups.length ?? 0) === 1);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area" && lastRoom(b)?.room.kind === "area");
+
+    const c = await connect(server.port); // hub now has 1 of 2 seats: too few for both
+    await waitFor(() => lastRoom(c)?.room.players.length === 1);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
+    await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "room_full"));
+    expect(lastRoom(a)?.room.kind).toBe("area");
+    expect(lastRoom(b)?.room.kind).toBe("area");
+
+    c.ws.close();
+    await waitFor(() => server!.commandLog("hub-1")!.log.events.some((e) => e.type === "leave" && e.player === c.welcome.session.playerId));
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "hub" && lastRoom(b)?.room.kind === "hub");
   });
 
   it("does not move an invited player until they accept", async () => {
@@ -1171,6 +1245,365 @@ describe("mmorpg room prototype", () => {
       errorSpy.mockRestore();
     }
   });
+
+  it("rejects a blank DATA_FILE instead of silently using in-memory or a stray file", async () => {
+    await expect(startServer({ port: 0, dataFile: "" })).rejects.toThrow(/DATA_FILE must not be blank/);
+    await expect(startServer({ port: 0, dataFile: "   " })).rejects.toThrow(/DATA_FILE must not be blank/);
+  });
+
+  it("releases the store lock and rejects cleanly when the listen port is taken", async () => {
+    const blocker = createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", () => resolve()));
+    const taken = (blocker.address() as AddressInfo).port;
+    const dataFile = join(mkdtempSync(join(tmpdir(), "fbts-server-")), "world.db");
+    try {
+      await expect(startServer({ port: taken, dataFile })).rejects.toThrow();
+      expect(existsSync(`${dataFile}.lock`)).toBe(false);
+      const second = await startServer({ port: 0, dataFile });
+      try {
+        expect(second.port).toBeGreaterThan(0);
+        const a = await connect(second.port);
+        expect(a.welcome.session.playerId).toBeDefined();
+      } finally {
+        await second.close();
+      }
+    } finally {
+      await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    }
+  });
+
+  it("ignores frames sent after a protocol rejection until the socket closes", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store });
+    const observer = await connect(server.port);
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
+    sockets.push(ws);
+    const messages: ServerMessage[] = [];
+    ws.on("message", (data) => messages.push(JSON.parse(data.toString()) as ServerMessage));
+    await new Promise<void>((resolve) => ws.on("open", () => resolve()));
+    // Pipeline a non-hello frame (fails with not_authenticated) immediately
+    // followed by a valid hello and chat: the rejected socket must not act.
+    ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 1, dx: 0, dy: 0 }));
+    ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello" }));
+    ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "chat", text: "after rejection" }));
+    await waitFor(() => messages.some((m) => m.t === "error" && m.code === "not_authenticated"));
+    await sleep(150);
+    expect(messages.some((m) => m.t === "welcome")).toBe(false);
+    expect(observer.messages.some((m) => m.t === "chat" && m.text === "after rejection")).toBe(false);
+    expect(store.listSessions()).toHaveLength(1); // only the observer's identity
+  });
+
+  it("counts origin-rejected sockets in admission until they close, then frees the slot", async () => {
+    server = await startServer({ port: 0, maxConnectionsPerIp: 1, allowedOrigins: ["http://allowed.example"] });
+    const raw = await rawUpgrade(server.port, "/", "http://evil.example");
+    try {
+      await waitFor(() => raw.received.join("").includes('"code":"origin"'));
+      // The raw client never answers the close frame, so the server-side
+      // socket lingers; it still holds the per-address admission slot.
+      expect(await closedWith(server.port)).toBe(1013);
+      expect((await fetchReady(server.port)).connections).toBe(1);
+    } finally {
+      raw.socket.destroy();
+    }
+    let connections = 1;
+    for (let i = 0; i < 200 && connections !== 0; i++) {
+      await sleep(10);
+      connections = (await fetchReady(server.port)).connections;
+    }
+    expect(connections).toBe(0);
+    const admitted = await connect(server.port);
+    expect(admitted.welcome.session.playerId).toBeDefined();
+  });
+
+  it("rejects binary frames with bad_message text frames only", async () => {
+    server = await startServer({ port: 0 });
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
+    sockets.push(ws);
+    const error = await new Promise<Extract<ServerMessage, { t: "error" }>>((resolve, reject) => {
+      ws.on("open", () => ws.send(Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello" }))));
+      ws.on("message", (data) => {
+        const msg = JSON.parse(data.toString()) as ServerMessage;
+        if (msg.t === "error") resolve(msg);
+      });
+      ws.on("error", reject);
+    });
+    expect(error.code).toBe("bad_message");
+    expect(error.message).toBe("text frames only");
+  });
+
+  it("serves /health for GET/HEAD (405 otherwise), /ready JSON, and rejects upgrades on other paths", async () => {
+    server = await startServer({ port: 0 });
+    const base = `http://127.0.0.1:${server.port}`;
+
+    const get = await fetch(`${base}/health`);
+    expect(get.status).toBe(200);
+    expect(await get.text()).toBe("ok");
+    const head = await fetch(`${base}/health`, { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe("");
+    const post = await fetch(`${base}/health`, { method: "POST" });
+    expect(post.status).toBe(405);
+    expect(await post.text()).toContain("GET or HEAD");
+
+    const readyResponse = await fetch(`${base}/ready`);
+    expect(readyResponse.status).toBe(200);
+    expect(readyResponse.headers.get("content-type")).toBe("application/json");
+    const ready = (await readyResponse.json()) as ReadyBody;
+    expect(ready.ok).toBe(true);
+    expect(ready.uptimeMs).toBeGreaterThanOrEqual(0);
+    expect(ready.connections).toBe(0);
+    expect(ready.sessions).toBe(0);
+    expect(ready.rooms.map((room) => room.id).sort()).toEqual(["area-1", "hub-1"]);
+    for (const room of ready.rooms) {
+      expect(room.kind === "hub" || room.kind === "area").toBe(true);
+      expect(typeof room.players).toBe("number");
+      expect(typeof room.enemies).toBe("number");
+      expect(typeof room.tick).toBe("number");
+    }
+    expect((await fetch(`${base}/ready`, { method: "POST" })).status).toBe(405);
+
+    const wrongPath = await new Promise<boolean>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${server!.port}/not-ws`);
+      let opened = false;
+      const done = () => {
+        if (!opened) resolve(false);
+      };
+      ws.on("open", () => {
+        opened = true;
+        ws.close();
+        resolve(true);
+      });
+      ws.on("error", done);
+      ws.on("close", done);
+    });
+    expect(wrongPath).toBe(false);
+  });
+
+  it("binds 127.0.0.1 by default and reports the bound host", async () => {
+    server = await startServer({ port: 0 });
+    expect(server.host).toBe("127.0.0.1");
+    await server.close();
+    server = undefined;
+    server = await startServer({ port: 0, host: "127.0.0.1" });
+    expect(server.host).toBe("127.0.0.1");
+    const a = await connect(server.port);
+    expect(a.welcome.session.playerId).toBeDefined();
+  });
+
+  it("bounds pre-auth message rate per address and rejects oversized pre-auth frames", async () => {
+    server = await startServer({ port: 0 });
+    const messages: ServerMessage[] = [];
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}`);
+    sockets.push(ws);
+    const closed = new Promise<number>((resolve, reject) => {
+      ws.on("close", (code) => resolve(code));
+      ws.on("error", reject);
+    });
+    ws.on("message", (data) => messages.push(JSON.parse(data.toString()) as ServerMessage));
+    await new Promise<void>((resolve) => ws.on("open", () => resolve()));
+    for (let i = 0; i < 21 && ws.readyState === WebSocket.OPEN; i++) ws.send("{not json");
+    expect(await closed).toBe(1008);
+    expect(messages.some((m) => m.t === "error" && m.code === "bad_message" && m.message === "too many messages before hello")).toBe(true);
+
+    const oversized = new WebSocket(`ws://127.0.0.1:${server.port}`);
+    sockets.push(oversized);
+    const oversizedError = await new Promise<Extract<ServerMessage, { t: "error" }>>((resolve, reject) => {
+      oversized.on("open", () => oversized.send("x".repeat(2000)));
+      oversized.on("message", (data) => {
+        const msg = JSON.parse(data.toString()) as ServerMessage;
+        if (msg.t === "error") resolve(msg);
+      });
+      oversized.on("error", reject);
+    });
+    expect(oversizedError.code).toBe("bad_message");
+    expect(oversizedError.message).toBe("message too long before hello");
+  });
+
+  it("limits fresh identity creation per address per minute", async () => {
+    // Hub cap 64 so 30 concurrent fresh identities fit; only the per-address
+    // identity budget is under test.
+    server = await startServer({ port: 0, maxPlayers: 64, maxConnectionsPerIp: 64 });
+    for (let i = 0; i < 15; i++) await connect(server.port);
+    await sleep(1100); // stay under the 20/s pre-auth window
+    for (let i = 0; i < 15; i++) await connect(server.port);
+    await sleep(1100);
+    // The 31st fresh hello is over the 30/min budget for this address.
+    const refused = await new Promise<{ error?: Extract<ServerMessage, { t: "error" }>; code: number }>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${server!.port}`);
+      sockets.push(ws);
+      let error: Extract<ServerMessage, { t: "error" }> | undefined;
+      ws.on("open", () => ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "hello" })));
+      ws.on("message", (data) => {
+        const msg = JSON.parse(data.toString()) as ServerMessage;
+        if (msg.t === "error") error = msg;
+      });
+      ws.on("close", (code) => resolve({ error, code }));
+      ws.on("error", reject);
+    });
+    expect(refused.error?.code).toBe("bad_input");
+    expect(refused.error?.message).toBe("too many new sessions from this address; try again later");
+    expect(refused.code).toBe(1008);
+  }, 15000);
+
+  it("replies once per window when a player exceeds the input budget", async () => {
+    server = await startServer({ port: 0 });
+    const a = await connect(server.port);
+    for (let i = 1; i <= 45; i++) a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: i, dx: 0, dy: 0 }));
+    await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "bad_input" && m.message === "rate limit exceeded"));
+    await sleep(150);
+    const rateErrors = a.messages.filter((m) => m.t === "error" && m.code === "bad_input" && m.message === "rate limit exceeded");
+    expect(rateErrors).toHaveLength(1);
+  });
+
+  it("does not reset the rate window when the same player reconnects", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store });
+    const a = await connect(server.port);
+    const token = a.welcome.session.token;
+    const playerId = a.welcome.session.playerId;
+    for (let i = 1; i <= 41; i++) a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: i, dx: 0, dy: 0 }));
+    await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "bad_input" && m.message === "rate limit exceeded"));
+    await new Promise<void>((resolve) => {
+      a.ws.once("close", () => resolve());
+      a.ws.close();
+    });
+
+    const b = await connect(server.port, token);
+    expect(b.welcome.session.playerId).toBe(playerId);
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 42, dx: 0, dy: 0 }));
+    // The window survived the reconnect: the input is still over budget (and
+    // the one over-limit error was already sent in this window), so no ack.
+    await sleep(150);
+    expect(b.messages.some((m) => m.t === "error" && m.code === "bad_input" && m.message === "rate limit exceeded")).toBe(false);
+    expect(latest(b)?.ack[playerId] ?? 0).toBe(0);
+  });
+
+  it("closes a live socket when its stored session expires", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, sessionTtlMs: 120, sweepIntervalMs: 20 });
+    const a = await connect(server.port);
+    await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "token_expired"), 3000);
+    expect(a.messages.some((m) => m.t === "error" && m.code === "token_expired" && m.message === "the session expired; reconnect without a token")).toBe(true);
+    await waitFor(() => store.listSessions().length === 0);
+    // The stored row is revoked while the socket is still open; the runtime
+    // record must be released when that socket closes (not kept forever), and
+    // the player must leave the room.
+    const deadline = Date.now() + 3000;
+    let ready = await fetchReady(server.port);
+    while ((ready.sessions !== 0 || ready.connections !== 0) && Date.now() < deadline) {
+      await sleep(20);
+      ready = await fetchReady(server.port);
+    }
+    expect(ready.sessions).toBe(0);
+    expect(ready.connections).toBe(0);
+    expect(ready.rooms.find((room) => room.id === "hub-1")?.players).toBe(0);
+  });
+
+  it("closes a live socket when its session passes the absolute age cap", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, sessionTtlMs: 60_000, maxSessionAgeMs: 100, sweepIntervalMs: 20 });
+    const a = await connect(server.port);
+    await waitFor(() => a.messages.some((m) => m.t === "error" && m.code === "token_expired"), 3000);
+    expect(a.messages.some((m) => m.t === "error" && m.code === "token_expired" && m.message === "the session is too old; reconnect without a token")).toBe(
+      true,
+    );
+  });
+
+  it("logs a missing character as a skipped kill award and records xp 0 in the audit", async () => {
+    const content: AreaContent = {
+      creatures: [{ kind: "mossling", hp: 25, speed: 60, xp: 25 }],
+      spawns: [{ id: "c_1", kind: "mossling", x: 500, y: 500 }],
+      respawnTicks: 10_000,
+    };
+    const store = new InMemoryStore();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      server = await startServer({ port: 0, store, areaContent: content });
+      const a = await connect(server.port);
+      const me = a.welcome.session.playerId;
+      const characterId = a.welcome.session.characterId;
+      a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+      await waitFor(() => lastRoom(a)?.room.kind === "area");
+      await waitFor(() => (latest(a)?.enemies.length ?? 0) > 0, 5000);
+      store.deleteCharacter(characterId); // the character vanishes before the kill
+
+      let seq = 0;
+      for (let guard = 0; guard < 80 && !server.commandLog("area-1")!.log.events.some((e) => e.type === "kill" && e.player === me); guard++) {
+        const snap = latest(a);
+        const enemy = snap?.enemies.find((e) => e.id === "c_1");
+        const mine = snap?.players.find((pl) => pl.id === me);
+        if (enemy && mine) {
+          const dx = enemy.x - mine.x;
+          const dy = enemy.y - mine.y;
+          if (Math.hypot(dx, dy) <= 70) {
+            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: 0, dy: 0 }));
+            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target: "c_1" }));
+          } else {
+            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: Math.sign(dx), dy: Math.sign(dy) }));
+          }
+        }
+        await sleep(120);
+      }
+      await waitFor(() => server!.commandLog("area-1")!.log.events.some((e) => e.type === "kill" && e.player === me), 5000);
+      const kill = server.commandLog("area-1")!.log.events.find((e) => e.type === "kill" && e.player === me);
+      expect(kill).toMatchObject({ type: "kill", player: me, enemy: "c_1", xp: 0 });
+      expect(a.messages.some((m) => m.t === "xp")).toBe(false);
+      expect(errorSpy.mock.calls.some((call) => call[0] === `kill award skipped: character ${characterId} is missing`)).toBe(true);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  }, 30000);
+
+  it("logs exhausted kill-award retries and records xp 0 in the audit", async () => {
+    class FailingSaveStore extends InMemoryStore {
+      failing = false;
+      override saveCharacter(character: Parameters<InMemoryStore["saveCharacter"]>[0]): void {
+        if (this.failing) throw new Error("disk full");
+        super.saveCharacter(character);
+      }
+    }
+    const content: AreaContent = {
+      creatures: [{ kind: "mossling", hp: 25, speed: 60, xp: 25 }],
+      spawns: [{ id: "c_1", kind: "mossling", x: 500, y: 500 }],
+      respawnTicks: 10_000,
+    };
+    const store = new FailingSaveStore();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      server = await startServer({ port: 0, store, areaContent: content });
+      const a = await connect(server.port);
+      const me = a.welcome.session.playerId;
+      a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+      await waitFor(() => lastRoom(a)?.room.kind === "area");
+      await waitFor(() => (latest(a)?.enemies.length ?? 0) > 0, 5000);
+      store.failing = true; // every award write fails until the retries run out
+
+      let seq = 0;
+      for (let guard = 0; guard < 80 && !server.commandLog("area-1")!.log.events.some((e) => e.type === "kill" && e.player === me); guard++) {
+        const snap = latest(a);
+        const enemy = snap?.enemies.find((e) => e.id === "c_1");
+        const mine = snap?.players.find((pl) => pl.id === me);
+        if (enemy && mine) {
+          const dx = enemy.x - mine.x;
+          const dy = enemy.y - mine.y;
+          if (Math.hypot(dx, dy) <= 70) {
+            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: 0, dy: 0 }));
+            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "attack", target: "c_1" }));
+          } else {
+            a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: ++seq, dx: Math.sign(dx), dy: Math.sign(dy) }));
+          }
+        }
+        await sleep(120);
+      }
+      await waitFor(() => server!.commandLog("area-1")!.log.events.some((e) => e.type === "kill" && e.player === me), 5000);
+      const kill = server.commandLog("area-1")!.log.events.find((e) => e.type === "kill" && e.player === me);
+      expect(kill).toMatchObject({ type: "kill", player: me, enemy: "c_1", xp: 0 });
+      expect(a.messages.some((m) => m.t === "xp")).toBe(false);
+      expect(errorSpy.mock.calls.some((call) => call[0] === "kill award failed after retries: Error: disk full")).toBe(true);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  }, 30000);
 
   it("steps the hub and the field with sixteen players within the gross tick budget", () => {
     const hub = createHub();

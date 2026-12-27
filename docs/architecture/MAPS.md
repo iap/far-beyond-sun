@@ -17,14 +17,14 @@ Two different things share the word "map", so they are kept apart:
 
 ## What exists today
 
-One constant arena: `ARENA = 1000` (engine/src/sim.ts:12) and an empty
-engine world (`createRoom()`, engine/src/sim.ts:149). The server builds its
-two rooms from it -- `createHub()` and `createArea()` in
-apps/server/src/rooms.ts:54,67 -- and the client draws a flat floor plus
-decoration props only: a plaza, gate ring and lamp pillars in the hub
-(`buildHubProps`, apps/client/src/renderer.ts:345) and trees and rocks in
-the field (`buildProps`, apps/client/src/renderer.ts:378). Every room is that
-same 1000x1000 plane. There are no obstacles, zones, portals or map data.
+One constant arena: `ARENA = 1000` and an empty engine world (`createRoom()`),
+both in `engine/src/sim.ts`. The server builds its two rooms from it --
+`createHub()` and `createArea()` in `apps/server/src/rooms.ts` -- and the
+client draws a flat floor plus decoration props only: a plaza, gate ring and
+lamp pillars in the hub (`buildHubProps` in `apps/client/src/renderer.ts`) and
+trees and rocks in the field (`buildProps` in `apps/client/src/renderer.ts`).
+Every room is that same 1000x1000 plane. There are no obstacles, zones,
+portals or map data.
 
 ## Local map (proposed shape)
 

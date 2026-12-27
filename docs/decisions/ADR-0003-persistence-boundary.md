@@ -25,6 +25,16 @@ creates the `DATA_FILE` parent directory if missing, takes a `<path>.lock` pid
 lock (one writer only, with a `.lock.takeover` mutex while replacing a stale
 lock) and runs in WAL mode.
 
+Note (2026-12-27): the current interface differs from the sketch below in a
+few more places. `IdKind` is now `"player" | "character"` only: activity and
+group ids are not store counters, and group ids are in-memory (groups are
+ephemeral room state and are never persisted). `createSession` is
+`createSession(tokenHash: string, session: Session, expiresAt: number,
+createdAt?: number)` -- the optional `createdAt` defaults to `Date.now()` and
+is stored so the absolute session lifetime (`MAX_SESSION_AGE_MS`) survives a
+restart; `listSessions()` returns it alongside `expiresAt`. Stored sessions
+also carry `expiresAt` and `createdAt`.
+
 ## Context
 
 The authoritative server keeps sessions, characters, xp and every room's

@@ -1,13 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CANVAS,
   DEFAULT_RECORD,
+  MAX_TEXT_LENGTH,
   PX_PER_M,
   TYPE,
   acceptanceChecks,
@@ -27,6 +28,7 @@ const SCRIPT = fileURLToPath(new URL("./character-sheet.mjs", import.meta.url));
 
 /** Run the CLI as a separate process from a neutral cwd, so the test does not depend on where it is started. */
 const runCli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", cwd: tmpdir() });
+const runCliEnv = (args, env = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", cwd: tmpdir(), env: { ...process.env, ...env } });
 
 const record = () => JSON.parse(readFileSync(DEFAULT_RECORD, "utf8"));
 const withBody = (body) => {
@@ -40,11 +42,15 @@ const withScreen = (screen) => {
 
 test("writeAtomic writes the full content and leaves no temp file", () => {
   const dir = mkdtempSync(join(tmpdir(), "sheet-atomic-"));
-  const path = join(dir, "wanderer-01.svg");
-  writeAtomic(path, "<svg>one</svg>");
-  writeAtomic(path, "<svg>two</svg>");
-  assert.equal(readFileSync(path, "utf8"), "<svg>two</svg>");
-  assert.deepEqual(readdirSync(dir), ["wanderer-01.svg"]);
+  try {
+    const path = join(dir, "wanderer-01.svg");
+    writeAtomic(path, "<svg>one</svg>");
+    writeAtomic(path, "<svg>two</svg>");
+    assert.equal(readFileSync(path, "utf8"), "<svg>two</svg>");
+    assert.deepEqual(readdirSync(dir), ["wanderer-01.svg"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the committed record is valid", () => {
@@ -215,48 +221,60 @@ test("the CLI rejects an unknown flag with exit 2", () => {
 
 test("the CLI reports unreadable files and malformed JSON as distinct one-line errors", () => {
   const dir = mkdtempSync(join(tmpdir(), "sheet-cli-"));
-  const bad = join(dir, "bad.json");
-  writeFileSync(bad, "{ not json\n");
-  const missing = join(dir, "missing.json");
+  try {
+    const bad = join(dir, "bad.json");
+    writeFileSync(bad, "{ not json\n");
+    const missing = join(dir, "missing.json");
 
-  const badRun = runCli(bad, dir);
-  assert.equal(badRun.status, 1);
-  assert.equal(badRun.stdout, "");
-  assert.equal(badRun.stderr.trimEnd().split("\n").length, 1, "one line, no stack trace");
-  assert.ok(badRun.stderr.startsWith(`error: invalid JSON in ${bad}: `), badRun.stderr);
-  assert.ok(!/at JSON\.parse|at file:/.test(badRun.stderr), "no stack trace");
+    const badRun = runCli(bad, dir);
+    assert.equal(badRun.status, 1);
+    assert.equal(badRun.stdout, "");
+    assert.equal(badRun.stderr.trimEnd().split("\n").length, 1, "one line, no stack trace");
+    assert.ok(badRun.stderr.startsWith(`error: invalid JSON in ${bad}: `), badRun.stderr);
+    assert.ok(!/at JSON\.parse|at file:/.test(badRun.stderr), "no stack trace");
 
-  const missingRun = runCli(missing, dir);
-  assert.equal(missingRun.status, 1);
-  assert.equal(missingRun.stdout, "");
-  assert.equal(missingRun.stderr.trimEnd().split("\n").length, 1, "one line, no stack trace");
-  assert.ok(missingRun.stderr.startsWith(`error: cannot read ${missing}: `), missingRun.stderr);
-  assert.ok(!/at Module\.|at file:/.test(missingRun.stderr), "no stack trace");
+    const missingRun = runCli(missing, dir);
+    assert.equal(missingRun.status, 1);
+    assert.equal(missingRun.stdout, "");
+    assert.equal(missingRun.stderr.trimEnd().split("\n").length, 1, "one line, no stack trace");
+    assert.ok(missingRun.stderr.startsWith(`error: cannot read ${missing}: `), missingRun.stderr);
+    assert.ok(!/at Module\.|at file:/.test(missingRun.stderr), "no stack trace");
 
-  assert.match(badRun.stderr, /^error: invalid JSON in /);
-  assert.match(missingRun.stderr, /^error: cannot read /);
-  assert.ok(!missingRun.stderr.includes("invalid JSON"), "the unreadable error is not reported as bad JSON");
-  assert.ok(!badRun.stderr.includes("cannot read"), "the bad JSON error is not reported as unreadable");
-  assert.deepEqual(readdirSync(dir), ["bad.json"], "nothing is written for a failed read");
+    assert.match(badRun.stderr, /^error: invalid JSON in /);
+    assert.match(missingRun.stderr, /^error: cannot read /);
+    assert.ok(!missingRun.stderr.includes("invalid JSON"), "the unreadable error is not reported as bad JSON");
+    assert.ok(!badRun.stderr.includes("cannot read"), "the bad JSON error is not reported as unreadable");
+    assert.deepEqual(readdirSync(dir), ["bad.json"], "nothing is written for a failed read");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the CLI creates a nested output directory before writing", () => {
   const dir = mkdtempSync(join(tmpdir(), "sheet-out-"));
-  const out = join(dir, "a", "b", "c");
-  const r = runCli(DEFAULT_RECORD, out);
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stderr, "");
-  assert.match(r.stdout, /^wrote /);
-  assert.deepEqual(readdirSync(out), ["wanderer-01.svg"]);
+  try {
+    const out = join(dir, "a", "b", "c");
+    const r = runCli(DEFAULT_RECORD, out);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, "");
+    assert.match(r.stdout, /^wrote /);
+    assert.deepEqual(readdirSync(out), ["wanderer-01.svg"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the CLI rejects an extra positional argument with exit 2", () => {
   const out = mkdtempSync(join(tmpdir(), "sheet-extra-"));
-  const r = runCli(DEFAULT_RECORD, out, "extra");
-  assert.equal(r.status, 2);
-  assert.equal(r.stdout, "");
-  assert.match(r.stderr, /unexpected argument: extra/);
-  assert.deepEqual(readdirSync(out), []);
+  try {
+    const r = runCli(DEFAULT_RECORD, out, "extra");
+    assert.equal(r.status, 2);
+    assert.equal(r.stdout, "");
+    assert.match(r.stderr, /unexpected argument: extra/);
+    assert.deepEqual(readdirSync(out), []);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
 });
 
 test("acceptance is required and validated", () => {
@@ -393,4 +411,129 @@ test("identity covers every drawn field, ignores property order and rejects dupl
   assert.deepEqual(duplicateDocIds([{ print: { slug: "wanderer" } }]), []);
   // A slug without a number has no derivable identity.
   assert.ok(validateRecord({ ...record, print: { ...record.print, slug: "wanderer" } }).some((e) => e.includes("numeric") || e.includes("ending in a number")));
+});
+
+test("overlong drawn strings are validation errors, not render throws", () => {
+  const long = "x".repeat(MAX_TEXT_LENGTH + 1);
+  const errors = validateRecord({
+    ...record(),
+    print: { ...record().print, archetype: long },
+    screen: {
+      ...record().screen,
+      id: long,
+      acceptance: { ...record().screen.acceptance, reviewer: long },
+    },
+  });
+  assert.ok(
+    errors.some((e) => e === `print.archetype must be at most ${MAX_TEXT_LENGTH} characters`),
+    errors.join("\n"),
+  );
+  assert.ok(
+    errors.some((e) => e === `screen.id must be at most ${MAX_TEXT_LENGTH} characters`),
+    errors.join("\n"),
+  );
+  assert.ok(
+    errors.some((e) => e === `screen.acceptance.reviewer must be at most ${MAX_TEXT_LENGTH} characters`),
+    errors.join("\n"),
+  );
+  // At the limit the record is still valid and renders.
+  const atLimit = "x".repeat(MAX_TEXT_LENGTH);
+  assert.deepEqual(
+    validateRecord({
+      ...record(),
+      print: { ...record().print, archetype: atLimit },
+      screen: { ...record().screen, id: atLimit, acceptance: { ...record().screen.acceptance, reviewer: atLimit } },
+    }),
+    [],
+  );
+  assert.doesNotThrow(() =>
+    renderSheet({
+      ...record(),
+      print: { ...record().print, archetype: atLimit },
+      screen: { ...record().screen, id: atLimit, acceptance: { ...record().screen.acceptance, reviewer: atLimit } },
+    }),
+  );
+});
+
+test("a render throw in single-record mode prints the record path and exits 2", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sheet-overflow-"));
+  try {
+    // A valid slug that is long enough for the SOURCE row to overflow the title block.
+    const slug = `wanderer-${"a".repeat(60)}-1`;
+    const rec = record();
+    rec.print.slug = slug;
+    assert.deepEqual(validateRecord(rec), [], "the record passes validation");
+    const file = join(dir, "overflow.json");
+    writeFileSync(file, JSON.stringify(rec, null, 2));
+    const out = join(dir, "out");
+    const r = runCli(file, out);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stdout, "");
+    assert.ok(r.stderr.startsWith(`${file}: `), r.stderr);
+    assert.ok(r.stderr.includes("text overflows"), r.stderr);
+    assert.equal(r.stderr.trimEnd().split("\n").length, 1, "one line, no stack trace");
+    assert.ok(!/at (fit|titleBlock|renderSheet|file:)/.test(r.stderr), "no stack trace");
+    assert.equal(existsSync(out), false, "nothing is written");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a validation failure in single-record mode names the record and exits 2", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sheet-invalid-"));
+  try {
+    const rec = record();
+    rec.print.archetype = "x".repeat(MAX_TEXT_LENGTH + 1);
+    const file = join(dir, "invalid.json");
+    writeFileSync(file, JSON.stringify(rec, null, 2));
+    const out = join(dir, "out");
+    const r = runCli(file, out);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stdout, "");
+    assert.ok(r.stderr.startsWith(`${file}:\n- `), r.stderr);
+    assert.ok(r.stderr.includes(`print.archetype must be at most ${MAX_TEXT_LENGTH} characters`), r.stderr);
+    assert.equal(existsSync(out), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("set mode propagates a non-zero per-record exit code", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sheet-set-"));
+  try {
+    const rec = record();
+    rec.print.archetype = "x".repeat(MAX_TEXT_LENGTH + 1);
+    writeFileSync(join(dir, "wanderer-01.json"), JSON.stringify(rec, null, 2));
+    const r = runCliEnv([], { CHARACTERS_DIR: dir });
+    assert.equal(r.status, 2, "the per-record validation code 2 is propagated, not collapsed to 1");
+    assert.equal(r.stdout, "");
+    assert.ok(r.stderr.startsWith(`${join(dir, "wanderer-01.json")}:\n- `), r.stderr);
+
+    const ok = mkdtempSync(join(tmpdir(), "sheet-set-ok-"));
+    try {
+      writeFileSync(join(ok, "wanderer-01.json"), JSON.stringify(record(), null, 2));
+      const good = runCliEnv([], { CHARACTERS_DIR: ok });
+      assert.equal(good.status, 0, good.stderr);
+      assert.match(good.stdout, /^wrote /);
+    } finally {
+      rmSync(ok, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("set mode reports a missing characters directory cleanly", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sheet-missing-"));
+  try {
+    const missing = join(dir, "does-not-exist");
+    const r = runCliEnv([], { CHARACTERS_DIR: missing });
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, "");
+    assert.ok(r.stderr.startsWith(`error: cannot read ${missing}: `), r.stderr);
+    assert.equal(r.stderr.trimEnd().split("\n").length, 1, "one line, no stack trace");
+    assert.ok(!/at readdirSync|at file:/.test(r.stderr), "no stack trace");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

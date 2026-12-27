@@ -1,23 +1,44 @@
 /**
  * Area content, pure and shared: the field's creature kinds and spawn points,
- * and the one function that places them in a room. The field is a neutral
- * place - passive creatures live on it, players come and go, and it never
- * ends on its own.
+ * and the one function that places them in a room. The field is a shared
+ * place - creatures live on it, players come and go, and it never ends on its
+ * own.
  */
-import { ARENA, spawnEnemy, type RoomState } from "./sim";
+import type { EnemyBehavior } from "./protocol";
+import { ARENA, ENEMY_DAMAGE, spawnEnemy, type EnemyConfig, type RoomState } from "./sim";
 
 /** The arena's middle; maps lay their content out around it. */
 export const ARENA_CENTER = ARENA / 2;
 
+/**
+ * The radius around the entry points that stays free of spawns: a creature
+ * wandering its full WANDER_RADIUS must never drift onto a spawning player.
+ */
+export const SAFE_RING_RADIUS = 100;
+
 export const AREA_KIND = "area";
 
-/** One kind of field creature: what it takes to kill and what a kill is worth. */
+/**
+ * One kind of field creature: what it takes to kill, what a kill is worth and
+ * how it behaves. Kinds default to passive prey (wander, flee when struck); a
+ * hostile kind hunts and strikes players inside its aggro radius instead.
+ */
 export interface CreatureKind {
   kind: string;
   hp: number;
   speed: number;
   /** Xp the player who lands the killing blow earns. */
   xp: number;
+  /** `passive` (default) wanders and flees when struck; `hostile` hunts and strikes. */
+  behavior?: EnemyBehavior;
+  /** Damage per landed strike. Defaults to 0 for passive kinds and `ENEMY_DAMAGE` for hostile ones. */
+  damage?: number;
+  /** Hostile aggro radius (engine default when omitted). */
+  aggroRadius?: number;
+  /** Hostile attack reach (engine default when omitted). */
+  attackRange?: number;
+  /** Hostile attack cooldown in ticks (engine default when omitted). */
+  attackCooldownTicks?: number;
 }
 
 /** One spawn point: a fixed id and home, so a respawn restores the same creature. */
@@ -39,12 +60,22 @@ export interface AreaContent {
 /**
  * One green field a few camera views wide: two creature kinds in loose
  * clusters, none near the entry in the middle (the safe ring), and a fast
- * respawn so the map never goes quiet while a player crosses it.
+ * respawn so the map never goes quiet while a player crosses it. Mosslings
+ * are passive prey that flee when struck; thorncaps are territorial, hunt a
+ * player inside their aggro radius and strike with a telegraphed hit.
  */
 export const AREA_CONTENT: AreaContent = {
   creatures: [
     { kind: "mossling", hp: 100, speed: 90, xp: 25 },
-    { kind: "thorncap", hp: 240, speed: 70, xp: 60 },
+    {
+      kind: "thorncap",
+      hp: 240,
+      speed: 70,
+      xp: 60,
+      behavior: "hostile",
+      damage: ENEMY_DAMAGE,
+      aggroRadius: 220,
+    },
   ],
   spawns: [
     { id: "c_01", kind: "mossling", x: 250, y: 280 },
@@ -67,7 +98,7 @@ export const AREA_CONTENT: AreaContent = {
     { id: "c_18", kind: "mossling", x: 200, y: 560 },
     { id: "c_19", kind: "thorncap", x: 840, y: 500 },
     { id: "c_20", kind: "mossling", x: 800, y: 440 },
-    { id: "c_21", kind: "mossling", x: 350, y: 500 },
+    { id: "c_21", kind: "mossling", x: 200, y: 440 },
   ],
   respawnTicks: 10 * 60,
 };
@@ -81,13 +112,18 @@ export function creatureKind(content: AreaContent, kind: string): CreatureKind |
 export function spawnCreature(room: RoomState, content: AreaContent, spawn: CreatureSpawn): boolean {
   const kind = creatureKind(content, spawn.kind);
   if (!kind) return false;
-  spawnEnemy(
-    room,
-    spawn.id,
-    kind.kind,
-    { x: spawn.x, y: spawn.y },
-    { hp: kind.hp, speed: kind.speed, damage: 0, behavior: "passive", home: { x: spawn.x, y: spawn.y } },
-  );
+  const behavior = kind.behavior ?? "passive";
+  const config: EnemyConfig = {
+    hp: kind.hp,
+    speed: kind.speed,
+    behavior,
+    damage: kind.damage ?? (behavior === "hostile" ? ENEMY_DAMAGE : 0),
+    home: { x: spawn.x, y: spawn.y },
+    ...(kind.aggroRadius !== undefined ? { aggroRadius: kind.aggroRadius } : {}),
+    ...(kind.attackRange !== undefined ? { attackRange: kind.attackRange } : {}),
+    ...(kind.attackCooldownTicks !== undefined ? { attackCooldownTicks: kind.attackCooldownTicks } : {}),
+  };
+  spawnEnemy(room, spawn.id, kind.kind, { x: spawn.x, y: spawn.y }, config);
   return true;
 }
 

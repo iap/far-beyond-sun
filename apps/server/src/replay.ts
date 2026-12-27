@@ -14,6 +14,24 @@ import {
 import { hashSnapshot } from "./canonical";
 import { LOG_VERSION, SIM_TAG, type CommandLog, type LogBaseEnemy, type LogBasePlayer, type LogEvent } from "./command-log";
 
+/** Every event type the replay understands; an unknown type is a malformed log, not a no-op. */
+const KNOWN_EVENT_TYPES = new Set<string>([
+  "join",
+  "leave",
+  "restore",
+  "input",
+  "attack",
+  "power",
+  "activity_created",
+  "spawn",
+  "kill",
+  "chat",
+  "group",
+  "group_accept",
+  "group_decline",
+  "enter",
+]);
+
 export interface ReplayResult {
   /** Hash of the state right after each step, i.e. exactly what the server broadcast at that tick. */
   broadcastHashes: Map<number, string>;
@@ -69,6 +87,10 @@ export function replay(log: CommandLog, finalTick: number): ReplayResult {
     if (event.tick > finalTick) {
       throw new Error(`command log event at tick ${event.tick} is beyond final tick ${finalTick}`);
     }
+    if (!KNOWN_EVENT_TYPES.has((event as { type?: unknown }).type as string)) {
+      throw new Error(`unknown command log event type ${JSON.stringify((event as { type?: unknown }).type)} at tick ${event.tick}`);
+    }
+    if (event.type === "power") checkPower(event, `command log power event at tick ${event.tick}`);
     if (event.type === "activity_created" && event.enemies) checkEnemies(event.enemies, `command log activity_created event at tick ${event.tick}`);
     if (event.type === "spawn") checkEnemies([event.enemy], `command log spawn event at tick ${event.tick}`);
     if (event.type === "restore") checkPlayerState(event.state, `command log restore event at tick ${event.tick}`);
@@ -185,6 +207,28 @@ function checkPlayerState(p: LogBasePlayer, where: string): void {
     (p.respawnAtTick !== undefined && !Number.isFinite(p.respawnAtTick))
   ) {
     throw new Error(`${where} has an invalid player ${JSON.stringify(p)}`);
+  }
+}
+
+/**
+ * Validate a logged power event before replay: a non-finite or non-positive
+ * maxHp, a negative/non-finite damage or a non-boolean `heal` would poison the
+ * player's combat state (and every later hash). An absent `heal` means the
+ * default (heal), exactly as `setPlayerPower` treats it.
+ */
+function checkPower(event: Extract<LogEvent, { type: "power" }>, where: string): void {
+  if (
+    typeof event.player !== "string" ||
+    event.player.length === 0 ||
+    typeof event.maxHp !== "number" ||
+    !Number.isFinite(event.maxHp) ||
+    event.maxHp <= 0 ||
+    typeof event.damage !== "number" ||
+    !Number.isFinite(event.damage) ||
+    event.damage < 0 ||
+    (event.heal !== undefined && typeof event.heal !== "boolean")
+  ) {
+    throw new Error(`${where} is invalid: ${JSON.stringify(event)}`);
   }
 }
 

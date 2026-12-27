@@ -35,6 +35,7 @@ class FakeEventTarget {
 
 class FakeDocument extends FakeEventTarget {
   visibilityState: DocumentVisibilityState = "visible";
+  activeElement: unknown = null;
 }
 
 function fakeKeyboard() {
@@ -50,6 +51,45 @@ describe("Keyboard held-key lifecycle", () => {
     win.dispatch("keydown", { key: "ArrowRight" });
     expect(keyboard.dx()).toBe(1);
     win.dispatch("keyup", { key: "ArrowRight" });
+    expect(keyboard.dx()).toBe(0);
+  });
+
+  it("reads the physical code first so AZERTY still moves with WASD", () => {
+    const { win, keyboard } = fakeKeyboard();
+    win.dispatch("keydown", { key: "z", code: "KeyW" }); // AZERTY: the W key reports key 'z'
+    expect(keyboard.dy()).toBe(-1);
+    win.dispatch("keyup", { key: "z", code: "KeyW" });
+    expect(keyboard.dy()).toBe(0);
+    win.dispatch("keydown", { key: "q", code: "KeyA" }); // AZERTY A key
+    expect(keyboard.dx()).toBe(-1);
+  });
+
+  it("ignores movement while Ctrl, Meta or Alt is held", () => {
+    const { win, keyboard } = fakeKeyboard();
+    win.dispatch("keydown", { key: "ArrowRight", code: "ArrowRight", ctrlKey: true });
+    expect(keyboard.dx()).toBe(0);
+    win.dispatch("keydown", { key: "ArrowRight", code: "ArrowRight", metaKey: true });
+    expect(keyboard.dx()).toBe(0);
+    win.dispatch("keydown", { key: "ArrowRight", code: "ArrowRight", altKey: true });
+    expect(keyboard.dx()).toBe(0);
+    win.dispatch("keydown", { key: "ArrowRight", code: "ArrowRight" });
+    expect(keyboard.dx()).toBe(1);
+    win.dispatch("keyup", { key: "ArrowRight", code: "ArrowRight" });
+    expect(keyboard.dx()).toBe(0);
+  });
+
+  it("releases a held movement key even when a modifier is held at keyup", () => {
+    const { win, keyboard } = fakeKeyboard();
+    win.dispatch("keydown", { key: "ArrowRight", code: "ArrowRight" });
+    expect(keyboard.dx()).toBe(1);
+    // Pressing Ctrl after the movement key and releasing the movement key
+    // first must still stop the character (no stuck input).
+    win.dispatch("keyup", { key: "ArrowRight", code: "ArrowRight", ctrlKey: true });
+    expect(keyboard.dx()).toBe(0);
+
+    win.dispatch("keydown", { key: "d", code: "KeyD" });
+    expect(keyboard.dx()).toBe(1);
+    win.dispatch("keyup", { key: "d", code: "KeyD", altKey: true });
     expect(keyboard.dx()).toBe(0);
   });
 
@@ -102,7 +142,7 @@ function fakeStick() {
   const stick = new PointerStick(
     target as unknown as HTMLElement,
     win as unknown as Window,
-    doc as unknown as Pick<Document, "addEventListener" | "visibilityState">,
+    doc as unknown as Pick<Document, "addEventListener" | "visibilityState" | "activeElement">,
   );
   return { target, win, doc, stick };
 }
@@ -158,7 +198,7 @@ describe("PointerStick", () => {
     new PointerStick(
       target as unknown as HTMLElement,
       win as unknown as Window,
-      doc as unknown as Pick<Document, "addEventListener" | "visibilityState">,
+      doc as unknown as Pick<Document, "addEventListener" | "visibilityState" | "activeElement">,
       (x, y) => taps.push([x, y]),
     );
     target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
@@ -228,6 +268,32 @@ describe("PointerStick", () => {
     expect(stick.active()).toBe(true);
     expect(stick.holding()).toBe(true); // a held press is an attack hold until dragged
   });
+
+  it("blurs a focused form control or button on pointerdown so the keyboard returns to the game", () => {
+    for (const tagName of ["INPUT", "TEXTAREA", "SELECT", "BUTTON"]) {
+      const { target, doc } = fakeStick();
+      let blurred = 0;
+      doc.activeElement = {
+        tagName,
+        blur: () => {
+          blurred += 1;
+        },
+      };
+      target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+      expect(blurred).toBe(1);
+    }
+    // A non-form active element is left alone.
+    const { target, doc } = fakeStick();
+    let blurred = 0;
+    doc.activeElement = {
+      tagName: "CANVAS",
+      blur: () => {
+        blurred += 1;
+      },
+    };
+    target.dispatch("pointerdown", pointer({ clientX: 10, clientY: 10 }));
+    expect(blurred).toBe(0);
+  });
 });
 
 function pad(over: { axes?: number[]; pressed?: number[] } = {}): PadState {
@@ -271,5 +337,23 @@ describe("GamepadInput", () => {
     const diagonal = new GamepadInput(() => [pad({ pressed: [12, 15] })]).poll(); // up + right
     expect(diagonal.dx).toBeCloseTo(Math.SQRT1_2);
     expect(diagonal.dy).toBeCloseTo(-Math.SQRT1_2);
+  });
+
+  it("reports the A button as attack, released with the button or the pad", () => {
+    let state: PadState | null = pad({ pressed: [0] });
+    const input = new GamepadInput(() => [state]);
+    input.poll();
+    expect(input.attacking()).toBe(true);
+
+    state = pad({});
+    input.poll();
+    expect(input.attacking()).toBe(false);
+
+    state = pad({ pressed: [0] });
+    input.poll();
+    expect(input.attacking()).toBe(true);
+    state = null; // pad disconnected
+    input.poll();
+    expect(input.attacking()).toBe(false);
   });
 });

@@ -39,8 +39,13 @@ export const SPEED = 220;
  *     player's saved state with no direction; spawnEnemy validates its config
  *     and coordinates, clamps x/y and home to the enemy-radius bounds, and
  *     initialises lastAttackTick from its own attack cooldown.
+ * v14: spawnEnemy validates id, kind, an integer hp and cooldown before the
+ *     idempotent return; restorePlayer validates and clamps its state, advances
+ *     nextSlot and normalises an expired respawn timer; attack refuses an
+ *     hp-0 attacker or player target; separation runs up to 32 passes (early
+ *     exiting) and stepRoom sorts players once per tick.
  */
-export const SIM_VERSION = 13;
+export const SIM_VERSION = 14;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -175,24 +180,23 @@ export interface EnemyConfig {
  * id is a content bug, so it throws instead of silently keeping the old one.
  */
 export function spawnEnemy(room: RoomState, id: EnemyId, kind: string, at: { x: number; y: number }, config: EnemyConfig = {}): EnemyState {
-  const existing = room.enemies.get(id);
-  if (existing) {
-    if (existing.kind !== kind) throw new Error(`spawnEnemy: ${id} is already a ${existing.kind}, not a ${kind}`);
-    return existing;
-  }
+  // Validate before the idempotent early return: an invalid config is a
+  // content bug even when the id already exists.
+  if (typeof id !== "string" || id.length === 0) throw new Error(`spawnEnemy: id must be a non-empty string, got ${JSON.stringify(id)}`);
+  if (typeof kind !== "string" || kind.length === 0) throw new Error(`spawnEnemy: kind must be a non-empty string, got ${JSON.stringify(kind)}`);
   const hp = config.hp ?? 100;
   const speed = config.speed ?? ENEMY_SPEED;
   const damage = config.damage ?? ENEMY_DAMAGE;
   const aggroRadius = config.aggroRadius ?? ENEMY_AGGRO_RADIUS;
   const attackRange = config.attackRange ?? ENEMY_ATTACK_RANGE;
   const attackCooldownTicks = config.attackCooldownTicks ?? ENEMY_COOLDOWN_TICKS;
-  if (!Number.isFinite(hp) || hp <= 0) throw new Error(`spawnEnemy: hp must be a finite number > 0, got ${hp}`);
+  if (!Number.isFinite(hp) || !Number.isInteger(hp) || hp <= 0) throw new Error(`spawnEnemy: hp must be a finite integer > 0, got ${hp}`);
   if (!Number.isFinite(speed) || speed <= 0) throw new Error(`spawnEnemy: speed must be a finite number > 0, got ${speed}`);
   if (!Number.isFinite(damage) || damage < 0) throw new Error(`spawnEnemy: damage must be a finite number >= 0, got ${damage}`);
   if (!Number.isFinite(aggroRadius) || aggroRadius <= 0) throw new Error(`spawnEnemy: aggroRadius must be a finite number > 0, got ${aggroRadius}`);
   if (!Number.isFinite(attackRange) || attackRange <= 0) throw new Error(`spawnEnemy: attackRange must be a finite number > 0, got ${attackRange}`);
-  if (!Number.isFinite(attackCooldownTicks) || attackCooldownTicks <= 0)
-    throw new Error(`spawnEnemy: attackCooldownTicks must be a finite number > 0, got ${attackCooldownTicks}`);
+  if (!Number.isFinite(attackCooldownTicks) || !Number.isInteger(attackCooldownTicks) || attackCooldownTicks < 1)
+    throw new Error(`spawnEnemy: attackCooldownTicks must be a finite integer >= 1, got ${attackCooldownTicks}`);
   if (!Number.isFinite(at.x)) throw new Error(`spawnEnemy: at.x must be a finite number, got ${at.x}`);
   if (!Number.isFinite(at.y)) throw new Error(`spawnEnemy: at.y must be a finite number, got ${at.y}`);
   const home = config.home ?? at;
@@ -202,6 +206,11 @@ export function spawnEnemy(room: RoomState, id: EnemyId, kind: string, at: { x: 
   // The replay validator only knows these two; a content typo must fail here,
   // not as a refused log later.
   if (behavior !== "passive" && behavior !== "hostile") throw new Error(`spawnEnemy: behavior must be "passive" or "hostile", got ${String(behavior)}`);
+  const existing = room.enemies.get(id);
+  if (existing) {
+    if (existing.kind !== kind) throw new Error(`spawnEnemy: ${id} is already a ${existing.kind}, not a ${kind}`);
+    return existing;
+  }
   const enemy: EnemyState = {
     id,
     kind,
@@ -283,7 +292,33 @@ export function setPlayerPower(room: RoomState, id: PlayerId, power: { maxHp: nu
  * cleared. Replay uses this for a `restore` log event.
  */
 export function restorePlayer(room: RoomState, state: PlayerState): PlayerState {
-  const restored: PlayerState = { ...state, dirX: 0, dirY: 0 };
+  if (!state || typeof state !== "object") throw new Error(`restorePlayer: state must be an object, got ${String(state)}`);
+  if (typeof state.id !== "string" || state.id.length === 0) throw new Error(`restorePlayer: id must be a non-empty string, got ${JSON.stringify(state.id)}`);
+  if (!Number.isFinite(state.x)) throw new Error(`restorePlayer: x must be a finite number, got ${state.x}`);
+  if (!Number.isFinite(state.y)) throw new Error(`restorePlayer: y must be a finite number, got ${state.y}`);
+  if (!Number.isFinite(state.maxHp) || state.maxHp <= 0) throw new Error(`restorePlayer: maxHp must be a finite number > 0, got ${state.maxHp}`);
+  if (!Number.isFinite(state.hp)) throw new Error(`restorePlayer: hp must be a finite number, got ${state.hp}`);
+  if (!Number.isFinite(state.damage) || state.damage < 0) throw new Error(`restorePlayer: damage must be a finite number >= 0, got ${state.damage}`);
+  if (!Number.isInteger(state.slot) || state.slot < 0) throw new Error(`restorePlayer: slot must be a finite integer >= 0, got ${state.slot}`);
+  if (!Number.isFinite(state.lastAttackTick)) throw new Error(`restorePlayer: lastAttackTick must be a finite number, got ${state.lastAttackTick}`);
+  if (state.respawnAtTick !== undefined && (!Number.isInteger(state.respawnAtTick) || state.respawnAtTick < 0))
+    throw new Error(`restorePlayer: respawnAtTick must be a finite integer >= 0, got ${state.respawnAtTick}`);
+  const restored: PlayerState = {
+    ...state,
+    x: clamp(state.x, PLAYER_RADIUS, ARENA - PLAYER_RADIUS),
+    y: clamp(state.y, PLAYER_RADIUS, ARENA - PLAYER_RADIUS),
+    hp: clamp(state.hp, 0, state.maxHp),
+    dirX: 0,
+    dirY: 0,
+  };
+  if (restored.respawnAtTick !== undefined && room.tick >= restored.respawnAtTick) {
+    // The down timer already expired while the player was away: normalise
+    // exactly like stepRoom's respawn path so an hp-0 player is never active.
+    restored.hp = restored.maxHp;
+    Object.assign(restored, spawnPoint(restored.slot));
+    delete restored.respawnAtTick;
+  }
+  room.nextSlot = Math.max(room.nextSlot, restored.slot + 1);
   room.players.set(restored.id, restored);
   return restored;
 }
@@ -306,8 +341,8 @@ export function attack(room: RoomState, attackerId: PlayerId, targetId: PlayerId
   const playerTarget = room.players.get(targetId);
   const enemyTarget = playerTarget ? undefined : room.enemies.get(targetId);
   if (!playerTarget && !enemyTarget) return false;
-  if (isDown(attacker, room.tick)) return false;
-  if (playerTarget && isDown(playerTarget, room.tick)) return false;
+  if (isDown(attacker, room.tick) || attacker.hp <= 0) return false;
+  if (playerTarget && (isDown(playerTarget, room.tick) || playerTarget.hp <= 0)) return false;
   if (room.tick - attacker.lastAttackTick < ATTACK_COOLDOWN_TICKS) return false;
   const target = playerTarget ?? enemyTarget!;
   if (Math.hypot(target.x - attacker.x, target.y - attacker.y) > ATTACK_RANGE) return false;
@@ -367,11 +402,15 @@ export function stepRoom(room: RoomState): void {
     p.x = clamp(p.x + p.dirX * SPEED * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
     p.y = clamp(p.y + p.dirY * SPEED * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
   }
+  // Sort the players once per tick: separation, the enemy AI and fleeing all
+  // iterate the same id order, so the result stays deterministic and no inner
+  // loop re-sorts.
+  const players = [...room.players.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   // Settle bodies before the AI aims (a telegraph must lock on a real position)
   // and again after it moves, so chasing enemies cannot end up stacked either.
-  separateBodies(room);
-  stepEnemies(room);
-  separateBodies(room);
+  separateBodies(room, players);
+  stepEnemies(room, players);
+  separateBodies(room, players);
 }
 
 /**
@@ -384,14 +423,11 @@ export function stepRoom(room: RoomState): void {
  * player do), which makes the fight unreadable and would break any future
  * body-blocking or PvP. Down players are not obstacles.
  */
-const MAX_SEPARATION_PASSES = 8;
+const MAX_SEPARATION_PASSES = 32;
 
-function separateBodies(room: RoomState): void {
+function separateBodies(room: RoomState, players: PlayerState[]): void {
   const bodies: Array<{ body: { x: number; y: number }; radius: number }> = [
-    ...[...room.players.values()]
-      .filter((p) => !isDown(p, room.tick))
-      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-      .map((p) => ({ body: p, radius: PLAYER_RADIUS })),
+    ...players.filter((p) => !isDown(p, room.tick)).map((p) => ({ body: p, radius: PLAYER_RADIUS })),
     ...[...room.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((e) => ({ body: e, radius: ENEMY_RADIUS })),
   ];
   // Repeated bounded passes: one pass leaves three-or-more stacks (and a pair
@@ -437,11 +473,11 @@ function separateBodies(room: RoomState): void {
  * after the wind-up, hitting whoever is still inside the radius at the locked
  * point (so leaving the circle dodges it). A passive creature only ambles.
  */
-function stepEnemies(room: RoomState): void {
+function stepEnemies(room: RoomState, players: PlayerState[]): void {
   const enemies = [...room.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const enemy of enemies) {
     if (enemy.behavior === "passive") {
-      if (enemy.fleeUntil !== undefined && room.tick < enemy.fleeUntil) flee(enemy, room);
+      if (enemy.fleeUntil !== undefined && room.tick < enemy.fleeUntil) flee(enemy, room, players);
       else {
         enemy.fleeUntil = undefined;
         wander(enemy, room.tick);
@@ -466,7 +502,7 @@ function stepEnemies(room: RoomState): void {
 
     let target: PlayerState | undefined;
     let nearest = Number.POSITIVE_INFINITY;
-    for (const p of [...room.players.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    for (const p of players) {
       if (isDown(p, room.tick)) continue;
       const distance = Math.hypot(p.x - enemy.x, p.y - enemy.y);
       if (distance <= enemy.aggroRadius && distance < nearest) {
@@ -507,10 +543,10 @@ function hash01(key: string): number {
  * The direction is recomputed each tick, so a second attacker turns it
  * without any stored target.
  */
-function flee(enemy: EnemyState, room: RoomState): void {
+function flee(enemy: EnemyState, room: RoomState, players: PlayerState[]): void {
   let nearest: PlayerState | undefined;
   let distance = Number.POSITIVE_INFINITY;
-  for (const p of [...room.players.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+  for (const p of players) {
     if (isDown(p, room.tick)) continue;
     const d = Math.hypot(p.x - enemy.x, p.y - enemy.y);
     if (d < distance) {

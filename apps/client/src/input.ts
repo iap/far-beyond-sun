@@ -10,8 +10,43 @@ export function shouldSendInput(dx: number, dy: number, lastDx: number, lastDy: 
   return dx !== lastDx || dy !== lastDy || dx !== 0 || dy !== 0;
 }
 
+/** Physical movement keys -> the same tokens the logical-key fallback uses. */
+const MOVE_CODES: Readonly<Record<string, string>> = {
+  KeyW: "w",
+  KeyA: "a",
+  KeyS: "s",
+  KeyD: "d",
+  ArrowUp: "arrowup",
+  ArrowLeft: "arrowleft",
+  ArrowDown: "arrowdown",
+  ArrowRight: "arrowright",
+};
+
+interface KeyboardEventLike {
+  key?: string;
+  code?: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+}
+
+function movementToken(event: KeyboardEventLike): string | undefined {
+  if (typeof event.code === "string" && Object.hasOwn(MOVE_CODES, event.code)) return MOVE_CODES[event.code];
+  if (typeof event.key === "string" && event.key.length > 0) return event.key.toLowerCase();
+  return undefined;
+}
+
+function modified(event: KeyboardEventLike): boolean {
+  return event.ctrlKey === true || event.metaKey === true || event.altKey === true;
+}
+
 /**
  * Held-key state sampled once per frame; the caller decides when to send.
+ *
+ * Keys are read by physical `code` first (KeyW/KeyA/KeyS/KeyD, arrows) with
+ * `event.key` as the fallback, so a non-QWERTY layout still moves where the
+ * player sees WASD. Ctrl/Meta/Alt combinations are ignored entirely: browser
+ * shortcuts (Ctrl+P, Ctrl+Arrow) must never move the character or stick.
  *
  * A keyup delivered while the tab is hidden, the window blurred, or the host
  * paused lands nowhere, so the held set is dropped on blur, pagehide and
@@ -24,8 +59,26 @@ export class Keyboard {
 
   constructor(target: Window, doc: Pick<Document, "addEventListener" | "visibilityState"> = document) {
     const { signal } = this.listeners;
-    target.addEventListener("keydown", (e) => this.keys.add(e.key.toLowerCase()), { signal });
-    target.addEventListener("keyup", (e) => this.keys.delete(e.key.toLowerCase()), { signal });
+    target.addEventListener(
+      "keydown",
+      (e) => {
+        if (modified(e)) return;
+        const token = movementToken(e);
+        if (token !== undefined) this.keys.add(token);
+      },
+      { signal },
+    );
+    target.addEventListener(
+      "keyup",
+      (e) => {
+        // No modifier guard here: a movement key pressed plainly and then
+        // released while Ctrl/Meta/Alt is held must still leave the held set,
+        // or the character would keep moving until a blur or pause.
+        const token = movementToken(e);
+        if (token !== undefined) this.keys.delete(token);
+      },
+      { signal },
+    );
     target.addEventListener("blur", () => this.clear(), { signal });
     target.addEventListener("pagehide", () => this.clear(), { signal });
     doc.addEventListener(
@@ -61,6 +114,9 @@ export class Keyboard {
   }
 }
 
+/** Form controls that own the keyboard while focused: a canvas press releases them. */
+const FOCUSABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT", "BUTTON"]);
+
 /** Drag distance that maps to full speed; shorter drags move proportionally. */
 export const STICK_RADIUS = 48;
 /** Pointer travel (px) below which a press-release is a tap (attack), not a drag (move). */
@@ -93,7 +149,7 @@ export class PointerStick {
   constructor(
     target: HTMLElement,
     win: Window = window,
-    doc: Pick<Document, "addEventListener" | "visibilityState"> = document,
+    doc: Pick<Document, "addEventListener" | "visibilityState" | "activeElement"> = document,
     /** Called on a tap (press and release without a drag), with the page point. */
     private readonly onTap?: (x: number, y: number) => void,
   ) {
@@ -107,6 +163,11 @@ export class PointerStick {
         this.origin = { x: e.clientX, y: e.clientY };
         this.dir = { dx: 0, dy: 0 };
         this.moved = 0;
+        // preventDefault below stops the browser's default focus change, so a
+        // focused chat input (or any HUD control) would keep the keyboard and
+        // swallow drag movement and Enter-to-chat. Hand focus back explicitly.
+        const active = doc.activeElement as (Element & { blur?: () => void }) | null | undefined;
+        if (active && typeof active.blur === "function" && FOCUSABLE_TAGS.has(active.tagName)) active.blur();
         // Capture keeps move/up coming to the target even when the drag leaves it.
         (target as HTMLElement & { setPointerCapture?: (id: number) => void }).setPointerCapture?.(e.pointerId);
         e.preventDefault();
@@ -196,6 +257,8 @@ export class PointerStick {
 export const PAD_DEADZONE = 0.15;
 /** Standard-mapping D-pad button indexes. */
 const DPAD = { up: 12, down: 13, left: 14, right: 15 } as const;
+/** Standard-mapping face buttons: A (bottom) is the attack button on this client. */
+export const PAD_ATTACK_BUTTON = 0;
 
 /** The slice of a DOM Gamepad this input reads (structural, so tests need no DOM). */
 export interface PadState {
@@ -214,13 +277,14 @@ export interface PadState {
  */
 export class GamepadInput {
   private dir = { dx: 0, dy: 0 };
+  private attack = false;
 
   constructor(
     private readonly getPads: () => ArrayLike<PadState | null> = () =>
       typeof navigator !== "undefined" && typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [],
   ) {}
 
-  /** Read the first connected pad; call once per frame and read dx()/dy() after. */
+  /** Read the first connected pad; call once per frame and read dx()/dy()/attacking() after. */
   poll(): { dx: number; dy: number } {
     let pad: PadState | null | undefined;
     try {
@@ -230,12 +294,14 @@ export class GamepadInput {
     }
     if (!pad) {
       this.dir = { dx: 0, dy: 0 };
+      this.attack = false;
       return this.dir;
     }
     const p = pad;
     let dx = p.axes[0] ?? 0;
     let dy = p.axes[1] ?? 0;
     const pressed = (index: number): boolean => p.buttons[index]?.pressed === true;
+    this.attack = pressed(PAD_ATTACK_BUTTON);
     if (pressed(DPAD.left)) dx -= 1;
     if (pressed(DPAD.right)) dx += 1;
     if (pressed(DPAD.up)) dy -= 1;
@@ -257,5 +323,10 @@ export class GamepadInput {
 
   dy(): number {
     return this.dir.dy;
+  }
+
+  /** True when the pad's attack button was held at the last poll(). */
+  attacking(): boolean {
+    return this.attack;
   }
 }

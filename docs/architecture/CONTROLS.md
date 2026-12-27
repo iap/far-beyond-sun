@@ -1,17 +1,24 @@
 # Controls
 
-Status: **implemented in part** (keyboard, mouse attack, wheel zoom, gamepad,
-touch/pointer stick). The desktop intent map and its pure rules live in
+Status: **implemented in part** (keyboard, mouse attack, F attack, wheel zoom,
+gamepad including A attack, touch/pointer stick and touch pause button). The
+desktop intent map and its pure rules live in
 [`apps/client/src/controls.ts`](../../apps/client/src/controls.ts); raw input
 lives in [`apps/client/src/input.ts`](../../apps/client/src/input.ts).
 
 The rule: an action is an **intent**, and a key or mouse button is bound to it in
-one map. The frame loop asks for intents, never for raw keys.
+one map. Discrete keyboard actions (attack, zoom, pause) are resolved with
+`intentForEvent(event)`, never by comparing raw key names; the frame loop reads
+intent state (`stick.holding()`, `gamepad.attacking()`) and movement vectors,
+never raw keys. Physical `KeyboardEvent.code` is read before `event.key` (so
+WASD and F stay in the same physical place on AZERTY and other layouts), and
+Ctrl/Meta/Alt combinations are ignored so browser shortcuts remain shortcuts.
 
 ```mermaid
 flowchart LR
   subgraph Keyboard
     WASD["W A S D / arrows"]
+    F["F"]
     NUM["1 2 3 4"]
     PM["+ / -"]
     P[P]
@@ -20,12 +27,27 @@ flowchart LR
     LMB[Left button]
     WHEEL[Wheel]
   end
+  subgraph Gamepad
+    PAD["Stick / D-pad"]
+    PAD_A["A (button 0)"]
+  end
+  subgraph Touch
+    DRAG["Drag"]
+    TAP["Tap / hold"]
+    PAUSE["#pause-button"]
+  end
   WASD --> MOVE[Move]
+  PAD --> MOVE
+  DRAG --> MOVE
   LMB --> ATTACK["Attack (held, server cooldown)"]
+  TAP --> ATTACK
+  F --> ATTACK
+  PAD_A --> ATTACK
   NUM -.-> SKILLS["Skills 1-4 (reserved)"]
   WHEEL --> ZOOM["Zoom 0.6-1.8"]
   PM --> ZOOM
   P --> PAUSE[Pause]
+  PAUSE --> PAUSE
 ```
 
 Solid edges are implemented; the dotted edge is reserved.
@@ -34,10 +56,10 @@ Solid edges are implemented; the dotted edge is reserved.
 
 | Intent | Keyboard | Mouse / other | Runs |
 |---|---|---|---|
-| Move | WASD, arrow keys | pointer drag (virtual stick: touch, pen or mouse), gamepad stick + D-pad | client |
-| Attack | - (no key: Space activates a focused button) | hold left button / tap on the field | server decides |
+| Move | WASD, arrow keys (physical `KeyboardEvent.code` first, `event.key` fallback) | pointer drag (virtual stick: touch, pen or mouse), gamepad stick + D-pad | client |
+| Attack | `F` (`intentForEvent`, repeat allowed; the cooldown gates the rate; Space still activates a focused button) | hold left button / tap on the field; gamepad button 0 (`A`) polled once per frame | server decides |
 | Zoom in / out | `+` / `-` (and `=`) | mouse wheel | client |
-| Pause | P | - | client |
+| Pause | `P` (`intentForEvent`) | touch `#pause-button` | client |
 | Chat | focus the chat field, Enter sends | - | server |
 | Skill 1-4 | `1`-`4` | - | **reserved** |
 
@@ -55,10 +77,17 @@ more than one ability; an ability bar with one button is noise.
   (`HOLD_SLOP = 16` px) moves; a press-release without a drag (within
   `TAP_SLOP = 6` px) or a held press without a real drag attacks. The wheel
   still zooms.
-- **Attack is polled, not repeated.** Holding the pointer button sets a flag;
-  the frame loop sends at most one attack per cooldown. The OS key-repeat rate
-  never decides the attack rate, and the server still enforces the real
+- **Attack is polled, not repeated.** Holding the pointer button sets a flag and
+  holding gamepad `A` (button 0) is read once per frame; the frame loop sends
+  at most one attack per cooldown. The F key resolves to the `attack` intent on
+  each keydown and also goes through the same cooldown guard. The OS key-repeat
+  rate never decides the attack rate, and the server still enforces the real
   cooldown (`ATTACK_COOLDOWN_TICKS = 30`, 0.5 s at 60 Hz).
+- **Layout-independent keys, browser shortcuts preserved.** Movement reads
+  physical `KeyboardEvent.code` first (`KeyW`/`KeyA`/`KeyS`/`KeyD`, `Arrow*`,
+  and `KeyF`/`KeyP`/`Digit*`/`Equal`/`Minus` for intents) with `event.key` as a
+  fallback; Ctrl/Meta/Alt combinations are ignored in both movement and intent
+  handling. The minus/plus zoom keys and the wheel stay client-side.
 - **Text entry wins.** While an input, select or textarea is focused, movement,
   zoom and pause keys stand down. A focused button keeps Space (it activates
   the button), but not WASD.
@@ -74,9 +103,14 @@ more than one ability; an ability bar with one button is noise.
 - **Zoom is clamped** (0.6-1.8, 1 is the fitted view) and non-finite input falls
   back to 1. It scales the fitted camera distance, so portrait viewports still
   frame the field.
-- **Keyboard and pointer both work for zoom** (`+`/`-` and the wheel), while
-  attack is the held pointer button and has no keyboard binding on purpose
-  (Space must stay free for focused buttons).
+- **Keyboard and pointer both work for zoom** (`+`/`-` and the wheel), and both
+  keyboard `F` and gamepad `A` attack beside the held pointer button. Space is
+  deliberately not an attack key: it stays free for focused buttons.
+- **Touch and mobile UI.** The HUD has a touch `#pause-button` that triggers
+  the same pause intent as `P`; `#notice` carries auto-hiding server and
+  connection messages; `#webgl-note` reports a WebGL construction failure
+  instead of a blank canvas; the chat input is 16px so iOS does not zoom the
+  page when it gets focus.
 - **Release at the source.** Pausing, blurring the window, hiding the tab or
   losing the pointer clears the held attack and held keys, exactly like held
   movement keys.

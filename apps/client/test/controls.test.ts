@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { ZOOM_MAX, ZOOM_MIN, clampZoom, inputAllowed, intentFor, isTextEntry, nextZoom } from "../src/controls";
+import { ZOOM_MAX, ZOOM_MIN, clampZoom, inputAllowed, intentFor, intentForEvent, isModifiedKey, isTextEntry, nextZoom } from "../src/controls";
 
 describe("intent map", () => {
   it("maps the documented keys and nothing else", () => {
     expect(intentFor(" ")).toBeUndefined(); // no Space attack: it activates focused buttons (see controls.ts)
     expect(intentFor("W")).toBeUndefined(); // movement is the Keyboard's, not an intent
+    expect(intentFor("f")).toBe("attack");
+    expect(intentFor("F")).toBe("attack");
     expect(intentFor("p")).toBe("pause");
     expect(intentFor("P")).toBe("pause");
     expect(intentFor("1")).toBe("skill1");
@@ -13,6 +15,22 @@ describe("intent map", () => {
     expect(intentFor("=")).toBe("zoomIn");
     expect(intentFor("-")).toBe("zoomOut");
     expect(intentFor("w")).toBeUndefined(); // movement is the Keyboard's, not an intent
+  });
+
+  it("resolves events by physical code with a key fallback, and ignores modified shortcuts", () => {
+    expect(intentForEvent({ key: "f", code: "KeyF" })).toBe("attack");
+    expect(intentForEvent({ key: "z", code: "KeyF" })).toBe("attack"); // layout-independent
+    expect(intentForEvent({ key: "p", code: "KeyP" })).toBe("pause");
+    expect(intentForEvent({ key: "p", code: "KeyP", ctrlKey: true })).toBeUndefined(); // Ctrl+P stays browser print
+    expect(intentForEvent({ key: "+", code: "Equal", metaKey: true })).toBeUndefined();
+    expect(intentForEvent({ key: "+", code: "Equal", altKey: true })).toBeUndefined();
+    expect(intentForEvent({ key: "+", code: "NumpadAdd" })).toBe("zoomIn");
+    expect(intentForEvent({ key: "-", code: "NumpadSubtract" })).toBe("zoomOut");
+    expect(intentForEvent({ key: "w", code: "KeyW" })).toBeUndefined();
+    expect(isModifiedKey({ ctrlKey: true })).toBe(true);
+    expect(isModifiedKey({ metaKey: true })).toBe(true);
+    expect(isModifiedKey({ altKey: true })).toBe(true);
+    expect(isModifiedKey({})).toBe(false);
   });
 
   it("does not answer Object.prototype members", () => {

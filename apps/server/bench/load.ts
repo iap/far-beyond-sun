@@ -163,9 +163,14 @@ try {
   const cpuSorted = [...cpuSamples].sort((a, b) => a - b);
   const cpuP99 = percentile(cpuSorted, 0.99);
   const wallP99 = percentile(sorted, 0.99);
-  // The budget is judged on CPU time: it is the work the server owes a tick,
-  // and wall time on a shared or loaded machine mostly measures descheduling.
-  const budgetOk = Number.isFinite(cpuP99) && cpuP99 < TICK_BUDGET_P99_MS;
+  // The budget is judged on CPU time on platforms where process.cpuUsage() is
+  // fine-grained: it is the work the server owes a tick, and wall time on a
+  // shared or loaded machine mostly measures descheduling. On win32,
+  // process.cpuUsage() is quantised to the ~15.6 ms system clock tick, so a
+  // single sample crossing a tick reads 15.6/31.2 ms regardless of real work;
+  // there the p99 wall time is the gate instead (and both numbers are printed).
+  const isWindows = platform() === "win32";
+  const budgetOk = isWindows ? Number.isFinite(wallP99) && wallP99 < TICK_BUDGET_P99_MS : Number.isFinite(cpuP99) && cpuP99 < TICK_BUDGET_P99_MS;
   const overBudget = sorted.filter((ms) => ms >= TICK_BUDGET_P99_MS).length;
   const summary = (values: number[]): string =>
     `p50 ${percentile(values, 0.5).toFixed(2)} · p95 ${percentile(values, 0.95).toFixed(2)} · p99 ${percentile(values, 0.99).toFixed(2)} · max ${(values[values.length - 1] ?? Number.NaN).toFixed(2)}`;
@@ -176,8 +181,16 @@ try {
   console.log(`tick wall ms: ${summary(sorted)}`);
   console.log(`tick cpu ms:  ${summary(cpuSorted)}`);
   console.log(`over ${TICK_BUDGET_P99_MS} ms wall: ${overBudget} samples (${((overBudget / Math.max(1, sorted.length)) * 100).toFixed(2)}%)`);
-  console.log(`budget: p99 cpu < ${TICK_BUDGET_P99_MS} ms → ${budgetOk ? "PASS" : "FAIL"}`);
-  if (wallP99 >= TICK_BUDGET_P99_MS) console.log(`note: wall p99 ${wallP99.toFixed(2)} ms includes OS descheduling, not the tick's own work`);
+  if (isWindows) {
+    // process.cpuUsage() is quantised to ~15.6 ms on Windows, so only the wall
+    // p99 is gated there; the CPU p99 is still printed above for reference.
+    console.log(
+      `budget: p99 wall < ${TICK_BUDGET_P99_MS} ms (cpu p99 not gated on win32: process.cpuUsage granularity ~15.6 ms) → ${budgetOk ? "PASS" : "FAIL"}`,
+    );
+  } else {
+    console.log(`budget: p99 cpu < ${TICK_BUDGET_P99_MS} ms → ${budgetOk ? "PASS" : "FAIL"}`);
+  }
+  if (!isWindows && wallP99 >= TICK_BUDGET_P99_MS) console.log(`note: wall p99 ${wallP99.toFixed(2)} ms includes OS descheduling, not the tick's own work`);
   if (!occupancyOk) console.error(`load was not the intended one: expected hub ${HUB_PLAYERS} + one field of ${HUB_PLAYERS}`);
   failed = !budgetOk || !occupancyOk;
 } finally {

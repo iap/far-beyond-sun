@@ -39,28 +39,31 @@ repository.
 
 ## Development
 
-Requires Node 24 (`.nvmrc`; `package.json` `engines` is `>=24.0.0`) and npm.
+Requires Node 24 (`.nvmrc`; `package.json` `engines` is `^24.0.0`) and npm.
 
 ```bash
 npm install          # installs every workspace's dependencies
 npm run dev          # Three.js client (Vite, http://localhost:5173)
-npm run dev:server   # authoritative room (ws://localhost:8787)
+npm run dev:server   # authoritative room (ws://127.0.0.1:8787; HOST/PORT override)
 npm run build        # every workspace's build (the client's static OpenGame export)
-npm test             # every workspace's tests, then the timeline and character-sheet suites
+npm test             # every workspace's tests, then the timeline, character-sheet and docs suites
 npm run typecheck    # every workspace's type check
 npm run format       # formats the repository
 npm run format:check # verifies formatting (Markdown is skipped: `.prettierignore` has `*.md`)
-npm run check        # typecheck, build, tests, format:check, timeline check + render check, character-sheet check
+npm run check        # typecheck, build, tests, format:check, timeline check + render check, character-sheet check, docs check
 npm run timeline     # story timeline tooling (check, render, show, ...)
 npm run character-sheet # renders the character record sheets
+npm run docs:check   # checks Markdown links and `file:line` citations
 ```
 
 Run the server and the client in two terminals. In dev (`npm run dev`) the
 client connects to `ws://<host>:8787` unless `VITE_WS_URL` is set at build
-time. A production build has no fallback: `VITE_WS_URL` must be set (for
-example `VITE_WS_URL=wss://game.example.com npm run build`), otherwise the
-title screen shows "misconfigured" and the client refuses to connect. Changing
-the URL requires a rebuild.
+time; the server binds `HOST` (default `127.0.0.1`) on `PORT` (default 8787)
+and allows only its own localhost origins plus Vite's dev origin unless
+`ALLOWED_ORIGINS` lists exact origins. A production build has no fallback:
+`VITE_WS_URL` must be set (for example `VITE_WS_URL=wss://game.example.com npm
+run build`), otherwise the title screen shows "misconfigured" and the client
+refuses to connect. Changing the URL requires a rebuild.
 
 ## Design-first
 

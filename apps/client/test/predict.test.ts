@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ARENA, PLAYER_RADIUS, SPEED } from "@far-beyond-the-sun/engine";
-import { LocalPredictor, ROLLBACK_EPSILON, VISIBLE_ROLLBACK, integrate, percentile } from "../src/predict";
+import { LocalPredictor, MAX_PENDING_INPUTS, ROLLBACK_EPSILON, VISIBLE_ROLLBACK, integrate, percentile } from "../src/predict";
 
 describe("integrate", () => {
   it("moves at engine speed and clamps inside the arena", () => {
@@ -21,6 +21,13 @@ describe("integrate", () => {
 
     expect(integrate({ x: 100, y: 100 }, Number.POSITIVE_INFINITY, 0, 0.1)).toEqual({ x: 100, y: 100 });
     expect(integrate({ x: 100, y: 100 }, Number.NaN, Number.NaN, 0.1)).toEqual({ x: 100, y: 100 });
+  });
+
+  it("does not poison the position with a non-finite or negative dt", () => {
+    expect(integrate({ x: 100, y: 100 }, 1, 0, Number.NaN)).toEqual({ x: 100, y: 100 });
+    expect(integrate({ x: 100, y: 100 }, 1, 0, Number.POSITIVE_INFINITY)).toEqual({ x: 100, y: 100 });
+    expect(integrate({ x: 100, y: 100 }, 1, 0, Number.NEGATIVE_INFINITY)).toEqual({ x: 100, y: 100 });
+    expect(integrate({ x: 100, y: 100 }, 1, 0, -0.1)).toEqual({ x: 100, y: 100 });
   });
 });
 
@@ -311,6 +318,36 @@ describe("LocalPredictor", () => {
     expect(p.stats().rollbacks).toBe(1);
     expect(p.stats().maxCorrection).toBeCloseTo(10);
   });
+
+  it("treats a non-finite frame clock as a no-op", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 0);
+    expect(p.advance(Number.NaN)).toEqual({ x: 100, y: 100 });
+    expect(p.advance(Number.POSITIVE_INFINITY)).toEqual({ x: 100, y: 100 });
+    expect(p.counters.frames).toBe(0);
+    expect(p.advance(100)).toEqual({ x: 100 + SPEED * 0.1, y: 100 }); // clock not poisoned
+  });
+
+  it("never moves lastAdvance backwards, so a late frame cannot double-integrate", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 0);
+    expect(p.advance(1050)?.x).toBe(100 + SPEED * 0.25); // capped at MAX_ADVANCE_MS
+    expect(p.advance(1030)?.x).toBe(100 + SPEED * 0.25); // late frame: no movement, no rewind
+    expect(p.advance(1050)?.x).toBe(100 + SPEED * 0.25); // the next in-order frame is a no-op too
+    expect(p.advance(1070)?.x).toBe(100 + SPEED * 0.27); // only the new 20 ms integrates
+  });
+
+  it("caps pending inputs at MAX_PENDING_INPUTS, dropping the oldest", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    for (let seq = 1; seq <= MAX_PENDING_INPUTS + 5; seq += 1) p.onSent(seq, 1, 0, seq);
+    const pending = (p as unknown as { pending: Array<{ seq: number }> }).pending;
+    expect(pending).toHaveLength(MAX_PENDING_INPUTS);
+    expect(pending[0].seq).toBe(6);
+    expect(pending[pending.length - 1].seq).toBe(MAX_PENDING_INPUTS + 5);
+  });
 });
 
 describe("percentile", () => {
@@ -323,5 +360,11 @@ describe("percentile", () => {
     expect(percentile(samples, 2)).toBe(5); // clamped
     expect(samples).toEqual([5, 1, 4, 2, 3]);
     expect(percentile([], 0.95)).toBeUndefined();
+  });
+
+  it("returns undefined for a non-finite percentile", () => {
+    expect(percentile([1, 2, 3], Number.NaN)).toBeUndefined();
+    expect(percentile([1, 2, 3], Number.POSITIVE_INFINITY)).toBeUndefined();
+    expect(percentile([1, 2, 3], Number.NEGATIVE_INFINITY)).toBeUndefined();
   });
 });

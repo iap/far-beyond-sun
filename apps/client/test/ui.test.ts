@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  NOTICE_MS,
   NON_RETRYABLE_ERROR_CODES,
   PAUSE_DETAIL,
   TRANSIENT_ERROR_CODES,
@@ -11,6 +12,7 @@ import {
   isDisconnectStatus,
   isFatalStatus,
   isRetryableStatus,
+  serverErrorText,
 } from "../src/ui";
 
 describe("chatAuthor", () => {
@@ -168,6 +170,7 @@ function makeIntents() {
     chat: vi.fn<(text: string) => void>(),
     resume: vi.fn<() => void>(),
     toggleHud: vi.fn<() => void>(),
+    pause: vi.fn<() => void>(),
   };
 }
 
@@ -179,6 +182,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -212,10 +216,17 @@ describe("hub chat", () => {
     // The field line builds author/text spans (styled .from author); the fake
     // textContent field does not concat children, so assert the spans: the
     // payload is a text node value, never parsed markup.
-    expect(line.children[0].textContent).toBe("p_2");
+    expect(line.children[0].textContent).toBe("p_2: ");
     expect(line.children[1].textContent).toBe("<img src=x onerror=alert(1)>");
     expect(line.children).toHaveLength(2); // two spans, both text-only: no element was parsed from the payload
     expect(line.dataset.self).toBeUndefined();
+  });
+
+  it("separates the author from the message with a colon", () => {
+    ui.addChat({ from: "p_1", text: "hello", tick: 1 }, "p_1");
+    const line = el("chat-log").children[0];
+    expect(line.children[0].textContent).toBe("you: ");
+    expect(line.children[1].textContent).toBe("hello");
   });
 
   it("marks the local player's own line", () => {
@@ -301,6 +312,23 @@ describe("invite buttons", () => {
     expect(accept.attributes["aria-label"]).toBe("Accept invite from p_2");
     expect(decline.attributes["aria-label"]).toBe("Decline invite from p_2");
   });
+
+  it("handles accept/decline through one delegated listener that survives updates", () => {
+    ui.setScreen("hub");
+    ui.setInvites([{ from: "p_2", to: "p_1" }], "p_1");
+    const [accept, decline] = el("invites").children[0].children.slice(1);
+    el("invites").dispatch("click", { target: accept });
+    expect(intents.accept).toHaveBeenCalledWith("p_2");
+    el("invites").dispatch("click", { target: decline });
+    expect(intents.decline).toHaveBeenCalledWith("p_2");
+
+    // Rebuilding the list must not stack listeners or lose the delegation.
+    ui.setInvites([{ from: "p_3", to: "p_1" }], "p_1");
+    const accept3 = el("invites").children[0].children[1];
+    el("invites").dispatch("click", { target: accept3 });
+    expect(intents.accept).toHaveBeenLastCalledWith("p_3");
+    expect(intents.accept).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("teardown", () => {
@@ -310,6 +338,15 @@ describe("teardown", () => {
     ui.dispose();
     el("play").dispatch("click");
     expect(intents.play).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispose clears the xp toast timer", () => {
+    vi.useFakeTimers();
+    ui.showXp("+25 xp");
+    expect(el("xp-toast").hidden).toBe(false);
+    ui.dispose();
+    vi.advanceTimersByTime(5000);
+    expect(el("xp-toast").hidden).toBe(false); // the cleared timer never ran
   });
 });
 
@@ -466,5 +503,111 @@ describe("session replaced and pause dialog", () => {
     expect(el("pause-detail").textContent).toBe("Paused by the host.");
     ui.setPauseMessage(PAUSE_DETAIL);
     expect(el("pause-detail").textContent).toBe("The world keeps running.");
+  });
+});
+
+describe("touch pause button", () => {
+  it("calls the pause intent when pressed", () => {
+    el("pause-button").dispatch("click");
+    expect(intents.pause).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("HUD visibility", () => {
+  it("hides #hp immediately when the HUD is toggled off in the field", () => {
+    ui.setScreen("area");
+    ui.setHp({ hp: 50, maxHp: 100 });
+    expect(el("hp").hidden).toBe(false);
+    ui.toggleHud(); // off
+    expect(el("hp").hidden).toBe(true);
+    ui.toggleHud(); // on again
+    ui.setHp({ hp: 50, maxHp: 100 }); // next snapshot redraws it
+    expect(el("hp").hidden).toBe(false);
+  });
+
+  it("skips redundant hp and identity DOM writes when values are unchanged", () => {
+    ui.setScreen("area");
+    let widthWrites = 0;
+    Object.defineProperty(el("hp-fill").style, "width", {
+      configurable: true,
+      get: () => "",
+      set: () => {
+        widthWrites += 1;
+      },
+    });
+    ui.setHp({ hp: 50, maxHp: 100 });
+    expect(widthWrites).toBe(1);
+    ui.setHp({ hp: 50, maxHp: 100 });
+    expect(widthWrites).toBe(1);
+    ui.setHp({ hp: 40, maxHp: 100 });
+    expect(widthWrites).toBe(2);
+
+    let whoWrites = 0;
+    Object.defineProperty(el("who"), "textContent", {
+      configurable: true,
+      get: () => "",
+      set: () => {
+        whoWrites += 1;
+      },
+    });
+    ui.setIdentity("Hero", "The Hub");
+    expect(whoWrites).toBe(1);
+    ui.setIdentity("Hero", "The Hub");
+    expect(whoWrites).toBe(1);
+    ui.setIdentity("Other", "The Hub");
+    expect(whoWrites).toBe(2);
+  });
+});
+
+describe("notices and WebGL fallback note", () => {
+  it("shows a notice with its tone and auto-hides it after NOTICE_MS", () => {
+    vi.useFakeTimers();
+    ui.showNotice("The hub is full - waiting for a seat…", "error");
+    expect(el("notice").hidden).toBe(false);
+    expect(el("notice").textContent).toBe("The hub is full - waiting for a seat…");
+    expect(el("notice").dataset.tone).toBe("error");
+    vi.advanceTimersByTime(NOTICE_MS - 1);
+    expect(el("notice").hidden).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(el("notice").hidden).toBe(true);
+  });
+
+  it("clearNotice hides and empties immediately (welcome clears it)", () => {
+    ui.showNotice("old error", "error");
+    ui.clearNotice();
+    expect(el("notice").hidden).toBe(true);
+    expect(el("notice").textContent).toBe("");
+  });
+
+  it("hides the WebGL note by default and shows it on failure", () => {
+    expect(el("webgl-note").hidden).toBe(true);
+    expect(readFileSync(new URL("../index.html", import.meta.url), "utf8")).toContain("3D view unavailable (WebGL2 required). Chat and connection still work.");
+    ui.setWebglUnavailable(true);
+    expect(el("webgl-note").hidden).toBe(false);
+    ui.setWebglUnavailable(false);
+    expect(el("webgl-note").hidden).toBe(true);
+  });
+
+  it("can display a friendly title status while classifying the raw status", () => {
+    ui.setTitleStatus("error: version", true, "Client and server versions differ - reload the page.");
+    expect(el("title-status").textContent).toBe("Client and server versions differ - reload the page.");
+    expect(el("play").disabled).toBe(true);
+    expect(el("retry").hidden).toBe(false);
+  });
+});
+
+describe("serverErrorText", () => {
+  it("maps every server error code to a readable sentence", () => {
+    expect(serverErrorText("room_full", "the hub is full", { onTitle: true, inHub: true })).toBe("The hub is full - waiting for a seat…");
+    expect(serverErrorText("room_full", "the field is full", { onTitle: false, inHub: true })).toBe("the field is full");
+    expect(serverErrorText("origin", "", { onTitle: true, inHub: false })).toBe("This site address is not allowed (set ALLOWED_ORIGINS on the server).");
+    expect(serverErrorText("version", "", { onTitle: true, inHub: false })).toBe("Client and server versions differ - reload the page.");
+    expect(serverErrorText("invalid_token", "", { onTitle: true, inHub: false })).toBe("Your session expired - starting a new character.");
+    expect(serverErrorText("token_expired", "", { onTitle: true, inHub: false })).toBe("Your session expired - starting a new character.");
+    expect(serverErrorText("server_outdated", "", { onTitle: true, inHub: false })).toBe("The server is outdated - update it and retry.");
+    expect(serverErrorText("bad_input", "bad direction", { onTitle: false, inHub: true })).toBe("bad direction");
+    for (const code of ["bad_json", "bad_message", "internal", "hello_timeout", "some_future_code"]) {
+      expect(serverErrorText(code, "whatever", { onTitle: true, inHub: false })).toBe(`Connection error (${code}) - retrying…`);
+    }
   });
 });

@@ -69,11 +69,14 @@ creator's server (Node)
   Social state (chat, groups, invites) is ephemeral and room-local, reborn
   empty on restart; the durable world layer holds characters, hashed sessions
   and id counters (ADR 0003) and never shares mutable state with a room.
-- **Sharding:** one process per world shard; rooms are independent; no
-  cross-room state.
+- **Sharding:** one process per world shard; rooms run independent simulations
+  with no cross-room simulation state, but sessions move between rooms
+  (`enter`/`return`) and every room shares the one world-layer `Store`
+  (ADR 0003).
 - **Auth:** the server itself issues the token in the `hello` handshake - there
   is no separate auth endpoint. The first client message is
-  `{ v: 8, t: "hello", token? }`, and `welcome` returns
+  `{ v: PROTOCOL_VERSION, t: "hello", token? }` (`PROTOCOL_VERSION` from
+  `engine/src/protocol.ts`), and `welcome` returns
   `session { token, playerId, characterId, roomId }`. The token is a bearer
   secret, never a cookie; the Origin allowlist is exact.
 

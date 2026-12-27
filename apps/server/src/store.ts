@@ -13,8 +13,21 @@
  * the caller saves it back.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Character, CharacterId, Session } from "@far-beyond-the-sun/engine";
 
@@ -114,8 +127,13 @@ function parseCharacter(data: string): ParsedCharacter {
   if (!isRecord(value)) return undefined;
   const { id, name, archetype, level, xp, items, stats } = value;
   if (typeof value.v === "number" && value.v > CHARACTER_VERSION) return "future";
-  if (typeof id !== "string" || typeof name !== "string" || typeof archetype !== "string") return undefined;
-  if (!finiteNumber(level) || !finiteNumber(xp)) return undefined;
+  if (typeof id !== "string" || id.length === 0) return undefined;
+  if (typeof name !== "string" || name.length === 0) return undefined;
+  if (typeof archetype !== "string" || archetype.length === 0) return undefined;
+  // Level and xp are whole numbers: a fractional/negative level would poison
+  // statsForLevel and the xp curve, and a NaN xp would never compare equal.
+  if (typeof level !== "number" || !Number.isInteger(level) || level < 1) return undefined;
+  if (typeof xp !== "number" || !Number.isInteger(xp) || xp < 0) return undefined;
   if (!Array.isArray(items) || !items.every((item) => typeof item === "string")) return undefined;
   if (!isRecord(stats) || !finiteNumber(stats.hp) || !finiteNumber(stats.damage) || !finiteNumber(stats.speed)) return undefined;
   return {
@@ -139,9 +157,12 @@ function parseSession(data: string): Session | undefined {
   }
   if (!isRecord(value)) return undefined;
   const { token, playerId, characterId, roomId } = value;
-  if (typeof token !== "string" || typeof playerId !== "string" || typeof characterId !== "string" || typeof roomId !== "string") {
-    return undefined;
-  }
+  // `token` is legitimately blank at rest (the hash is the key); the ids are
+  // keys or lookups elsewhere and must never be empty strings.
+  if (typeof token !== "string") return undefined;
+  if (typeof playerId !== "string" || playerId.length === 0) return undefined;
+  if (typeof characterId !== "string" || characterId.length === 0) return undefined;
+  if (typeof roomId !== "string" || roomId.length === 0) return undefined;
   return { token, playerId, characterId, roomId };
 }
 
@@ -251,13 +272,35 @@ export class InMemoryStore implements Store {
  * clear message instead of split-braining two room states over one store;
  * a lock left by a dead process is taken over. In-memory paths skip locking.
  *
- * The lock is created atomically: the pid is written to a unique temp file
- * and hard-linked onto the lock path, so a competitor can never observe the
- * lock file existing but empty (pid 0) and mistake a live lock for a stale
- * one. Takeover of a stale lock is single-winner: the stale file is renamed
- * to a unique name first, and rename is atomic, so exactly one competitor
- * claims it.
+ * The lock is created atomically: the owner metadata is written to a unique
+ * temp file and hard-linked onto the lock path, so a competitor can never
+ * observe the lock file existing but empty and mistake a live lock for a
+ * stale one. Takeover of a stale lock is single-winner: the stale file is
+ * renamed to a unique name first, and rename is atomic, so exactly one
+ * competitor claims it.
+ *
+ * The owner is stored as one line of JSON `{ pid, startedAt }` (startedAt is
+ * the process start time derived from `Date.now() - process.uptime() * 1000`),
+ * not just a pid: a pid alone cannot tell a dead owner from a recycled pid.
+ * Legacy plain-integer lock files are still read; their owner start time is
+ * approximated from the lock file's mtime.
  */
+interface LockOwner {
+  pid: number;
+  startedAt?: number;
+}
+
+/** Approximate wall-clock start of this process, used to distinguish our own live lock from a recycled pid. */
+const PROCESS_STARTED_AT = Date.now() - process.uptime() * 1000;
+/** Same-pid owners whose recorded start times agree within this are the same live process. */
+const SAME_PROCESS_START_TOLERANCE_MS = 5000;
+/** A legacy plain-pid lock from this pid counts as live only if it is not older than this before our start. */
+const LEGACY_LOCK_MTIME_GRACE_MS = 1000;
+
+function lockOwnerContent(): string {
+  return `${JSON.stringify({ pid: process.pid, startedAt: PROCESS_STARTED_AT })}\n`;
+}
+
 function readLock(path: string): string | undefined {
   try {
     return readFileSync(path, "utf8");
@@ -267,12 +310,68 @@ function readLock(path: string): string | undefined {
   }
 }
 
+function lockMtimeMs(path: string): number | undefined {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Parse the owner from a lock file (or the first line of a takeover mutex's
+ * pid file). Accepts the JSON format and the legacy plain-integer format.
+ */
+function parseLockOwner(content: string | undefined): LockOwner | undefined {
+  // First line only: the takeover pid file carries a second ownership-token line.
+  const firstLine = (content ?? "").split("\n")[0].trim();
+  if (firstLine.length === 0) return undefined;
+  if (firstLine.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(firstLine);
+      if (!isRecord(parsed) || typeof parsed.pid !== "number" || !Number.isInteger(parsed.pid) || parsed.pid <= 0) return undefined;
+      const startedAt = typeof parsed.startedAt === "number" && Number.isFinite(parsed.startedAt) ? parsed.startedAt : undefined;
+      return { pid: parsed.pid, startedAt };
+    } catch {
+      return undefined;
+    }
+  }
+  const pid = Number(firstLine);
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  return { pid };
+}
+
+/**
+ * Whether the owner named in a lock file still exists. A pid alone is not
+ * enough (pids are recycled, e.g. PID 1 after a container restart):
+ * - another pid: `process.kill(pid, 0)` (EPERM means it exists, ESRCH means dead);
+ * - the current pid with a recorded start time: alive only if it matches this
+ *   process's start time (two stores in one process still refuse each other);
+ * - the current pid without a start time (legacy lock): alive only if the lock
+ *   was modified at or after this process started (minus 1 s of clock slack),
+ *   so an old lock left by a previous process that held this pid is taken over.
+ */
+function isLockOwnerAlive(content: string | undefined, mtimeMs: number | undefined): boolean {
+  const owner = parseLockOwner(content);
+  if (!owner) return false;
+  if (owner.pid === process.pid) {
+    if (owner.startedAt !== undefined) return Math.abs(owner.startedAt - PROCESS_STARTED_AT) <= SAME_PROCESS_START_TOLERANCE_MS;
+    return mtimeMs !== undefined && mtimeMs >= PROCESS_STARTED_AT - LEGACY_LOCK_MTIME_GRACE_MS;
+  }
+  try {
+    process.kill(owner.pid, 0);
+    return true;
+  } catch (probe) {
+    return (probe as { code?: string }).code === "EPERM";
+  }
+}
+
 function createLockFile(lockPath: string): void {
   const temp = `${lockPath}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(temp, `${process.pid}\n`, { flag: "wx" });
+  writeFileSync(temp, lockOwnerContent(), { flag: "wx" });
   try {
     // link is atomic and fails with EEXIST when the lock is held: the lock
-    // path only ever appears with its pid already written.
+    // path only ever appears with its owner metadata already written.
     linkSync(temp, lockPath);
   } finally {
     try {
@@ -280,19 +379,6 @@ function createLockFile(lockPath: string): void {
     } catch {
       // Already gone.
     }
-  }
-}
-
-/** Whether the process named in a lock file still exists (EPERM means it does, we just cannot signal it). */
-function isLockOwnerAlive(content: string | undefined): boolean {
-  // First line only: the takeover pid file carries a second ownership-token line.
-  const pid = Number((content ?? "").split("\n")[0].trim());
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (probe) {
-    return (probe as { code?: string }).code === "EPERM";
   }
 }
 
@@ -339,7 +425,7 @@ function acquireTakeoverMutex(lockPath: string): TakeoverMutex {
       // with still no pid means the writer died (or failed) mid-create.
       let abandoned = false;
       if (holder !== undefined) {
-        abandoned = !isLockOwnerAlive(holder);
+        abandoned = !isLockOwnerAlive(holder, lockMtimeMs(pidPath));
       } else {
         try {
           abandoned = Date.now() - statSync(mutex).mtimeMs > 1000;
@@ -371,7 +457,7 @@ function acquireTakeoverMutex(lockPath: string): TakeoverMutex {
     try {
       // Exclusive create: if a contender recreated this directory and already
       // published its pid, we must not overwrite theirs.
-      writeFileSync(pidPath, `${process.pid}\n${mine.token}\n`, { flag: "wx" });
+      writeFileSync(pidPath, `${lockOwnerContent()}${mine.token}\n`, { flag: "wx" });
     } catch (error) {
       if (!ownsMutexDir(mutex, mine.ino)) {
         // Our directory was taken over mid-creation: theirs now, not ours to remove.
@@ -449,8 +535,10 @@ function acquireStoreLockLocked(path: string): string | undefined {
     }
     const content = readLock(lockPath);
     if (content === undefined) continue; // released between our attempts: retry
-    const pid = Number(content.trim());
-    if (isLockOwnerAlive(content)) throw new Error(`store file ${path} is already in use by process ${pid} (one writer only, ADR 0003)`);
+    const owner = parseLockOwner(content);
+    if (isLockOwnerAlive(content, lockMtimeMs(lockPath))) {
+      throw new Error(`store file ${path} is already in use by process ${owner?.pid ?? "unknown"} (one writer only, ADR 0003)`);
+    }
     // Stale lock from a dead process. Claim it by renaming it away: only one
     // competitor's rename can succeed, the losers see ENOENT and retry.
     const claim = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
@@ -471,7 +559,7 @@ function acquireStoreLockLocked(path: string): string | undefined {
         if ((error as { code?: string }).code !== "EEXIST") throw error;
         restored = false;
       }
-      if (!restored && isLockOwnerAlive(claimed)) {
+      if (!restored && isLockOwnerAlive(claimed, lockMtimeMs(claim))) {
         // A competitor holds the path and the lock we renamed away belongs to
         // a live process: unlinking the claim would destroy that owner's only
         // lock while it keeps writing. Fail closed and keep the claim.
@@ -490,13 +578,43 @@ function acquireStoreLockLocked(path: string): string | undefined {
 function releaseStoreLock(lockPath: string | undefined): void {
   if (!lockPath) return;
   try {
-    if (Number(readFileSync(lockPath, "utf8").trim()) === process.pid) unlinkSync(lockPath);
+    if (parseLockOwner(readFileSync(lockPath, "utf8"))?.pid === process.pid) unlinkSync(lockPath);
   } catch {
     // Already gone.
   }
 }
 
 const SCHEMA_VERSION = 3;
+
+/**
+ * Canonical path for DATA_FILE, used for both the lock file and the SQLite
+ * handle: a symlink (even a dangling one whose target does not exist yet), a
+ * relative link target or a non-normalized path must resolve to the same
+ * `name` the real path would, or two servers could open one database as two
+ * writers with two different locks.
+ */
+function canonicalDataFilePath(requested: string): string {
+  let current = requested;
+  for (let depth = 0; depth < 40; depth++) {
+    try {
+      return realpathSync(current);
+    } catch (error) {
+      if ((error as { code?: string }).code !== "ENOENT") throw error;
+    }
+    const stats = lstatSync(current, { throwIfNoEntry: false });
+    if (stats?.isSymbolicLink()) {
+      // Resolve the link even when its target does not exist yet: the link's
+      // own parent exists, so the target's parent is made now (SQLite needs
+      // it too) and the loop canonicalizes whatever it lands on.
+      const target = resolve(dirname(current), readlinkSync(current));
+      mkdirSync(dirname(target), { recursive: true });
+      current = target;
+      continue;
+    }
+    return join(realpathSync(dirname(current)), basename(current));
+  }
+  throw new Error(`too many levels of symbolic links: ${requested}`);
+}
 
 export class SqliteStore implements Store {
   private db: DatabaseSync;
@@ -526,11 +644,24 @@ export class SqliteStore implements Store {
 
   constructor(path: string) {
     if (path !== ":memory:") {
-      const dir = dirname(path);
+      if (path.trim().length === 0) {
+        throw new Error("SqliteStore: DATA_FILE must not be blank");
+      }
+      const requested = path;
+      const dir = dirname(requested);
       try {
         mkdirSync(dir, { recursive: true });
       } catch (error) {
-        throw new Error("SqliteStore: could not create the directory for DATA_FILE " + path + " (" + dir + "): " + String(error));
+        throw new Error("SqliteStore: could not create the directory for DATA_FILE " + requested + " (" + dir + "): " + String(error));
+      }
+      try {
+        // Canonicalize after the parent exists: a symlink (dangling or not),
+        // a relative link target or a non-normalized path (dir/sub/../world.db)
+        // must name the same lock and database as the real path, or one of
+        // them could bypass the single-writer lock.
+        path = canonicalDataFilePath(requested);
+      } catch (error) {
+        throw new Error("SqliteStore: could not resolve DATA_FILE " + requested + ": " + String(error));
       }
     }
     this.lockPath = acquireStoreLock(path);
@@ -542,6 +673,17 @@ export class SqliteStore implements Store {
       throw error;
     }
     try {
+      // Verify writability at startup: a read-only file must fail here with a
+      // clear message instead of every hello failing later as `internal`.
+      // A bare BEGIN IMMEDIATE + ROLLBACK does not touch any page, so it can
+      // pass on a read-only file (notably on Windows); creating a table inside
+      // the transaction and rolling it back forces a real write attempt
+      // without changing the database.
+      try {
+        this.db.exec("BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS __fbts_writability_probe (v INTEGER); ROLLBACK;");
+      } catch {
+        throw new Error(`SqliteStore: DATA_FILE ${path} is not writable`);
+      }
       // WAL: readers never block the writer. busy_timeout: a locked database
       // waits briefly instead of throwing SQLITE_BUSY into a socket handler.
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");

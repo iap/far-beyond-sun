@@ -3,7 +3,7 @@
 | Path | What |
 |---|---|
 | `STATUS.md` | Where the project stands: stage, gate outcomes and open decisions |
-| `world/STORY.md` | The story bible: spine, proposal and alternate (proposal) |
+| `world/STORY.md` | The story bible: spine, proposal and alternate (the alternate is not canon) |
 | `world/OVERVIEW.md` | Early world draft, kept as an alternate -- not canon |
 | `world/GLOSSARY.md` | Shared vocabulary (draft) |
 | `world/TIMELINE.md` | Generated story timeline (from `world/timeline.json`) |
@@ -23,7 +23,9 @@
 
 ## Rules
 
-- World docs describe the **setting**. They do not describe code.
+- World docs describe the **setting**. They do not describe code. The
+  character sheet records in `world/characters/README.md` are the documented
+  exception: they describe the record format and its generator.
 - Concept docs describe an **idea** and its evidence gates. They do not
   prescribe implementation details.
 - Game docs describe **implementation** and live with the game under

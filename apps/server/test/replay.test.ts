@@ -412,4 +412,30 @@ describe("command-log replay", () => {
     };
     expect(() => replay(dupBase, 1)).toThrow(/duplicate player id/);
   });
+
+  it("rejects unknown event types and invalid power payloads in the validation pass", () => {
+    const unknown = createCommandLog();
+    unknown.events.push({ index: 0, tick: 0, type: "bogus", player: "p_1" } as never);
+    expect(() => replay(unknown, 1)).toThrow(/unknown command log event type "bogus" at tick 0/);
+
+    const invalidPower = (payload: Record<string, unknown>) => {
+      const log = createCommandLog();
+      log.events.push({ index: 0, tick: 0, type: "power", player: "p_1", ...payload } as never);
+      return () => replay(log, 1);
+    };
+    expect(invalidPower({ maxHp: 0, damage: 10 })).toThrow(/power event at tick 0 is invalid/);
+    expect(invalidPower({ maxHp: -5, damage: 10 })).toThrow(/power event at tick 0 is invalid/);
+    expect(invalidPower({ maxHp: Number.NaN, damage: 10 })).toThrow(/power event at tick 0 is invalid/);
+    expect(invalidPower({ maxHp: 100, damage: -1 })).toThrow(/power event at tick 0 is invalid/);
+    expect(invalidPower({ maxHp: 100, damage: Number.POSITIVE_INFINITY })).toThrow(/power event at tick 0 is invalid/);
+    expect(invalidPower({ maxHp: 100 })).toThrow(/power event at tick 0 is invalid/);
+    // A non-boolean heal must never turn into an implicit "heal" request.
+    expect(invalidPower({ maxHp: 100, damage: 10, heal: 0 })).toThrow(/power event at tick 0 is invalid/);
+    expect(invalidPower({ maxHp: 100, damage: 10, heal: "false" })).toThrow(/power event at tick 0 is invalid/);
+    expect(invalidPower({ maxHp: 100, damage: 10, heal: null })).toThrow(/power event at tick 0 is invalid/);
+    // Absent, true and false remain valid (absent means the default: heal).
+    expect(() => invalidPower({ maxHp: 100, damage: 10 })()).not.toThrow();
+    expect(() => invalidPower({ maxHp: 100, damage: 10, heal: true })()).not.toThrow();
+    expect(() => invalidPower({ maxHp: 100, damage: 10, heal: false })()).not.toThrow();
+  });
 });

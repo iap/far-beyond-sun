@@ -6,15 +6,16 @@ const ADA = { id: "p_ada", handle: "ada", ogNumber: 7, signedIn: true };
 
 type PlayerListener = (player: Record<string, unknown>) => void;
 
-/** A fake mirroring the SDK 0.5.1 shapes: onChange fires immediately and returns an unsubscribe. */
-function fakeOg(initialPlayer: Record<string, unknown> = ADA) {
+/** A fake mirroring the SDK 0.6.0 shapes: onChange/onPause/onHostMute fire immediately and return an unsubscribe. */
+function fakeOg(initialPlayer: Record<string, unknown> = ADA, initial: { paused?: boolean; muted?: boolean } = {}) {
   let current: Record<string, unknown> = initialPlayer;
+  let paused = initial.paused === true;
   const playerListeners = new Set<PlayerListener>();
   const pauseListeners = new Set<(paused: boolean) => void>();
   const muteListeners = new Set<(muted: boolean) => void>();
 
   const og = {
-    init: vi.fn(async () => ({ embedded: false, connected: false, preview: false, sdkVersion: "0.5.1", capabilities: [] })),
+    init: vi.fn(async () => ({ embedded: false, connected: false, preview: false, sdkVersion: "0.6.0", capabilities: [] })),
     ready: vi.fn(),
     player: {
       ...initialPlayer,
@@ -25,14 +26,16 @@ function fakeOg(initialPlayer: Record<string, unknown> = ADA) {
       }),
     },
     audio: {
-      muted: false,
+      muted: initial.muted === true,
       onHostMute: vi.fn((listener: (muted: boolean) => void) => {
         muteListeners.add(listener);
+        listener(og.audio.muted);
         return () => muteListeners.delete(listener);
       }),
     },
     onPause: vi.fn((listener: (paused: boolean) => void) => {
       pauseListeners.add(listener);
+      listener(paused);
       return () => pauseListeners.delete(listener);
     }),
     invite: {
@@ -50,8 +53,9 @@ function fakeOg(initialPlayer: Record<string, unknown> = ADA) {
       Object.assign(og.player, player);
       for (const l of [...playerListeners]) l(player);
     },
-    emitPause(paused: boolean) {
-      for (const l of [...pauseListeners]) l(paused);
+    emitPause(value: boolean) {
+      paused = value;
+      for (const l of [...pauseListeners]) l(value);
     },
     emitMute(muted: boolean) {
       og.audio.muted = muted;
@@ -239,7 +243,7 @@ describe("createPlatform with a fake og", () => {
     expect(platform.player().handle).toBe("ada");
   });
 
-  it("maps unlock and submitScore to the SDK 0.5.1 calls and never rejects on failure", async () => {
+  it("maps unlock and submitScore to the SDK 0.6.0 calls and never rejects on failure", async () => {
     const og = fakeOg();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const platform = createPlatform(og as unknown as OpenGameRuntime);
@@ -275,6 +279,133 @@ describe("createPlatform with a fake og", () => {
     });
     expect(platform.inviteLink("ABCD12")).toBeUndefined();
   });
+
+  it("normalises a NaN/non-finite ogNumber to null", async () => {
+    for (const ogNumber of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5]) {
+      const og = fakeOg({ id: "p_ada", handle: "ada", ogNumber, signedIn: true });
+      const platform = createPlatform(og as unknown as OpenGameRuntime);
+      await platform.init();
+      expect(platform.player()).toEqual({ id: "p_ada", handle: "ada", ogNumber: null, signedIn: true });
+    }
+  });
+
+  it("reports ready to each runtime only once across an A -> B -> A swap", async () => {
+    const a = fakeOg(ADA);
+    const b = fakeOg(GUEST);
+    (globalThis as { og?: unknown }).og = a;
+    const platform = createPlatform();
+    await platform.init();
+    platform.ready();
+    expect(a.ready).toHaveBeenCalledTimes(1);
+
+    (globalThis as { og?: unknown }).og = b;
+    platform.ready();
+    expect(b.ready).toHaveBeenCalledTimes(1);
+    expect(a.ready).toHaveBeenCalledTimes(1);
+
+    (globalThis as { og?: unknown }).og = a;
+    platform.ready();
+    platform.ready();
+    expect(a.ready).toHaveBeenCalledTimes(1);
+    expect(b.ready).toHaveBeenCalledTimes(1);
+  });
+
+  it("survives a throwing player getter at construction and during init/syncSnapshots", async () => {
+    const og = fakeOg();
+    Object.defineProperty(og, "player", {
+      configurable: true,
+      get() {
+        throw new Error("player getter exploded");
+      },
+    });
+    let platform: ReturnType<typeof createPlatform> | undefined;
+    expect(() => {
+      platform = createPlatform(og as unknown as OpenGameRuntime);
+    }).not.toThrow();
+    await expect(platform!.init()).resolves.toBeUndefined();
+    expect(platform!.player()).toEqual(GUEST);
+    expect(platform!.paused()).toBe(false);
+    expect(platform!.muted()).toBe(false);
+    expect(() => platform!.ready()).not.toThrow();
+    // A throwing getter must not stop later listeners from working.
+    og.emitPause(true);
+    expect(platform!.paused()).toBe(true);
+  });
+
+  it("survives a player getter that starts throwing during init and syncSnapshots", async () => {
+    const og = fakeOg();
+    const player = og.player;
+    let reads = 0;
+    Object.defineProperty(og, "player", {
+      configurable: true,
+      get() {
+        reads++;
+        if (reads === 1) return player;
+        throw new Error("player getter exploded after construction");
+      },
+    });
+    const platform = createPlatform(og as unknown as OpenGameRuntime);
+    expect(platform.player()).toEqual(ADA); // the construction read succeeded
+    await expect(platform.init()).resolves.toBeUndefined();
+    expect(platform.player()).toEqual(ADA); // the failed snapshot read kept identity
+    expect(() => platform.paused()).not.toThrow();
+    expect(() => platform.muted()).not.toThrow();
+  });
+
+  it("does not let an in-flight init overwrite a runtime that replaced it", async () => {
+    const a = fakeOg(ADA);
+    let resolveA!: () => void;
+    a.init.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveA = () => resolve({ embedded: false, connected: false, preview: false, sdkVersion: "0.6.0", capabilities: [] });
+        }),
+    );
+    (globalThis as { og?: unknown }).og = a;
+    const platform = createPlatform();
+    const firstInit = platform.init();
+    expect(platform.player()).toEqual(ADA);
+
+    // B replaces A while A's handshake is still in flight.
+    const bob = { id: "p_bob", handle: "bob", ogNumber: 9, signedIn: true };
+    const b = fakeOg(bob, { paused: true, muted: true });
+    (globalThis as { og?: unknown }).og = b;
+    await platform.init();
+    expect(platform.player()).toEqual(bob);
+    expect(platform.paused()).toBe(true);
+    expect(platform.muted()).toBe(true);
+
+    // A's stale handshake resolves afterwards: it must not overwrite B.
+    resolveA();
+    await firstInit;
+    expect(platform.player()).toEqual(bob);
+    expect(platform.paused()).toBe(true);
+    expect(platform.muted()).toBe(true);
+    expect(b.ready).toHaveBeenCalledTimes(0);
+  });
+
+  it("falls back cleanly when the runtime is removed during an in-flight init", async () => {
+    const a = fakeOg(ADA, { muted: true });
+    let resolveA!: () => void;
+    a.init.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveA = () => resolve({ embedded: false, connected: false, preview: false, sdkVersion: "0.6.0", capabilities: [] });
+        }),
+    );
+    (globalThis as { og?: unknown }).og = a;
+    const platform = createPlatform();
+    const pending = platform.init();
+    expect(platform.player()).toEqual(ADA);
+    expect(platform.muted()).toBe(true);
+
+    delete (globalThis as { og?: unknown }).og;
+    resolveA();
+    await expect(pending).resolves.toBeUndefined();
+    expect(platform.player()).toEqual(GUEST);
+    expect(platform.muted()).toBe(false);
+    expect(platform.paused()).toBe(false);
+  });
 });
 
 describe("late runtime injection", () => {
@@ -292,6 +423,31 @@ describe("late runtime injection", () => {
     await offline.init();
     expect(offline.player()).toEqual(GUEST);
   });
+
+  for (const entry of ["paused", "muted", "onPause", "onMute"] as const) {
+    it(`binds a late-injected runtime on ${entry}() and sees its pause and mute`, async () => {
+      (globalThis as { og?: unknown }).og = fakeOg(GUEST, { paused: false, muted: false });
+      const platform = createPlatform();
+      await platform.init();
+
+      const late = fakeOg(ADA, { paused: true, muted: true });
+      (globalThis as { og?: unknown }).og = late;
+      if (entry === "paused") {
+        expect(platform.paused()).toBe(true);
+      } else if (entry === "muted") {
+        expect(platform.muted()).toBe(true);
+      } else if (entry === "onPause") {
+        const seen: boolean[] = [];
+        platform.onPause((p) => seen.push(p));
+        expect(seen).toEqual([true]);
+      } else {
+        const seen: boolean[] = [];
+        platform.onMute((m) => seen.push(m));
+        expect(seen).toEqual([true]);
+      }
+      expect(late.init).toHaveBeenCalledTimes(1);
+    });
+  }
 });
 
 describe("getRuntime", () => {
