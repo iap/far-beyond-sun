@@ -139,8 +139,41 @@ describe("companion bots", () => {
     expect(replay(frozen.log, frozen.finalTick).finalHash).toBe(hashSnapshot(frozen.finalSnapshot));
 
     // The human returns; the companion does not farm an empty field.
+    const hubBotInputs = () => server!.commandLog("hub-1")!.log.events.filter((e) => e.type === "input" && e.player === "bot_1").length;
+    const inputsBeforeReturn = hubBotInputs();
     a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "return" }));
     await waitFor(() => lastRoom(a)?.room.kind === "hub" && (lastRoom(a)?.room.players ?? []).includes("bot_1"));
+
+    // Coming home must not freeze the companion: its hub walk state resets, so
+    // it keeps issuing input in the hub after the return.
+    await waitFor(() => hubBotInputs() > inputsBeforeReturn, 5000);
+  }, 30000);
+
+  it("stops a field bot when the last creature dies and records the bot kill", async () => {
+    const lastStand: AreaContent = {
+      creatures: [{ kind: "mossling", hp: 25, speed: 60, xp: 5 }],
+      spawns: [{ id: "c_1", kind: "mossling", x: 350, y: 500 }],
+      respawnTicks: 60_000,
+    };
+    server = await startServer({ port: 0, botCount: 1, areaContent: lastStand });
+    const a = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: "bot_1" }));
+    await waitFor(() => (lastRoom(a)?.room.groups ?? []).some((group) => group.includes("bot_1")));
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "enter" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "area" && (lastRoom(a)?.room.players ?? []).includes("bot_1"));
+
+    // The bot kills the only creature, and the audit log records the kill.
+    await waitFor(() => server!.commandLog("area-1")!.log.events.some((e) => e.type === "kill" && e.player === "bot_1"), 15_000);
+    const kill = server.commandLog("area-1")!.log.events.find((e) => e.type === "kill" && e.player === "bot_1");
+    expect(kill).toMatchObject({ type: "kill", player: "bot_1", enemy: "c_1", xp: 0 });
+
+    // With no creature left the bot must stop (0,0), not keep its last direction.
+    await waitFor(() => server!.commandLog("area-1")!.log.events.some((e) => e.type === "input" && e.player === "bot_1" && e.dx === 0 && e.dy === 0), 5000);
+    await sleep(100); // let a snapshot reflect the stop
+    const stopped = latest(a)!.players.find((p) => p.id === "bot_1")!;
+    await sleep(400);
+    const later = latest(a)!.players.find((p) => p.id === "bot_1")!;
+    expect({ x: later.x, y: later.y }).toEqual({ x: stopped.x, y: stopped.y });
   }, 30000);
 
   it("brings companions home when the last human disconnects from the field", async () => {

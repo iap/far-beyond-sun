@@ -61,6 +61,27 @@ function exerciseStore(make: () => Store): void {
     store.close();
   });
 
+  it("skips character and player ids already occupied in the store", () => {
+    const store = make();
+    store.saveCharacter(character({ id: "c_5" }));
+    expect([1, 2, 3, 4].map(() => store.nextId("character"))).toEqual([1, 2, 3, 4]);
+    expect(store.nextId("character")).toBe(6); // c_5 is taken, so skip to c_6
+    store.createSession(hashToken("p5-token"), session({ playerId: "p_5", characterId: "c_5" }), 1234);
+    expect([1, 2, 3, 4].map(() => store.nextId("player"))).toEqual([1, 2, 3, 4]);
+    expect(store.nextId("player")).toBe(6); // p_5 is taken, so skip to p_6
+    store.close();
+  });
+
+  it("reports character state without mutating the stored row", () => {
+    const store = make();
+    expect(store.characterState("c_1")).toBe("missing");
+    store.saveCharacter(character());
+    expect(store.characterState("c_1")).toBe("ok");
+    store.deleteCharacter("c_1");
+    expect(store.characterState("c_1")).toBe("missing");
+    store.close();
+  });
+
   it("round-trips characters and isolates loads until save", () => {
     const store = make();
     store.saveCharacter(character());
@@ -116,7 +137,7 @@ function exerciseStore(make: () => Store): void {
 
     const committed = store.transaction(() => {
       store.saveCharacter(character({ xp: 200 }));
-      store.createSession(hashToken("tx-token"), session(), 42);
+      store.createSession(hashToken("tx-token"), session({ playerId: "p_tx" }), 42);
       return "done";
     });
     expect(committed).toBe("done");
@@ -166,6 +187,55 @@ describe("SqliteStore", () => {
     expect(second.loadCharacter("c_1")).toEqual(character());
     expect(second.findSession(hashToken("secret-token-value"))?.session.playerId).toBe("p_1");
     second.close();
+  });
+
+  it("creates missing parent directories for DATA_FILE and reopens", () => {
+    const root = mkdtempSync(join(tmpdir(), "fbts-store-"));
+    const file = join(root, "nested", "deeper", "world.sqlite");
+    const first = new SqliteStore(file);
+    first.saveCharacter(character());
+    first.close();
+    expect(existsSync(file)).toBe(true);
+
+    const second = new SqliteStore(file);
+    expect(second.loadCharacter("c_1")).toEqual(character());
+    second.close();
+  });
+
+  it("explains a DATA_FILE directory it cannot create", () => {
+    const root = mkdtempSync(join(tmpdir(), "fbts-store-"));
+    const blocker = join(root, "blocked");
+    writeFileSync(blocker, "not a directory");
+    const file = join(blocker, "world.sqlite");
+    expect(() => new SqliteStore(file)).toThrow("SqliteStore: could not create the directory for DATA_FILE " + file + " (" + blocker + "): ");
+  });
+
+  it("classifies future and corrupt rows without mutating them", () => {
+    const file = path();
+    const first = new SqliteStore(file);
+    first.saveCharacter(character());
+    first.saveCharacter(character({ id: "c_corrupt" }));
+    first.close();
+
+    const raw = new DatabaseSync(file);
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run(JSON.stringify({ ...character(), v: CHARACTER_VERSION + 1 }), "c_1");
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run("{not json", "c_corrupt");
+    raw.close();
+
+    const reopened = new SqliteStore(file);
+    expect(reopened.characterState("c_1")).toBe("future");
+    expect(reopened.characterState("c_corrupt")).toBe("corrupt");
+    expect(reopened.characterState("c_missing")).toBe("missing");
+    reopened.close();
+
+    const check = new DatabaseSync(file);
+    const corrupt = check.prepare("SELECT data FROM characters WHERE id = ?").get("c_corrupt") as { data: string } | undefined;
+    const future = check.prepare("SELECT data FROM characters WHERE id = ?").get("c_1") as { data: string } | undefined;
+    const quarantined = check.prepare("SELECT COUNT(*) AS n FROM quarantine").get() as { n: number };
+    check.close();
+    expect(corrupt?.data).toBe("{not json");
+    expect(JSON.parse(future!.data).v).toBe(CHARACTER_VERSION + 1);
+    expect(quarantined.n).toBe(0);
   });
 
   it("quarantines corrupt and drifted rows instead of throwing", () => {

@@ -6,9 +6,11 @@ import {
   createRoom as createWorld,
   populateArea,
   removePlayer,
+  restorePlayer,
   spawnCreature,
   type AreaContent,
   type PlayerId,
+  type PlayerState,
   type RoomId,
   type RoomInfo,
   type RoomState,
@@ -47,6 +49,12 @@ export interface Room {
   invites: Map<PlayerId, Set<PlayerId>>;
   chat: ChatLine[];
   log: CommandLog;
+  /**
+   * Field players who disconnected while in this room: their last state is
+   * kept here so a reconnect resumes on the same spot with the same hp
+   * instead of respawning fresh.
+   */
+  departed: Map<PlayerId, PlayerState>;
   /** The field's own runtime; absent in the hub. */
   area?: AreaRuntime;
 }
@@ -61,6 +69,7 @@ export function createHub(): Room {
     invites: new Map(),
     chat: [],
     log: createCommandLog(SIM_TAG, TICK_HZ),
+    departed: new Map(),
   };
 }
 
@@ -85,6 +94,7 @@ export function createArea(id: RoomId, content: AreaContent): Room {
     invites: new Map(),
     chat: [],
     log,
+    departed: new Map(),
     area: { content, respawns: new Map() },
   };
 }
@@ -125,13 +135,28 @@ export function maybeRotateRoomLog(room: Room): boolean {
 
 export function joinRoom(room: Room, playerId: PlayerId): void {
   if (room.players.has(playerId)) return;
+  if (room.kind === "area") {
+    const saved = room.departed.get(playerId);
+    if (saved) {
+      const restored: PlayerState = { ...saved, dirX: 0, dirY: 0 };
+      restorePlayer(room.world, restored);
+      room.players.add(playerId);
+      room.departed.delete(playerId);
+      record(room.log, { tick: room.world.tick, type: "restore", player: playerId, state: restored });
+      return;
+    }
+  }
   addPlayer(room.world, playerId);
   room.players.add(playerId);
   record(room.log, { tick: room.world.tick, type: "join", player: playerId });
 }
 
-export function leaveRoom(room: Room, playerId: PlayerId): void {
+export function leaveRoom(room: Room, playerId: PlayerId, options: { keepState?: boolean } = {}): void {
   if (!room.players.delete(playerId)) return;
+  if (options.keepState === true && room.kind === "area") {
+    const player = room.world.players.get(playerId);
+    if (player) room.departed.set(playerId, { ...player, dirX: 0, dirY: 0 });
+  }
   removePlayer(room.world, playerId);
   room.invites.delete(playerId);
   for (const inviters of room.invites.values()) inviters.delete(playerId);

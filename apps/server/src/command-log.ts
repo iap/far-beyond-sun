@@ -9,7 +9,7 @@ import { SIM_VERSION, TICK_HZ, type EnemyState, type PlayerId, type RoomId, type
  *     (`activity_result`, `launch`) are gone.
  * v5: enemies carry their pending flee (the struck-creature reaction).
  */
-export const LOG_VERSION = 6; // v6: power events (reconciled)
+export const LOG_VERSION = 6; // v6: power events (reconciled); later events: restore, power.heal
 /** Tag of the simulation that produced a log; replay refuses anything else. */
 export const SIM_TAG = `mmorpg-room-sim-${SIM_VERSION}`;
 export const DEFAULT_MAX_EVENTS = 1_000_000;
@@ -23,18 +23,20 @@ export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 /**
  * One applied command in a room. Rejected input is not recorded.
  *
- * `join`/`leave`/`input`/`attack` are the world commands replay re-executes;
- * `activity_created` and `spawn` add enemies to the world, so replay rebuilds
- * the field from them. `chat`/`group`/`enter`/`kill` are recorded for audit
- * only - replay does not rebuild social state or xp from them, and the docs
- * must not claim otherwise.
+ * `join`/`leave`/`input`/`attack`/`power`/`restore` are the world commands
+ * replay re-executes (a `restore` puts a field player's kept state back after
+ * a reconnect, like a join with saved state); `activity_created` and `spawn`
+ * add enemies to the world, so replay rebuilds the field from them.
+ * `chat`/`group`/`enter`/`kill` are recorded for audit only - replay does not
+ * rebuild social state or xp from them, and the docs must not claim otherwise.
  */
 export type LogInput =
   | { tick: number; type: "join"; player: PlayerId }
   | { tick: number; type: "leave"; player: PlayerId }
+  | { tick: number; type: "restore"; player: PlayerId; state: LogBasePlayer }
   | { tick: number; type: "input"; player: PlayerId; seq: number; dx: number; dy: number }
   | { tick: number; type: "attack"; player: PlayerId; target: string }
-  | { tick: number; type: "power"; player: PlayerId; maxHp: number; damage: number }
+  | { tick: number; type: "power"; player: PlayerId; maxHp: number; damage: number; heal?: boolean }
   | { tick: number; type: "activity_created"; activity: string; enemies?: LogBaseEnemy[] }
   | { tick: number; type: "spawn"; enemy: LogBaseEnemy }
   | { tick: number; type: "kill"; player: PlayerId; enemy: string; xp: number }
