@@ -71,6 +71,32 @@ function exerciseStore(make: () => Store): void {
     store.close();
   });
 
+  it("classifies character state without mutating or loading it", () => {
+    const store = make();
+    expect(store.characterState("c_missing")).toBe("missing");
+    store.saveCharacter(character());
+    expect(store.characterState("c_1")).toBe("ok");
+    store.deleteCharacter("c_1");
+    expect(store.characterState("c_1")).toBe("missing");
+    store.close();
+  });
+
+  it("skips ids already taken by an existing character or stored session", () => {
+    const store = make();
+    store.saveCharacter(character({ id: "c_5" }));
+    store.createSession(hashToken("token-p5"), session({ playerId: "p_5", characterId: "c_5" }), Date.now() + 60_000);
+    for (let i = 1; i <= 4; i++) {
+      expect(store.nextId("character")).toBe(i);
+      expect(store.nextId("player")).toBe(i);
+    }
+    expect(store.nextId("character")).toBe(6); // c_5 exists: skip it
+    expect(store.nextId("player")).toBe(6); // p_5 exists in a session: skip it
+    // Kinds without collision mapping keep their plain monotonic counters.
+    expect(store.nextId("activity")).toBe(1);
+    expect(store.nextId("group")).toBe(1);
+    store.close();
+  });
+
   it("stores sessions by hash only, touches and revokes them", () => {
     const store = make();
     const hash = hashToken("secret-token-value");
@@ -118,17 +144,19 @@ function exerciseStore(make: () => Store): void {
     expect(store.findSession(hashToken("tx-token"))?.expiresAt).toBe(42);
 
     // A throw anywhere rolls back every write in the unit, counters included.
+    // Use `group` (no character/session collision mapping) so the assertion
+    // measures the rollback itself.
     expect(() =>
       store.transaction(() => {
         store.saveCharacter(character({ xp: 999 }));
         store.revokeSession(hashToken("tx-token"));
-        expect(store.nextId("player")).toBe(1);
+        expect(store.nextId("group")).toBe(1);
         throw new Error("boom");
       }),
     ).toThrow("boom");
     expect(store.loadCharacter("c_1")!.xp).toBe(200);
     expect(store.findSession(hashToken("tx-token"))?.expiresAt).toBe(42);
-    expect(store.nextId("player")).toBe(1); // the rolled-back allocation never happened
+    expect(store.nextId("group")).toBe(1); // the rolled-back allocation never happened
 
     // Nested calls join the outer transaction instead of committing early.
     store.transaction(() => {
@@ -146,6 +174,61 @@ describe("InMemoryStore", () => {
 describe("SqliteStore", () => {
   const path = () => join(mkdtempSync(join(tmpdir(), "fbts-store-")), "world.db");
   exerciseStore(() => new SqliteStore(path()));
+
+  it("creates missing parent directories for the store file", () => {
+    const root = mkdtempSync(join(tmpdir(), "fbts-store-"));
+    const file = join(root, "nested", "deeper", "world.sqlite");
+    expect(existsSync(join(root, "nested"))).toBe(false);
+
+    const first = new SqliteStore(file);
+    first.saveCharacter(character());
+    first.createSession(hashToken("nested-token"), session(), Date.now() + 60_000);
+    first.close();
+    expect(existsSync(file)).toBe(true);
+
+    const second = new SqliteStore(file);
+    expect(second.loadCharacter("c_1")).toEqual(character());
+    expect(second.findSession(hashToken("nested-token"))?.session.playerId).toBe("p_1");
+    second.close();
+  });
+
+  it("names DATA_FILE and the directory when the parent directory cannot be created", () => {
+    const root = mkdtempSync(join(tmpdir(), "fbts-store-"));
+    const blocker = join(root, "not-a-directory");
+    writeFileSync(blocker, "file, not a dir");
+    const file = join(blocker, "world.sqlite");
+    let message = "";
+    try {
+      new SqliteStore(file);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("DATA_FILE");
+    expect(message).toContain(file);
+    expect(message).toContain(blocker);
+    expect(message).not.toMatch(/\.lock\./);
+    expect(message).not.toMatch(/\.tmp/);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("classifies ok, missing, corrupt and future character rows", () => {
+    const file = path();
+    const first = new SqliteStore(file);
+    first.saveCharacter(character());
+    first.saveCharacter(character({ id: "c_2" }));
+    first.close();
+
+    const raw = new DatabaseSync(file);
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run(JSON.stringify({ ...character(), v: CHARACTER_VERSION + 1 }), "c_1");
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run("{not json", "c_2");
+    raw.close();
+
+    const store = new SqliteStore(file);
+    expect(store.characterState("c_1")).toBe("future");
+    expect(store.characterState("c_2")).toBe("corrupt");
+    expect(store.characterState("c_missing")).toBe("missing");
+    store.close();
+  });
 
   it("survives a reopen: counters, characters and sessions", () => {
     const file = path();

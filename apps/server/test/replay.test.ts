@@ -8,6 +8,7 @@ import {
   addPlayer,
   attack,
   createRoom,
+  restorePlayer,
   setDirection,
   setPlayerPower,
   snapshot,
@@ -158,16 +159,9 @@ describe("command-log replay", () => {
     const outcome = actReplay.activities[0];
     const ids = [a.welcome.session.playerId, b.welcome.session.playerId].sort();
     expect(Object.keys(outcome.scores).sort()).toEqual(ids);
-    expect(Object.values(outcome.xp).sort((x, y) => x - y)).toEqual([25, 100]);
-    let expectedWinner: string | undefined;
-    let best = -1;
-    for (const id of ids) {
-      if ((outcome.scores[id] ?? 0) > best) {
-        best = outcome.scores[id] ?? 0;
-        expectedWinner = id;
-      }
-    }
-    expect(outcome.winner).toBe(expectedWinner);
+    // Neither player moved to the beacon: 0-0 is a draw, both get the loss xp.
+    expect(Object.values(outcome.xp).sort((x, y) => x - y)).toEqual([25, 25]);
+    expect(outcome.winner).toBeNull();
 
     const broadcasts = new Map<number, string>();
     for (const client of [a, b]) {
@@ -225,6 +219,54 @@ describe("command-log replay", () => {
     expect(attack(live, "p_a", "e_1")).toBe(true);
     expect(live.enemies.get("e_1")!.hp).toBe(440);
     expect(replay(log, 0).finalHash).toBe(hashSnapshot(snapshot(live)));
+  });
+
+  it("replays a power event with heal: false without healing or reviving", () => {
+    const log = createCommandLog();
+    log.base = {
+      tick: 0,
+      nextSlot: 1,
+      players: [{ id: "p_a", x: 500, y: 500, dirX: 0, dirY: 0, hp: 0, maxHp: 100, damage: 25, slot: 0, lastAttackTick: -30, respawnAtTick: 120 }],
+    };
+    record(log, { tick: 0, type: "power", player: "p_a", maxHp: 130, damage: 40, heal: false });
+
+    const live = createRoom();
+    const p = addPlayer(live, "p_a");
+    p.x = 500;
+    p.y = 500;
+    p.hp = 0;
+    p.respawnAtTick = 120;
+    setPlayerPower(live, "p_a", { maxHp: 130, damage: 40 }, { heal: false });
+    const snap = snapshot(live).players[0];
+    expect(snap.hp).toBe(0);
+    expect(snap.maxHp).toBe(130);
+    expect(replay(log, 0).finalHash).toBe(hashSnapshot(snapshot(live)));
+  });
+
+  it("replays a restore event with the saved state and no heal", () => {
+    const log = createCommandLog();
+    log.base = { tick: 0, nextSlot: 1, players: [] };
+    record(log, { tick: 0, type: "join", player: "p_a" });
+    record(log, { tick: 0, type: "power", player: "p_a", maxHp: 100, damage: 25 });
+    record(log, { tick: 1, type: "input", player: "p_a", seq: 1, dx: 1, dy: 0 });
+    record(log, { tick: 5, type: "leave", player: "p_a" });
+    const saved = { id: "p_a", x: 320, y: 400, dirX: 0, dirY: 0, hp: 37, maxHp: 100, damage: 25, slot: 0, lastAttackTick: -30 };
+    record(log, { tick: 8, type: "restore", player: "p_a", state: saved });
+    record(log, { tick: 8, type: "input", player: "p_a", seq: 2, dx: 1, dy: 0 });
+
+    // The same world built directly: restored at tick 8, then two steps (8->10).
+    const live = createRoom();
+    addPlayer(live, "p_a");
+    setPlayerPower(live, "p_a", { maxHp: 100, damage: 25 });
+    live.tick = 8;
+    restorePlayer(live, saved);
+    setDirection(live, "p_a", 1, 0);
+    stepRoom(live);
+    stepRoom(live);
+    const snap = snapshot(live).players[0];
+    expect(snap.hp).toBe(37); // not healed
+    expect(snap.x).toBeGreaterThan(320); // kept moving from the restored position
+    expect(replay(log, 10).finalHash).toBe(hashSnapshot(snapshot(live)));
   });
 
   it("refuses stale, mismatched or pre-checkpoint logs", () => {

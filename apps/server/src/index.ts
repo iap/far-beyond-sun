@@ -5,7 +5,6 @@ import { WebSocketServer, WebSocket } from "ws";
 import {
   MAX_CHAT_LENGTH,
   PROTOCOL_VERSION,
-  SPEED,
   TICK_HZ,
   attack,
   isClientMessage,
@@ -328,6 +327,17 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   }
 
   /**
+   * Whether dropping a session may delete its character. A row written by a
+   * newer server is not ours to judge: characterState reports `future` and the
+   * row must be kept untouched (the same reason handleHello answers
+   * server_outdated instead of invalid_token).
+   */
+  function characterNeverPlayed(characterId: CharacterId): boolean {
+    if (store.characterState(characterId) === "future") return false;
+    return isNeverPlayed(store.loadCharacter(characterId));
+  }
+
+  /**
    * One listing, indexed: characterId -> the stored token hashes that
    * reference it. A sweep passes one index through every drop instead of
    * re-listing (and JSON-parsing every row) per dropped session.
@@ -367,7 +377,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     const tokens = references.get(characterId);
     const referencedElsewhere = tokens !== undefined && tokens.size - (tokens.has(tokenHash) ? 1 : 0) > 0;
     tokens?.delete(tokenHash); // the row is about to go: keep the index exact
-    if (!referencedElsewhere && isNeverPlayed(store.loadCharacter(characterId))) {
+    if (!referencedElsewhere && characterNeverPlayed(characterId)) {
       store.transaction(() => {
         store.revokeSession(tokenHash);
         store.deleteCharacter(characterId);
@@ -392,15 +402,20 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     };
   }
 
-  /** Give a just-joined room player its character's power (from the cached stats). */
-  function applyPower(room: Room, rec: SessionRecord): void {
+  /**
+   * Give a room player its character's power (from the cached stats). Used on
+   * join, on resume (heal: false, so a live or restored member keeps its hp
+   * and down state) and after an award (refreshing the new level's ceiling).
+   */
+  function applyPower(room: Room, rec: SessionRecord, options: { heal?: boolean } = {}): void {
     const stats = rec.stats;
     if (!stats) return;
-    if (!setPlayerPower(room.world, rec.session.playerId, { maxHp: stats.hp, damage: stats.damage })) return;
+    const heal = options.heal !== false;
+    if (!setPlayerPower(room.world, rec.session.playerId, { maxHp: stats.hp, damage: stats.damage }, { heal })) return;
     // The log must carry power too: a join after the checkpoint would replay
     // with default stats, and since melee damage against enemies comes from
     // the character, the replayed fight would diverge from the live one.
-    record(room.log, { tick: room.world.tick, type: "power", player: rec.session.playerId, maxHp: stats.hp, damage: stats.damage });
+    record(room.log, { tick: room.world.tick, type: "power", player: rec.session.playerId, maxHp: stats.hp, damage: stats.damage, heal });
   }
 
   function sendRoom(ws: WebSocket, room: Room): void {
@@ -567,15 +582,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         return;
       }
       awardRetries.delete(room.id);
-      // The cached stats follow the committed character, so the next room move
-      // applies the new power without a store read.
-      for (const award of awards) {
-        const rec = sessionByPlayer.get(award.playerId);
-        if (rec) rec.stats = award.character.stats;
-      }
       // Audit trail: recorded only after the award transaction commits, so
       // the log can never claim xp that was rolled back. `finishTick`, not
       // the flush tick — deferred execution may run several steps later.
+      // Recorded BEFORE the live power refresh below: if a player is still in
+      // this room the refresh records a `power` event at this room's (possibly
+      // later) tick, and the log must stay in tick order for replay.
       record(room.log, {
         tick: finishTick,
         type: "activity_result",
@@ -584,6 +596,22 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         scores: Object.fromEntries([...activity.scores.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
         xp: Object.fromEntries(awards.map((a) => [a.playerId, a.xp] as const)),
       });
+      // The cached stats follow the committed character, so the next room move
+      // applies the new power without a store read. Then refresh the player's
+      // current room only when the stats actually changed: the hub is a safe
+      // zone so a level-up there fills the new hp ceiling (no stale hp bar),
+      // while a player still waiting in the finished activity is only clamped
+      // — an award must never heal a live fight.
+      for (const award of awards) {
+        const rec = sessionByPlayer.get(award.playerId);
+        if (!rec) continue;
+        const previous = rec.stats;
+        rec.stats = award.character.stats;
+        const changed = !previous || previous.hp !== rec.stats.hp || previous.damage !== rec.stats.damage;
+        if (!changed) continue;
+        const currentRoom = rooms.get(rec.session.roomId);
+        if (currentRoom) applyPower(currentRoom, rec, { heal: currentRoom.kind === "hub" });
+      }
       // A retried award records its result after the retained frozen copy was
       // taken (retention was queued behind the first, failed attempt). Keep
       // the retained log in step with the live one.
@@ -636,7 +664,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     }
   }
 
-  function handleChat(ws: WebSocket, playerId: PlayerId, text: string): void {
+  function handleChat(playerId: PlayerId, text: string): void {
     const rec = sessionByPlayer.get(playerId);
     const room = rec ? rooms.get(rec.session.roomId) : undefined;
     if (!room) return;
@@ -831,7 +859,15 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       // Check the character before anything rotates: a session whose
       // character is gone can never be used (e.g. the row was quarantined as
       // corrupt), so answer invalid_token now and leave no grace row behind.
-      if (!store.loadCharacter(stored.session.characterId)) {
+      const character = store.loadCharacter(stored.session.characterId);
+      if (!character) {
+        // A row written by a newer server is not ours to delete or revoke:
+        // keep both the character and the session and tell the client to
+        // update instead of wiping the credential it cannot use here.
+        if (store.characterState(stored.session.characterId) === "future") {
+          fail(ws, "server_outdated", "this character was saved by a newer server version; update and retry");
+          return undefined;
+        }
         store.revokeSession(hashToken(token));
         if (live && live.ws === undefined) sessionByPlayer.delete(stored.session.playerId);
         fail(ws, "invalid_token", "session has no character");
@@ -849,18 +885,28 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       }
       // Rehydrate the runtime record (the presented token is the plaintext).
       rec = live ?? { session: { ...stored.session, token }, expiresAt: stored.expiresAt, createdAt: stored.createdAt };
+      if (!rec.stats) rec.stats = character.stats; // so the join below can apply level power
       if (!live) sessionByPlayer.set(stored.session.playerId, rec);
     }
 
     const playerId = rec.session.playerId;
     if (!rooms.has(rec.session.roomId)) rec.session.roomId = HUB_ID;
-    const room = rooms.get(rec.session.roomId)!;
+    let room = rooms.get(rec.session.roomId)!;
     // An existing member is never refused: a room can be at capacity after
     // players return from an activity, and their own reconnect must still work.
     if (!room.players.has(playerId) && room.players.size >= capacity(room)) {
-      if (token === undefined) dropSession(rec); // do not leak a never-used identity
-      fail(ws, "room_full", "room is full");
-      return undefined;
+      // A player whose remembered activity filled up meanwhile is not locked
+      // out while the hub still has room: fall back to the hub instead of
+      // answering room_full. The session roomId follows, so the rotation and
+      // touch writes below record the hub.
+      if (room.kind === "activity" && hub.players.size < capacity(hub)) {
+        rec.session.roomId = HUB_ID;
+        room = hub;
+      } else {
+        if (token === undefined) dropSession(rec); // do not leak a never-used identity
+        fail(ws, "room_full", "room is full");
+        return undefined;
+      }
     }
 
     // The store write happens before the socket is bound: if it throws, the
@@ -904,9 +950,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     rec.ws = ws;
     socketPlayer.set(ws, playerId);
     socketsByPlayer.set(playerId, ws);
-    const resumed = room.players.has(playerId);
+    const resumed = room.players.has(playerId) || room.departed.has(playerId);
     joinRoom(room, playerId);
-    applyPower(room, rec);
+    // A resumed member (still live, or restored after a disconnect inside the
+    // activity) keeps its hp and down state; only a player actually entering
+    // the room gets the full heal.
+    applyPower(room, rec, { heal: !resumed });
     if (resumed) {
       // A resumed session may still carry the previous connection's direction,
       // and a fresh idle client sends nothing to stop it. Stop the character
@@ -1022,6 +1071,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         clearTimeout(helloTimer);
         const character = store.loadCharacter(rec.session.characterId);
         if (!character) {
+          // A newer server's row must stay untouched (and the session valid).
+          if (store.characterState(rec.session.characterId) === "future") {
+            fail(ws, "server_outdated", "this character was saved by a newer server version; update and retry");
+            return;
+          }
           // Defensive: the character existed before rotation (checked in
           // handleHello) but vanished in between. Revoke the rotated token
           // and the presented one (now in its grace window) together, and
@@ -1077,7 +1131,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         return;
       }
       if (parsed.t === "chat") {
-        handleChat(ws, playerId, parsed.text);
+        handleChat(playerId, parsed.text);
         return;
       }
       if (parsed.t === "group") {
@@ -1213,36 +1267,53 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   heartbeat.unref();
 
   const sweeper = setInterval(() => {
-    const now = Date.now();
-    // One listing for the whole sweep: expiry drops and capacity eviction
-    // share it, tracking the remaining count locally instead of re-querying.
-    const storedSessions = store.listSessions();
-    const references = sessionTokensByCharacter(storedSessions);
-    const dropped = new Set<string>();
-    for (const stored of storedSessions) {
-      const live = sessionByPlayer.get(stored.session.playerId);
-      // A live connection protects only its own row: rotated-away grace rows
-      // must still expire, or a leaked token would live as long as the owner.
-      const isLiveToken = live?.ws !== undefined && stored.tokenHash === hashToken(live.session.token);
-      if (isLiveToken || (now <= stored.expiresAt && now - stored.createdAt <= maxSessionAgeMs)) continue;
-      dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId, references);
-      dropped.add(stored.tokenHash);
-    }
-    let remaining = storedSessions.length - dropped.size;
-    if (remaining > 4 * maxPlayers) {
-      // Never-played identities evict first (oldest first among them); a
-      // character with progression is evicted only when nothing else is
-      // idle, and even then only its credential goes (see dropStoredSession).
-      const idle = storedSessions
-        .filter((s) => !dropped.has(s.tokenHash) && sessionByPlayer.get(s.session.playerId)?.ws === undefined)
-        .map((s) => ({ s, neverPlayed: isNeverPlayed(store.loadCharacter(s.session.characterId)) }))
-        .sort((a, b) => (a.neverPlayed === b.neverPlayed ? a.s.expiresAt - b.s.expiresAt : a.neverPlayed ? -1 : 1))
-        .map(({ s }) => s);
-      for (const stored of idle) {
-        if (remaining <= 4 * maxPlayers) break;
-        dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId, references);
-        remaining--;
+    try {
+      const now = Date.now();
+      // One listing for the whole sweep: expiry drops and capacity eviction
+      // share it, tracking the remaining count locally instead of re-querying.
+      const storedSessions = store.listSessions();
+      const references = sessionTokensByCharacter(storedSessions);
+      const dropped = new Set<string>();
+      for (const stored of storedSessions) {
+        const live = sessionByPlayer.get(stored.session.playerId);
+        // A live connection protects only its own row: rotated-away grace rows
+        // must still expire, or a leaked token would live as long as the owner.
+        const isLiveToken = live?.ws !== undefined && stored.tokenHash === hashToken(live.session.token);
+        if (isLiveToken || (now <= stored.expiresAt && now - stored.createdAt <= maxSessionAgeMs)) continue;
+        try {
+          dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId, references);
+        } catch (error) {
+          console.error(`session sweep failed: ${String(error)}`);
+          continue;
+        }
+        dropped.add(stored.tokenHash);
       }
+      let remaining = storedSessions.length - dropped.size;
+      if (remaining > 4 * maxPlayers) {
+        // Never-played identities evict first (oldest first among them); a
+        // character with progression is evicted only when nothing else is
+        // idle, and even then only its credential goes (see dropStoredSession).
+        const idle = storedSessions
+          .filter((s) => !dropped.has(s.tokenHash) && sessionByPlayer.get(s.session.playerId)?.ws === undefined)
+          .map((s) => ({ s, neverPlayed: characterNeverPlayed(s.session.characterId) }))
+          .sort((a, b) => (a.neverPlayed === b.neverPlayed ? a.s.expiresAt - b.s.expiresAt : a.neverPlayed ? -1 : 1))
+          .map(({ s }) => s);
+        for (const stored of idle) {
+          if (remaining <= 4 * maxPlayers) break;
+          try {
+            dropStoredSession(stored.tokenHash, stored.session.playerId, stored.session.characterId, references);
+          } catch (error) {
+            console.error(`session sweep failed: ${String(error)}`);
+            continue;
+          }
+          remaining--;
+        }
+      }
+    } catch (error) {
+      // A store failure must not escape the timer callback: an uncaught
+      // exception here would take the whole server down. Log and let the next
+      // sweep try again.
+      console.error(`session sweep failed: ${String(error)}`);
     }
   }, sweepIntervalMs);
   sweeper.unref();

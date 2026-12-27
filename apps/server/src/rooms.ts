@@ -8,9 +8,11 @@ import {
   addPlayer,
   createRoom as createWorld,
   removePlayer,
+  restorePlayer,
   type ActivityState,
   type DungeonContent,
   type PlayerId,
+  type PlayerState,
   type RoomId,
   type RoomInfo,
   type RoomState,
@@ -51,6 +53,13 @@ export interface Room {
   chat: ChatLine[];
   log: CommandLog;
   activity?: ActivityState;
+  /**
+   * State of players who dropped out of a running activity (socket closed):
+   * kept so a reconnect inside the same round restores their hp, down state,
+   * position and slot instead of healing them at the spawn point. Cleared
+   * entry by entry on restore and with the room on retirement.
+   */
+  departed: Map<PlayerId, PlayerState>;
   /** Tick the room became empty, so an abandoned activity can be retired after a grace. */
   emptySinceTick?: number;
 }
@@ -65,6 +74,7 @@ export function createHub(): Room {
     invites: new Map(),
     chat: [],
     log: createCommandLog(SIM_TAG, TICK_HZ),
+    departed: new Map(),
   };
 }
 
@@ -87,6 +97,7 @@ export function createActivity(id: RoomId, ticks: number, kind: ActivityKind = A
     chat: [],
     log,
     activity,
+    departed: new Map(),
   };
 }
 
@@ -101,6 +112,22 @@ export function maybeRotateRoomLog(room: Room): boolean {
 
 export function joinRoom(room: Room, playerId: PlayerId): void {
   if (room.players.has(playerId)) return;
+  // A player who dropped out of this running activity comes back exactly as
+  // they left (hp, down timer, position, slot): a reload must not heal or
+  // revive. A finished activity has nothing left to play, so its players
+  // re-enter normally and are moved to the hub.
+  const departed = room.kind === "activity" && !room.activity?.finished ? room.departed.get(playerId) : undefined;
+  if (departed) {
+    room.departed.delete(playerId);
+    restorePlayer(room.world, departed);
+    room.players.add(playerId);
+    room.emptySinceTick = undefined; // occupied again: the retirement grace stops
+    if (room.activity && !room.activity.scores.has(playerId)) room.activity.scores.set(playerId, 0);
+    // The log must reproduce the restored state: replay has no way to know
+    // the player's hp/position from a bare join.
+    record(room.log, { tick: room.world.tick, type: "restore", player: playerId, state: { ...departed, dirX: 0, dirY: 0 } });
+    return;
+  }
   addPlayer(room.world, playerId);
   room.players.add(playerId);
   room.emptySinceTick = undefined; // occupied again: the retirement grace stops
@@ -111,6 +138,11 @@ export function joinRoom(room: Room, playerId: PlayerId): void {
 
 export function leaveRoom(room: Room, playerId: PlayerId): void {
   if (!room.players.delete(playerId)) return;
+  const departing = room.world.players.get(playerId);
+  if (departing && room.kind === "activity" && !room.activity?.finished) {
+    // Keep the state for a reconnect inside the same round (see joinRoom).
+    room.departed.set(playerId, { ...departing, dirX: 0, dirY: 0 });
+  }
   removePlayer(room.world, playerId);
   // An activity nobody is in is abandoned: mark when it emptied so the tick
   // loop can retire it after a grace instead of holding a launch slot until
@@ -152,7 +184,11 @@ export function scoreActivity(room: Room): void {
   activityDefinition(activity.kind)?.step(room.world, activity);
 }
 
-/** Highest score wins; ties break by sorted player id, so the result is deterministic. */
+/**
+ * Winner of a versus activity: highest positive score, ties broken by sorted
+ * player id (deterministic). A zero best score is a draw, and a spar needs at
+ * least two participants; cooperative kinds return undefined (see `cleared`).
+ */
 export function activityWinner(room: Room): PlayerId | undefined {
   const activity = room.activity;
   if (!activity) return undefined;

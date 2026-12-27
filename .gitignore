@@ -41,3 +41,10 @@ docs/world/characters/*.png
 # OpenGame
 .opengame/
 
+# Local durable world store (DATA_FILE and SQLite sidecar files)
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite.lock
+

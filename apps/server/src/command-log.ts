@@ -14,7 +14,8 @@ export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 /**
  * One applied command in a room. Rejected input is not recorded.
  *
- * `join`/`leave`/`input`/`power` are the world commands replay re-executes.
+ * `join`/`leave`/`restore`/`input`/`power` are the world commands replay
+ * re-executes.
  * `activity_created`/`activity_result` make activity outcomes (scores,
  * winner, xp awards) reproducible from the log. `chat`/`group`/`launch`
  * and friends are recorded for audit only — replay does not rebuild social
@@ -23,8 +24,9 @@ export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 export type LogInput =
   | { tick: number; type: "join"; player: PlayerId }
   | { tick: number; type: "leave"; player: PlayerId }
+  | { tick: number; type: "restore"; player: PlayerId; state: LogBasePlayer }
   | { tick: number; type: "input"; player: PlayerId; seq: number; dx: number; dy: number }
-  | { tick: number; type: "power"; player: PlayerId; maxHp: number; damage: number }
+  | { tick: number; type: "power"; player: PlayerId; maxHp: number; damage: number; heal?: boolean }
   | { tick: number; type: "attack"; player: PlayerId; target: string }
   | { tick: number; type: "activity_created"; activity: string; endsAtTick: number }
   | {

@@ -13,11 +13,17 @@
  * the caller saves it back.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Character, CharacterId, Session } from "@far-beyond-the-sun/engine";
 
 export type IdKind = "player" | "character" | "activity" | "group";
+
+export type CharacterState = "ok" | "missing" | "corrupt" | "future";
+
+/** Bound on id-collision skips before nextId gives up. */
+const MAX_ID_ATTEMPTS = 10_000;
 
 /** A persisted session. `token` is always blank: the hash is the key. */
 export interface StoredSession {
@@ -31,6 +37,12 @@ export interface Store {
   /** Monotonic id counter per kind, starting at 1. Survives restarts when durable. */
   nextId(kind: IdKind): number;
   loadCharacter(id: CharacterId): Character | undefined;
+  /**
+   * Classify a character row without mutating it: `ok` when it loads,
+   * `missing` when there is no row, `corrupt` when it cannot be parsed,
+   * `future` when a newer server wrote a shape version this one cannot read.
+   */
+  characterState(id: CharacterId): CharacterState;
   saveCharacter(character: Character): void;
   deleteCharacter(id: CharacterId): void;
   /**
@@ -161,14 +173,34 @@ export class InMemoryStore implements Store {
   }
 
   nextId(kind: IdKind): number {
-    const next = (this.counters.get(kind) ?? 0) + 1;
-    this.counters.set(kind, next);
-    return next;
+    const current = this.counters.get(kind) ?? 0;
+    for (let attempt = 1; attempt <= MAX_ID_ATTEMPTS; attempt++) {
+      const candidate = current + attempt;
+      if (this.idInUse(kind, candidate)) continue;
+      this.counters.set(kind, candidate);
+      return candidate;
+    }
+    this.counters.set(kind, current + MAX_ID_ATTEMPTS);
+    throw new Error(`nextId(${kind}): no free id after ${MAX_ID_ATTEMPTS} attempts`);
+  }
+
+  /** Whether an id derived from `n` is already occupied by a character or session. */
+  private idInUse(kind: IdKind, n: number): boolean {
+    if (kind === "character") return this.characters.has(`c_${n}`);
+    if (kind === "player") {
+      const playerId = `p_${n}`;
+      for (const stored of this.sessions.values()) if (stored.session.playerId === playerId) return true;
+    }
+    return false;
   }
 
   loadCharacter(id: CharacterId): Character | undefined {
     const found = this.characters.get(id);
     return found ? cloneCharacter(found) : undefined;
+  }
+
+  characterState(id: CharacterId): CharacterState {
+    return this.characters.has(id) ? "ok" : "missing";
   }
 
   saveCharacter(character: Character): void {
@@ -342,6 +374,16 @@ export class SqliteStore implements Store {
   }
 
   constructor(path: string) {
+    // The store owns its directory: a fresh DATA_FILE path (e.g.
+    // data/world.sqlite) used to fail with a raw mkdir/lock temp path error.
+    if (path !== ":memory:") {
+      const dir = dirname(path);
+      try {
+        mkdirSync(dir, { recursive: true });
+      } catch (error) {
+        throw new Error(`SqliteStore: could not create the directory for DATA_FILE ${path} (${dir}): ${String(error)}`);
+      }
+    }
     this.lockPath = acquireStoreLock(path);
     try {
       this.db = new DatabaseSync(path);
@@ -406,10 +448,27 @@ export class SqliteStore implements Store {
   }
 
   nextId(kind: IdKind): number {
-    const row = this.db
-      .prepare("INSERT INTO counters (kind, value) VALUES (?, 1) ON CONFLICT(kind) DO UPDATE SET value = value + 1 RETURNING value")
-      .get(kind) as { value: number };
-    return Number(row.value);
+    for (let attempt = 0; attempt < MAX_ID_ATTEMPTS; attempt++) {
+      const row = this.db
+        .prepare("INSERT INTO counters (kind, value) VALUES (?, 1) ON CONFLICT(kind) DO UPDATE SET value = value + 1 RETURNING value")
+        .get(kind) as { value: number };
+      const candidate = Number(row.value);
+      if (!this.idInUse(kind, candidate)) return candidate;
+    }
+    throw new Error(`nextId(${kind}): no free id after ${MAX_ID_ATTEMPTS} attempts`);
+  }
+
+  /** Whether an id derived from `n` already exists in the characters or sessions table. */
+  private idInUse(kind: IdKind, n: number): boolean {
+    if (kind === "character") {
+      return this.db.prepare("SELECT 1 AS found FROM characters WHERE id = ?").get(`c_${n}`) !== undefined;
+    }
+    if (kind === "player") {
+      // Stored session JSON is compact: the playerId field reads exactly
+      // `"playerId":"p_<n>"`, and the closing quote keeps p_5 from matching p_50.
+      return this.db.prepare("SELECT 1 AS found FROM sessions WHERE instr(data, ?) > 0 LIMIT 1").get(`"playerId":"p_${n}"`) !== undefined;
+    }
+    return false;
   }
 
   /**
@@ -442,6 +501,15 @@ export class SqliteStore implements Store {
       this.quarantineRow("character", id, row.data, "unreadable character record: invalid JSON or not the current shape");
     }
     return character;
+  }
+
+  characterState(id: CharacterId): CharacterState {
+    const row = this.db.prepare("SELECT data FROM characters WHERE id = ?").get(id) as { data: string } | undefined;
+    if (!row) return "missing";
+    const parsed = parseCharacter(row.data);
+    if (parsed === "future") return "future";
+    if (parsed === undefined) return "corrupt";
+    return "ok";
   }
 
   saveCharacter(character: Character): void {

@@ -4,6 +4,7 @@ import {
   attack,
   createRoom,
   removePlayer,
+  restorePlayer,
   setDirection,
   setPlayerPower,
   snapshot,
@@ -210,8 +211,9 @@ function activityOutcomes(log: CommandLog): ActivityOutcome[] {
 function apply(room: ReturnType<typeof createRoom>, event: LogEvent): void {
   if (event.type === "join") addPlayer(room, event.player);
   else if (event.type === "leave") removePlayer(room, event.player);
+  else if (event.type === "restore") restorePlayer(room, { ...event.state, id: event.player });
   else if (event.type === "input") setDirection(room, event.player, event.dx, event.dy);
-  else if (event.type === "power") setPlayerPower(room, event.player, { maxHp: event.maxHp, damage: event.damage });
+  else if (event.type === "power") setPlayerPower(room, event.player, { maxHp: event.maxHp, damage: event.damage }, { heal: event.heal !== false });
   else if (event.type === "attack") attack(room, event.player, event.target);
   // activity_*, chat, group*, launch: audit-only, no world effect to replay.
 }

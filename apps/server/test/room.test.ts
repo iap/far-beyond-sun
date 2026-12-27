@@ -1,15 +1,18 @@
 import { mkdtempSync } from "node:fs";
 import { cpus, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { startServer, type RunningServer } from "../src/index";
-import { InMemoryStore, hashToken } from "../src/store";
-import { PROTOCOL_VERSION, snapshot, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
+import { replay } from "../src/replay";
+import { CHARACTER_VERSION, InMemoryStore, SqliteStore, hashToken } from "../src/store";
+import { PROTOCOL_VERSION, RESPAWN_TICKS, snapshot, stepRoom, type ServerMessage } from "@far-beyond-the-sun/engine";
 import {
   ARENA_CENTER,
   BEACON_RADIUS,
   DUNGEON_CONTENT,
+  LOSE_XP,
   activityFinished,
   activityWinner,
   createActivity,
@@ -37,6 +40,9 @@ function connect(port: number, token?: string): Promise<TestClient> {
       messages.push(msg);
       if (msg.t === "welcome") resolve({ ws, messages, welcome: msg });
     });
+    // A socket closed before welcome (e.g. 1013 admission cap) must reject
+    // immediately instead of hanging until the test timeout.
+    ws.on("close", (code) => reject(new Error(`socket closed before welcome (code ${code})`)));
     ws.on("error", reject);
   });
 }
@@ -65,6 +71,7 @@ function connectWithHeaders(port: number, headers: Record<string, string>): Prom
       messages.push(msg);
       if (msg.t === "welcome") resolve({ ws, messages, welcome: msg });
     });
+    ws.on("close", (code) => reject(new Error(`socket closed before welcome (code ${code})`)));
     ws.on("error", reject);
   });
 }
@@ -309,7 +316,7 @@ describe("mmorpg room prototype", () => {
     const characterId = a.welcome.session.characterId;
     a.ws.close();
     await sleep(50);
-    const b = await connect(server.port, oldToken); // rotates; the old row enters grace
+    await connect(server.port, oldToken); // rotates; the old row enters grace
 
     const reused = await connectExpectError(server.port, oldToken); // within grace, owner live: refused
     expect(reused.code).toBe("session_replaced");
@@ -501,11 +508,16 @@ describe("mmorpg room prototype", () => {
   it("frees a per-address slot when the owner disconnects", async () => {
     server = await startServer({ port: 0, maxConnectionsPerIp: 1 });
     const first = await connect(server.port);
+    const firstId = first.welcome.session.playerId;
     expect(await closedWith(server.port)).toBe(1013);
     await new Promise<void>((resolve) => {
       first.ws.once("close", () => resolve());
       first.ws.close();
     });
+    // Wait for the server's own close handler to release the slot (the leave
+    // event is recorded after the per-address count is decremented) instead of
+    // racing it with an immediate reconnect.
+    await waitFor(() => server!.commandLog("hub-1")!.log.events.some((e) => e.type === "leave" && e.player === firstId));
     const second = await connect(server.port); // the slot was released
     expect(second.welcome.session.playerId).toBeDefined();
   });
@@ -958,6 +970,426 @@ describe("mmorpg room prototype", () => {
     await waitFor(() => [...c.messages].reverse().find((m) => m.t === "room")?.room.kind === "activity");
     expect(c.messages.some((m) => m.t === "error" && m.code === "room_full")).toBe(false);
   });
+
+  it("resumes a durable level-3 character with its level power in welcome, the first snapshot and the room", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "fbts-server-")), "resume.sqlite");
+    const store = new SqliteStore(file);
+    store.saveCharacter({
+      id: "c_1",
+      name: "Wanderer-1",
+      archetype: "spark",
+      level: 3,
+      xp: 300,
+      items: [],
+      stats: { hp: 120, damage: 31, speed: 220 },
+    });
+    store.createSession(hashToken("level-3-token"), { token: "", playerId: "p_1", characterId: "c_1", roomId: "hub-1" }, Date.now() + 600_000, Date.now());
+    store.close();
+
+    server = await startServer({ port: 0, dataFile: file });
+    const a = await connect(server.port, "level-3-token");
+    expect(a.welcome.character.stats.hp).toBe(120);
+    expect(a.welcome.snapshot.players.find((p) => p.id === "p_1")!.maxHp).toBe(120);
+    await waitFor(() => lastRoom(a) !== undefined);
+    const firstRoom = lastRoom(a)!;
+    const mine = firstRoom.snapshot.players.find((p) => p.id === "p_1")!;
+    expect(mine.maxHp).toBe(120);
+    expect(mine.hp).toBe(120);
+  });
+
+  it("keeps a downed player down and its respawn timer armed when it reconnects", async () => {
+    server = await startServer({
+      port: 0,
+      activityTicks: 10_000,
+      dungeonContent: { huskHp: 100_000, huskDamage: 100, wardenHp: 100_000, wardenDamage: 0 },
+    });
+    const a = await connect(server.port);
+    const me = a.welcome.session.playerId;
+    const token = a.welcome.session.token;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "dungeon" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "activity");
+    const roomId = lastRoom(a)!.room.id;
+    await waitFor(() => latest(a)?.players.find((p) => p.id === me)?.hp === 0, 10_000);
+    const downTick = latest(a)!.tick;
+
+    // Reconnect while the old socket is still open: the player is a live
+    // member of the room, so hello must not heal or revive it.
+    const b = await connect(server.port, token);
+    expect(b.welcome.snapshot.players.find((p) => p.id === me)!.hp).toBe(0);
+    const powerEvents = server.commandLog(roomId)!.log.events.filter((e) => e.type === "power");
+    expect(powerEvents.at(-1)).toMatchObject({ player: me, heal: false });
+    await waitFor(() => (latest(b)?.tick ?? 0) > downTick + 10);
+    expect(latest(b)!.players.find((p) => p.id === me)!.hp).toBe(0);
+
+    // The original respawn timer stayed armed: it fires at the original down
+    // tick + RESPAWN_TICKS (snapshots are every 3 ticks), not 3 s from now.
+    await waitFor(() => latest(b)?.players.find((p) => p.id === me)?.hp === 100, 10_000);
+    const respawnTick = latest(b)!.tick;
+    expect(respawnTick).toBeGreaterThanOrEqual(downTick + RESPAWN_TICKS - 3);
+    expect(respawnTick).toBeLessThanOrEqual(downTick + RESPAWN_TICKS + 5);
+  }, 15000);
+
+  it("restores a disconnected player's hp, down state and position on reconnect inside the activity", async () => {
+    server = await startServer({
+      port: 0,
+      activityTicks: 10_000,
+      dungeonContent: { huskHp: 100_000, huskDamage: 100, wardenHp: 100_000, wardenDamage: 0 },
+    });
+    const a = await connect(server.port);
+    const me = a.welcome.session.playerId;
+    const token = a.welcome.session.token;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "dungeon" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "activity");
+    const roomId = lastRoom(a)!.room.id;
+    await waitFor(() => latest(a)?.players.find((p) => p.id === me)?.hp === 0, 10_000);
+    const downed = latest(a)!.players.find((p) => p.id === me)!;
+
+    // Fully disconnect: the server removes the player from the room, but a
+    // reconnect inside the same round restores the state instead of healing.
+    await new Promise<void>((resolve) => {
+      a.ws.once("close", () => resolve());
+      a.ws.close();
+    });
+    await waitFor(() => server!.commandLog(roomId)?.log.events.some((e) => e.type === "leave" && e.player === me) ?? false);
+    await sleep(50);
+
+    const b = await connect(server.port, token);
+    expect(b.welcome.session.roomId).toBe(roomId);
+    const restored = b.welcome.snapshot.players.find((p) => p.id === me)!;
+    expect(restored.hp).toBe(0);
+    expect(restored.x).toBeCloseTo(downed.x);
+    expect(restored.y).toBeCloseTo(downed.y);
+
+    const events = server.commandLog(roomId)!.log.events;
+    const restoreIndex = events.findIndex((e) => e.type === "restore" && e.player === me);
+    expect(restoreIndex).toBeGreaterThanOrEqual(0);
+    expect(events[restoreIndex]).toMatchObject({ type: "restore", player: me, state: { hp: 0, maxHp: 100 } });
+    const powerAfter = events.slice(restoreIndex).find((e) => e.type === "power");
+    expect(powerAfter).toMatchObject({ type: "power", player: me, heal: false });
+  }, 15000);
+
+  it("refuses a future-version character with server_outdated and keeps the session and character row", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "fbts-server-")), "future.sqlite");
+    const store = new SqliteStore(file);
+    const saved = {
+      id: "c_1",
+      name: "Future",
+      archetype: "spark",
+      level: 5,
+      xp: 900,
+      items: ["keepsake"],
+      stats: { hp: 140, damage: 37, speed: 220 },
+    };
+    store.saveCharacter(saved);
+    store.createSession(hashToken("future-token"), { token: "", playerId: "p_1", characterId: "c_1", roomId: "hub-1" }, Date.now() + 600_000, Date.now());
+    store.close();
+
+    const futureData = JSON.stringify({ ...saved, v: CHARACTER_VERSION + 1 });
+    const raw = new DatabaseSync(file);
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run(futureData, "c_1");
+    raw.close();
+
+    server = await startServer({ port: 0, dataFile: file });
+    const error = await connectExpectError(server.port, "future-token");
+    expect(error.code).toBe("server_outdated");
+    expect(error.message).toMatch(/newer server version/);
+
+    const check = new DatabaseSync(file);
+    const sessionRow = check.prepare("SELECT data FROM sessions WHERE token_hash = ?").get(hashToken("future-token")) as { data: string } | undefined;
+    const charRow = check.prepare("SELECT data FROM characters WHERE id = ?").get("c_1") as { data: string } | undefined;
+    check.close();
+    expect(sessionRow).toBeDefined(); // not revoked
+    expect(charRow?.data).toBe(futureData); // row untouched
+  });
+
+  it("keeps a future-version character when its expired session is swept", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "fbts-server-")), "future-sweep.sqlite");
+    const store = new SqliteStore(file);
+    const saved = {
+      id: "c_1",
+      name: "Future",
+      archetype: "spark",
+      level: 5,
+      xp: 900,
+      items: ["keepsake"],
+      stats: { hp: 140, damage: 37, speed: 220 },
+    };
+    store.saveCharacter(saved);
+    // Expired session: the sweeper drops it.
+    store.createSession(
+      hashToken("future-token"),
+      { token: "", playerId: "p_1", characterId: "c_1", roomId: "hub-1" },
+      Date.now() - 1_000,
+      Date.now() - 120_000,
+    );
+    store.close();
+
+    const futureData = JSON.stringify({ ...saved, v: CHARACTER_VERSION + 1 });
+    const raw = new DatabaseSync(file);
+    raw.prepare("UPDATE characters SET data = ? WHERE id = ?").run(futureData, "c_1");
+    raw.close();
+
+    server = await startServer({ port: 0, dataFile: file, sweepIntervalMs: 30 });
+    const sessionCount = (): number => {
+      const db = new DatabaseSync(file);
+      try {
+        return (db.prepare("SELECT COUNT(*) AS n FROM sessions").get() as { n: number }).n;
+      } finally {
+        db.close();
+      }
+    };
+    await waitFor(() => {
+      try {
+        return sessionCount() === 0;
+      } catch {
+        return false; // the server is mid-write
+      }
+    });
+    const check = new DatabaseSync(file);
+    const charRow = check.prepare("SELECT data FROM characters WHERE id = ?").get("c_1") as { data: string } | undefined;
+    check.close();
+    expect(charRow?.data).toBe(futureData); // never deleted by the sweeper
+  });
+
+  it("falls back to the hub when the remembered activity filled up", async () => {
+    server = await startServer({ port: 0, maxPlayers: 3, activityCapacity: 2, activityTicks: 600 });
+    const a = await connect(server.port);
+    const aId = a.welcome.session.playerId;
+    const aToken = a.welcome.session.token;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "activity");
+    const actId = lastRoom(a)!.room.id;
+
+    const b = await connect(server.port);
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(b)?.room.kind === "activity" && lastRoom(b)!.room.id === actId);
+
+    await new Promise<void>((resolve) => {
+      a.ws.once("close", () => resolve());
+      a.ws.close();
+    });
+    await waitFor(() => server!.commandLog(actId)?.log.events.some((e) => e.type === "leave" && e.player === aId) ?? false);
+
+    const c = await connect(server.port);
+    c.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(c)?.room.kind === "activity" && lastRoom(c)!.room.id === actId);
+    expect(lastRoom(c)!.room.players).toHaveLength(2); // activity full again
+
+    const resumed = await connect(server.port, aToken);
+    expect(resumed.welcome.session.roomId).toBe("hub-1"); // hub fallback, not room_full
+    expect(resumed.welcome.snapshot.players.map((p) => p.id)).toContain(aId);
+  });
+
+  it("still answers room_full when the remembered activity and the hub are both full", async () => {
+    server = await startServer({ port: 0, maxPlayers: 2, activityCapacity: 2, activityTicks: 600 });
+    const a = await connect(server.port);
+    const aId = a.welcome.session.playerId;
+    const aToken = a.welcome.session.token;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "activity");
+    const actId = lastRoom(a)!.room.id;
+
+    const b = await connect(server.port);
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(b)?.room.kind === "activity" && lastRoom(b)!.room.id === actId);
+
+    const c = await connect(server.port);
+    await new Promise<void>((resolve) => {
+      a.ws.once("close", () => resolve());
+      a.ws.close();
+    });
+    await waitFor(() => server!.commandLog(actId)?.log.events.some((e) => e.type === "leave" && e.player === aId) ?? false);
+    c.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(c)?.room.kind === "activity" && lastRoom(c)!.room.id === actId);
+    expect(lastRoom(c)!.room.players).toHaveLength(2); // activity full again
+
+    await connect(server.port); // hub capacity 2: two fresh players fill it
+    await connect(server.port);
+    const error = await connectExpectError(server.port, aToken);
+    expect(error.code).toBe("room_full");
+  });
+
+  it("keeps serving when a session sweep throws", async () => {
+    const store = new InMemoryStore();
+    const realListSessions = store.listSessions.bind(store);
+    let failures = 1;
+    store.listSessions = () => {
+      if (failures > 0) {
+        failures--;
+        throw new Error("store temporarily unavailable");
+      }
+      return realListSessions();
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      server = await startServer({ port: 0, store, sweepIntervalMs: 20 });
+      await waitFor(() => errors.mock.calls.some(([line]) => String(line).includes("session sweep failed: Error: store temporarily unavailable")));
+      const a = await connect(server.port);
+      expect(a.welcome.session.playerId).toBeDefined();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("keeps sweeping the other expired sessions when one drop fails", async () => {
+    const store = new InMemoryStore();
+    const realRevoke = store.revokeSession.bind(store);
+    let failures = 1;
+    store.revokeSession = (tokenHash: string) => {
+      if (failures > 0) {
+        failures--;
+        throw new Error("simulated drop failure");
+      }
+      realRevoke(tokenHash);
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const n of [1, 2]) {
+        store.saveCharacter({
+          id: `c_${n}`,
+          name: `Wanderer-${n}`,
+          archetype: "spark",
+          level: 1,
+          xp: 0,
+          items: [],
+          stats: { hp: 100, damage: 25, speed: 220 },
+        });
+        store.createSession(
+          hashToken(`expired-${n}`),
+          { token: "", playerId: `p_${n}`, characterId: `c_${n}`, roomId: "hub-1" },
+          Date.now() - 1_000,
+          Date.now() - 120_000,
+        );
+      }
+      server = await startServer({ port: 0, store, sweepIntervalMs: 20 });
+      await waitFor(() => errors.mock.calls.some(([line]) => String(line).includes("session sweep failed: Error: simulated drop failure")));
+      await waitFor(() => store.listSessions().length === 0); // the second drop still went through, the first was retried
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("a fresh hello skips ids already present in the durable store instead of overwriting them", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "fbts-server-")), "ids.sqlite");
+    const store = new SqliteStore(file);
+    store.saveCharacter({
+      id: "c_5",
+      name: "Wanderer-5",
+      archetype: "spark",
+      level: 4,
+      xp: 500,
+      items: ["keepsake"],
+      stats: { hp: 130, damage: 34, speed: 220 },
+    });
+    store.createSession(hashToken("token-5"), { token: "", playerId: "p_5", characterId: "c_5", roomId: "hub-1" }, Date.now() + 600_000, Date.now() - 1000);
+    store.close();
+    const raw = new DatabaseSync(file);
+    raw.exec("INSERT OR REPLACE INTO counters (kind, value) VALUES ('character', 4), ('player', 4)");
+    raw.close();
+
+    server = await startServer({ port: 0, dataFile: file });
+    const fresh = await connect(server.port);
+    expect(fresh.welcome.session.characterId).toBe("c_6");
+    expect(fresh.welcome.session.playerId).toBe("p_6");
+    const original = await connect(server.port, "token-5");
+    expect(original.welcome.character).toMatchObject({ id: "c_5", level: 4, xp: 500, items: ["keepsake"] });
+  });
+
+  it("two idle players in a spar draw: no winner and both get the loss xp", async () => {
+    server = await startServer({ port: 0, activityTicks: 90 });
+    const a = await connect(server.port);
+    const b = await connect(server.port);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: b.welcome.session.playerId }));
+    await waitFor(() => (lastRoom(b)?.room.invites.length ?? 0) === 1);
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: a.welcome.session.playerId }));
+    await waitFor(() => (lastRoom(a)?.room.groups.length ?? 0) === 1);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 5000);
+
+    const ra = a.messages.find((m) => m.t === "result")!;
+    const rb = b.messages.find((m) => m.t === "result")!;
+    expect(ra.won).toBe(false);
+    expect(rb.won).toBe(false);
+    expect(ra.xp).toBe(LOSE_XP);
+    expect(rb.xp).toBe(LOSE_XP);
+    const outcome = server.commandLog("act-1")!.log.events.find((e) => e.type === "activity_result");
+    expect(outcome).toBeDefined();
+    expect(outcome?.type === "activity_result" ? outcome.winner : undefined).toBeNull();
+    expect(outcome?.type === "activity_result" ? outcome.xp : {}).toEqual({
+      [a.welcome.session.playerId]: LOSE_XP,
+      [b.welcome.session.playerId]: LOSE_XP,
+    });
+  });
+
+  it("a solo player scoring in a spar has no winner and gets the loss xp", async () => {
+    server = await startServer({ port: 0, activityTicks: 180 });
+    const a = await connect(server.port);
+    const me = a.welcome.session.playerId;
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "activity");
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 1, dx: 1, dy: 0 }));
+    await waitFor(() => (latest(a)?.players.find((p) => p.id === me)?.x ?? 0) >= ARENA_CENTER - 10);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "input", seq: 2, dx: 0, dy: 0 }));
+    await waitFor(() => latest(a)?.ack[me] === 2);
+    await waitFor(() => a.messages.some((m) => m.t === "result"), 5000);
+
+    const result = a.messages.find((m) => m.t === "result")!;
+    expect(result.score).toBeGreaterThan(0); // the player really scored
+    expect(result.won).toBe(false);
+    expect(result.xp).toBe(LOSE_XP);
+    const outcome = server.commandLog("act-1")!.log.events.find((e) => e.type === "activity_result");
+    expect(outcome?.type === "activity_result" ? outcome.winner : "missing").toBeNull();
+  });
+
+  it("refreshes a leveled-up player's max hp in the hub snapshot after an award", async () => {
+    const store = new InMemoryStore();
+    server = await startServer({ port: 0, store, activityTicks: 60 });
+    const a = await connect(server.port);
+    const b = await connect(server.port);
+    const aId = a.welcome.session.playerId;
+    const bId = b.welcome.session.playerId;
+    // 125 xp + the 25 xp loss result reaches 150: level 2 (hp 110, damage 28).
+    for (const client of [a, b]) {
+      const ch = store.loadCharacter(client.welcome.session.characterId)!;
+      store.saveCharacter({ ...ch, xp: 125, level: 1, stats: { hp: 100, damage: 25, speed: 220 } });
+    }
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group", with: bId }));
+    await waitFor(() => (lastRoom(b)?.room.invites.length ?? 0) === 1);
+    b.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "group_accept", from: aId }));
+    await waitFor(() => (lastRoom(a)?.room.groups.length ?? 0) === 1);
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => a.messages.some((m) => m.t === "result") && b.messages.some((m) => m.t === "result"), 5000);
+    await waitFor(() => lastRoom(a)?.room.kind === "hub" && lastRoom(b)?.room.kind === "hub");
+    await waitFor(() => (latest(a)?.players.find((p) => p.id === aId)?.maxHp ?? 0) === 110, 5000);
+    expect(latest(a)!.players.find((p) => p.id === aId)!.maxHp).toBe(110);
+    expect(latest(b)!.players.find((p) => p.id === bId)!.maxHp).toBe(110);
+  });
+
+  it("records the activity result before refreshing a waiting player's power", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "fbts-server-")), "order.sqlite");
+    const store = new SqliteStore(file);
+    // 125 xp + the 25 xp loss result reaches 150: level 2 (hp 110, damage 28).
+    store.saveCharacter({ id: "c_1", name: "Wanderer-1", archetype: "spark", level: 1, xp: 125, items: [], stats: { hp: 100, damage: 25, speed: 220 } });
+    store.createSession(hashToken("level-token"), { token: "", playerId: "p_1", characterId: "c_1", roomId: "hub-1" }, Date.now() + 600_000, Date.now());
+    store.close();
+
+    server = await startServer({ port: 0, dataFile: file, maxPlayers: 1, activityTicks: 30 });
+    const a = await connect(server.port, "level-token");
+    a.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: "launch", activity: "spar" }));
+    await waitFor(() => lastRoom(a)?.room.kind === "activity");
+    const roomId = lastRoom(a)!.room.id;
+    await connect(server.port); // fills the hub: the winner stays waiting in the finished activity
+    await waitFor(() => a.messages.some((m) => m.t === "result"), 10_000);
+    expect(a.messages.find((m) => m.t === "result")?.character.level).toBe(2);
+
+    const frozen = server.commandLog(roomId)!;
+    const events = frozen.log.events;
+    const resultIndex = events.findIndex((e) => e.type === "activity_result");
+    const powerIndex = events.findIndex((e, i) => i > resultIndex && e.type === "power" && e.heal === false);
+    expect(resultIndex).toBeGreaterThanOrEqual(0);
+    expect(powerIndex).toBeGreaterThan(resultIndex); // the log stays in tick order for replay
+    expect(() => replay(frozen.log, frozen.finalTick)).not.toThrow();
+  }, 15000);
 
   it("steps three rooms with sixteen players under the 8 ms p99 budget", (ctx) => {
     const rooms = [createHub(), createActivity("act-1", 600), createActivity("act-2", 600)];
