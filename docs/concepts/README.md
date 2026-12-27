@@ -35,14 +35,14 @@ In this repository the first slice ships from `engine/` plus `apps/server` and
 - Core loop stated in at most five verbs.
 - Win and lose conditions, and what ends a session.
 - Scope: one mode, one map, a target session length.
-- Three measurable success metrics and three kill criteria.
+- Three measurable success metrics and four kill criteria.
 - Risks: what is most likely to make this unfun or unbuildable.
 - No production code, no prototype code.
 
 ### Prototype gate
 
 - Built from engine primitives only; a prototype may not import a game.
-- Deterministic: seeded RNG, no wall-clock or `Math.random` in simulation.
+- Deterministic: no wall clock, no `Math.random`, no RNG in simulation (a pure `stepRoom`); an ordered command log replays every broadcast.
 - Headless harness or debug view; art is placeholder.
 - Answers one question: "does the core loop produce the intended decision
   space?" Measure it with numbers (session length, decisions per minute, win
@@ -99,7 +99,7 @@ One-liner: <what the player does, in one sentence>
 - <3 measurable success metrics>
 
 ## Kill criteria
-- <3 reasons to stop>
+- <4 reasons to stop>
 
 ## Risks
 - <what could make this unfun or unbuildable>
@@ -124,7 +124,7 @@ passes an adapted version instead:
 |---|---|
 | Win / lose | Failure states and session shape: what ends a session, what a player can lose, what never regresses |
 | Core loop (one, at most five verbs) | Core loops, one per layer (world, activity, progression, social), each at most five verbs |
-| Scope: one mode, one map | Scope: one shard, one hub, one activity for the first slice |
+| Scope: one mode, one map | Scope: one shard, one hub (`hub-1`) and one shared field area (`area-1`) for the first slice; one activity kind, `area` |
 | Session length | Session shape: typical and maximum session, and what persists between them |
 | Heroes / items / enemies | Content: character archetypes, activities, world systems |
 

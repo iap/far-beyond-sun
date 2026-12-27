@@ -70,6 +70,11 @@ finish a molt. That is why all three peoples fight over the same stores.
 
 ### Timeline
 
+The same events are data in [timeline.json](timeline.json) and its generated
+view is [TIMELINE.md](TIMELINE.md); this table is a summary of them. Edit the
+JSON (or use `scripts/timeline.mjs`) and run `npm run timeline:render` after a
+change -- do not let the two drift.
+
 | Era | The world |
 |---|---|
 | The Meeting | Human and alien find one another across the dark: signals and probes, no shared language. Coexistence is wary; each holds what the others cannot make. |

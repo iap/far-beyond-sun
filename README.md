@@ -27,6 +27,7 @@ repository.
 | `docs/STATUS.md` | Where the project stands: stage, gate outcomes and open decisions |
 | `docs/world/` | Setting, story, timeline and glossary (drafts) |
 | `docs/concepts/` | Concept-first lifecycle, gates, registry and backlog |
+| `docs/reports/` | Evidence for one concept gate: measured numbers and their method |
 | `docs/decisions/` | Architecture decision records |
 | `docs/architecture/` | Runtime architecture for the MMORPG |
 | `engine/` | Pure simulation, protocol and content contracts |
@@ -38,7 +39,7 @@ repository.
 
 ## Development
 
-Requires Node 24 (see `.nvmrc`) and npm.
+Requires Node 24 (`.nvmrc`; `package.json` `engines` is `>=24.0.0`) and npm.
 
 ```bash
 npm install          # installs every workspace's dependencies
@@ -48,14 +49,18 @@ npm run build        # every workspace's build (the client's static OpenGame exp
 npm test             # every workspace's tests, then the timeline and character-sheet suites
 npm run typecheck    # every workspace's type check
 npm run format       # formats the repository
-npm run format:check # verifies formatting
+npm run format:check # verifies formatting (Markdown is skipped: `.prettierignore` has `*.md`)
+npm run check        # typecheck, build, tests, format:check, timeline check + render check, character-sheet check
 npm run timeline     # story timeline tooling (check, render, show, ...)
 npm run character-sheet # renders the character record sheets
 ```
 
-Run the server and the client in two terminals. The client connects to
-`ws://<host>:8787` unless `VITE_WS_URL` is set at build time, which a deployed
-client needs to point at the creator's server.
+Run the server and the client in two terminals. In dev (`npm run dev`) the
+client connects to `ws://<host>:8787` unless `VITE_WS_URL` is set at build
+time. A production build has no fallback: `VITE_WS_URL` must be set (for
+example `VITE_WS_URL=wss://game.example.com npm run build`), otherwise the
+title screen shows "misconfigured" and the client refuses to connect. Changing
+the URL requires a rebuild.
 
 ## Design-first
 

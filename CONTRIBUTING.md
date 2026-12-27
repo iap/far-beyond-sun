@@ -50,9 +50,10 @@ shows. State only what you actually verified.
 
 ## Tracking Work
 
-Ideas and gates live in `docs/concepts/`, measured numbers in `docs/reports/`
-and the current position in `docs/STATUS.md`. GitHub issues track only what has
-no document yet.
+Ideas and gates live in `docs/concepts/`, measured numbers in the slice report
+(`docs/concepts/far-beyond-the-sun-report.md` today; `docs/reports/` for later
+slices) and the current position in `docs/STATUS.md`. GitHub issues track only
+what has no document yet.
 
 - One issue, one concern: what you ran and saw, or the change you want and why.
   Link the concept or report it serves instead of repeating it.
@@ -70,8 +71,11 @@ no document yet.
 5. Open a pull request.
 
 Pull requests are merged with a merge commit (not squash or rebase), and only
-with green checks: `npm test`, `npm run typecheck`, `npm run format:check` and
-the artifact checks listed in `AGENTS.md`.
+with green checks: `npm test`, `npm run build`, `npm run typecheck`,
+`npm run format:check` (Markdown is skipped: `.prettierignore` has `*.md`) and
+the artifact checks listed in `AGENTS.md`. `npm run check` runs them all
+(typecheck, build, tests, format:check, timeline check + render check,
+character-sheet check).
 
 ### Open PRs Early
 
@@ -84,9 +88,9 @@ why, and what was actually verified. Reviewers (human or agent) check:
 
 - Every claim has evidence: the command that was run and its result, not
   "should work". Untested paths and known limitations are stated.
-- `npm test`, `npm run typecheck` and `npm run format:check` pass, plus the
-  artifact checks listed in `AGENTS.md` when docs, the timeline or character
-  sheets changed.
+- `npm test`, `npm run build`, `npm run typecheck` and `npm run format:check`
+  pass, plus the artifact checks listed in `AGENTS.md` when docs, the timeline
+  or character sheets changed (`npm run check` runs all of them).
 - The concept gate holds: no production code for an ungated idea
   (`docs/concepts/README.md`), and a boundary change comes with an ADR
   (`docs/decisions/`).

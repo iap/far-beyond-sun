@@ -15,11 +15,15 @@ Related: [0001](ADR-0001-authoritative-server.md),
 
 Note (2026-12-16): the `Store` sketch below is the original decision, not the
 current interface. `apps/server/src/store.ts` now also has `touchSession`,
-`listSessions`, `deleteCharacter`, `transaction` and `close`, and the server
-defers tick-side writes to a post-step flush (the award transaction still
-reads characters there, pending a character cache). The store uses the
+`listSessions`, `deleteCharacter`, `characterState`, `transaction` and `close`.
+Tick-side writes are deferred to a post-step flush (`deferredWrites`), but
+reads still touch the store: the kill-award transaction reads and saves the
+character, and hello reads the character and the session. The store uses the
 built-in `node:sqlite`, so no dependency was added, and both implementations
-run the same store tests, including reopen and restart/resume.
+run the same store tests, including reopen and restart/resume. `SqliteStore`
+creates the `DATA_FILE` parent directory if missing, takes a `<path>.lock` pid
+lock (one writer only, with a `.lock.takeover` mutex while replacing a stale
+lock) and runs in WAL mode.
 
 ## Context
 
@@ -73,13 +77,16 @@ Rules:
 - **Secrets stay secrets.** Tokens are hashed at rest, never logged, never in a
   URL.
 - **Write at boundaries, not per tick.** Sessions and characters are saved on
-  hello, result and disconnect; the 60 Hz loop never touches the store.
+  hello, kill award, room move and disconnect, and the 60 Hz loop defers its
+  writes to a post-step flush; reads at hello and in the kill-award transaction
+  still touch the store until a character cache exists.
 
 ## Consequences
 
 - Progress and login survive a deploy; rooms do not, which matches the concept
   (activities are instanced, the world persists).
-- The server gains one dependency and a schema version to migrate.
+- The server gains a schema version to migrate, not a dependency: it uses the
+  built-in `node:sqlite`.
 - Tests keep using the in-memory store; the durable one needs a restart test
   that kills and restarts the process.
 - Durable counters mean ids never collide across restarts.
