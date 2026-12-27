@@ -615,13 +615,18 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   } /**
    * One tick of companion behaviour, after the broadcast: every world command
    * a bot issues is recorded at this tick and replayed after the same
-   * broadcast, which is what keeps live and replay hashes equal.
+   * broadcast, which is what keeps live and replay hashes equal. Bot-to-bot
+   * chat is audit-only and does not affect the world or replay hashes.
    */
+  const BOT_CHAT_TICKS = 20 * 60; // 20s at 60Hz
+  const lastBotChat = new Map<string, number>();
+  let botChatTurn = 0;
   function stepBots(): void {
     if (bots.size === 0) return;
     for (const room of rooms.values()) {
       if (room.kind === "hub") stepHubBots(room);
       else stepAreaBots(room);
+      botToBotChat(room);
     }
   }
 
@@ -675,6 +680,35 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   /** The bots present in a room, sorted, so a speaker choice is deterministic. */
   function botsIn(room: Room): PlayerId[] {
     return [...bots].filter((bot) => room.players.has(bot)).sort();
+  }
+
+  /**
+   * Bot-to-bot chat: when both companions are in a room, alternate an
+   * observation/finding and a coordination line every 20s. Audit-only chat;
+   * it does not change the world or the replay hashes.
+   */
+  function botToBotChat(room: Room): void {
+    const present = botsIn(room);
+    if (present.length < 2) return;
+    const last = lastBotChat.get(room.id) ?? Number.NEGATIVE_INFINITY;
+    if (room.world.tick - last < BOT_CHAT_TICKS) return;
+    lastBotChat.set(room.id, room.world.tick);
+    const [a, b] = present;
+    const minutes = Math.floor(room.world.tick / 3600);
+    const enemies = room.world.enemies.size;
+    const players = [...room.players].filter((p) => !bots.has(p)).length;
+    const names = present.map((id) => (id === "bot_1" ? "Bot 1" : "Bot 2")).join(" and ");
+    const observation = enemies === 0 ? "the field is empty" : enemies < 5 ? "the field is quiet" : enemies < 12 ? "a normal field" : "a busy field";
+    const coordination = players > 0 ? "let's keep the group together" : "no players here; regroup or split";
+    const lead = botChatTurn % 2 === 0 ? a : b;
+    const reply = lead === a ? b : a;
+    const leadName = lead === "bot_1" ? "Bot 1" : "Bot 2";
+    const replyName = reply === "bot_1" ? "Bot 1" : "Bot 2";
+    const leadLine = `${leadName}: ${minutes}m in ${room.kind}; ${enemies} creature(s), ${players} player(s), ${names} here. ${observation}.`;
+    const replyLine = `${replyName}: copy. ${coordination}.`;
+    botChatTurn++;
+    broadcastChat(room, botSays(room, lead, leadLine));
+    broadcastChat(room, botSays(room, reply, replyLine));
   }
 
   function handleChat(ws: WebSocket, playerId: PlayerId, text: string): void {
