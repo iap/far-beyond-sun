@@ -17,7 +17,7 @@ describe("spar definition", () => {
     const a = addPlayer(room, "p_a");
     const activity = spar.create(room, 10);
     spar.step(room, activity); // the spawn is outside the beacon
-    expect(activity.scores.get("p_a") ?? 0).toBe(0); // no entry until a point is earned
+    expect(activity.scores.get("p_a")).toBe(0); // on the board from the start, no points yet
 
     a.x = ARENA_CENTER;
     a.y = ARENA_CENTER;
@@ -42,6 +42,47 @@ describe("spar definition", () => {
     activity.scores.set("p_a", 5);
     expect(spar.winner(room, activity)).toBe("p_a");
   });
+
+  it("has no winner when every score is zero (a draw)", () => {
+    const room = createRoom();
+    addPlayer(room, "p_a");
+    addPlayer(room, "p_b");
+    const activity = spar.create(room, 10);
+    activity.scores.set("p_a", 0);
+    activity.scores.set("p_b", 0);
+    expect(spar.winner(room, activity)).toBeUndefined();
+  });
+
+  it("requires an opponent: a solo scorer has no winner", () => {
+    const room = createRoom();
+    addPlayer(room, "p_a");
+    const activity = spar.create(room, 10);
+    activity.scores.set("p_a", 42);
+    expect(spar.winner(room, activity)).toBeUndefined();
+  });
+
+  it("seeds every joined player, so a lone scorer beats an idle opponent", () => {
+    const room = createRoom();
+    const a = addPlayer(room, "p_a");
+    addPlayer(room, "p_b");
+    const activity = spar.create(room, 10);
+    a.x = ARENA_CENTER;
+    a.y = ARENA_CENTER;
+    spar.step(room, activity);
+    expect(activity.scores.get("p_a")).toBe(1);
+    expect(activity.scores.get("p_b")).toBe(0);
+    expect(spar.winner(room, activity)).toBe("p_a");
+  });
+
+  it("awards the win to the highest scorer when two players score", () => {
+    const room = createRoom();
+    addPlayer(room, "p_a");
+    addPlayer(room, "p_b");
+    const activity = spar.create(room, 10);
+    activity.scores.set("p_a", 3);
+    activity.scores.set("p_b", 8);
+    expect(spar.winner(room, activity)).toBe("p_b");
+  });
 });
 
 describe("dungeon definition", () => {
@@ -54,6 +95,7 @@ describe("dungeon definition", () => {
     expect(dungeon.info(room, activity).beacon).toBeUndefined(); // the objective is the enemies
     expect(dungeon.cleared?.(room, activity)).toBe(false);
     expect(dungeon.finished(room, activity)).toBe(false);
+    expect(dungeon.winner(room, activity)).toBeUndefined(); // cooperative: cleared decides
 
     room.enemies.clear();
     expect(dungeon.cleared?.(room, activity)).toBe(true);
@@ -67,5 +109,11 @@ describe("dungeon definition", () => {
     const again = dungeon.create(room, 100);
     expect(snapshot(room).enemies.find((e) => e.id === "e_warden")?.hp).toBe(800);
     expect(dungeon.cleared?.(room, again)).toBe(false);
+  });
+
+  it("rejects invalid content overrides through spawnEnemy", () => {
+    expect(() => dungeon.create(createRoom(), 100, { huskHp: 0 })).toThrow(/hp.*0/);
+    expect(() => dungeon.create(createRoom(), 100, { wardenRange: -10 })).toThrow(/attackRange.*-10/);
+    expect(() => dungeon.create(createRoom(), 100, { wardenSpeed: Number.NaN })).toThrow(/speed/);
   });
 });

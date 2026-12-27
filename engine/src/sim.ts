@@ -25,8 +25,11 @@ export const SPEED = 220;
  * (was the MELEE_DAMAGE constant).
  * v8: setPlayerPower ends a down state (a full heal used to leave the respawn
  * timer set, discarding it).
+ * v9: fixed-point body separation with per-body clamps, ENEMY_RADIUS clamps
+ * for enemies, validated enemy config, cadence initialised from the enemy's
+ * own cooldown.
  */
-export const SIM_VERSION = 8;
+export const SIM_VERSION = 9;
 
 /** Combat constants: one melee ability, activity-scoped death. */
 export const MAX_HP = 100;
@@ -146,19 +149,42 @@ export function spawnEnemy(room: RoomState, id: EnemyId, kind: string, at: { x: 
     return existing;
   }
   const hp = config.hp ?? 100;
+  const speed = config.speed ?? ENEMY_SPEED;
+  const damage = config.damage ?? ENEMY_DAMAGE;
+  const aggroRadius = config.aggroRadius ?? ENEMY_AGGRO_RADIUS;
+  const attackRange = config.attackRange ?? ENEMY_ATTACK_RANGE;
+  const attackCooldownTicks = config.attackCooldownTicks ?? ENEMY_COOLDOWN_TICKS;
+  const invalid = (field: string, value: number, rule: string): never => {
+    throw new Error(`spawnEnemy: ${field} must be ${rule}, got ${String(value)}`);
+  };
+  if (!Number.isFinite(hp) || hp <= 0) invalid("hp", hp, "a finite number > 0");
+  if (!Number.isFinite(speed) || speed <= 0) invalid("speed", speed, "a finite number > 0");
+  if (!Number.isFinite(damage) || damage < 0) invalid("damage", damage, "a finite number >= 0");
+  if (!Number.isFinite(aggroRadius) || aggroRadius <= 0) invalid("aggroRadius", aggroRadius, "a finite number > 0");
+  if (!Number.isFinite(attackRange) || attackRange <= 0) invalid("attackRange", attackRange, "a finite number > 0");
+  if (!Number.isFinite(attackCooldownTicks) || attackCooldownTicks <= 0) {
+    invalid("attackCooldownTicks", attackCooldownTicks, "a finite number > 0");
+  }
+  if (!Number.isFinite(at.x)) invalid("at.x", at.x, "a finite number");
+  if (!Number.isFinite(at.y)) invalid("at.y", at.y, "a finite number");
   const enemy: EnemyState = {
     id,
     kind,
-    x: at.x,
-    y: at.y,
+    // Clamp on spawn too: a content position at or past a wall must still be
+    // inside the enemy's own radius bounds.
+    x: clamp(at.x, ENEMY_RADIUS, ARENA - ENEMY_RADIUS),
+    y: clamp(at.y, ENEMY_RADIUS, ARENA - ENEMY_RADIUS),
     hp,
     maxHp: hp,
-    speed: config.speed ?? ENEMY_SPEED,
-    damage: config.damage ?? ENEMY_DAMAGE,
-    aggroRadius: config.aggroRadius ?? ENEMY_AGGRO_RADIUS,
-    attackRange: config.attackRange ?? ENEMY_ATTACK_RANGE,
-    attackCooldownTicks: config.attackCooldownTicks ?? ENEMY_COOLDOWN_TICKS,
-    lastAttackTick: -ENEMY_COOLDOWN_TICKS,
+    speed,
+    damage,
+    aggroRadius,
+    attackRange,
+    attackCooldownTicks,
+    // Cooldown is measured from the previous strike landing, and a freshly
+    // spawned enemy counts as having struck `attackCooldownTicks` ago, using
+    // its OWN cooldown (a custom one used to be initialised from the default).
+    lastAttackTick: -attackCooldownTicks,
   };
   room.enemies.set(id, enemy);
   return enemy;
@@ -192,18 +218,25 @@ export function addPlayer(room: RoomState, id: PlayerId): PlayerState {
 
 /**
  * Apply character-derived power to a player already in the room: the hp
- * ceiling, attack damage, and a full heal. Because this is what entering a
- * room (or resuming a session) does, it also ends a down state: leaving the
+ * ceiling and attack damage, plus a full heal by default. Because a full heal
+ * is what entering a room does, it also ends a down state: leaving the
  * respawn timer set would discard the heal at respawn and keep the player
- * frozen despite full hp.
+ * frozen despite full hp. With `{ heal: false }` (resuming a live member, or
+ * refreshing power after an award) hp only clamps to the new ceiling and the
+ * respawn timer is left untouched.
  */
-export function setPlayerPower(room: RoomState, id: PlayerId, power: { maxHp: number; damage: number }): boolean {
+export function setPlayerPower(room: RoomState, id: PlayerId, power: { maxHp: number; damage: number }, options: { heal?: boolean } = {}): boolean {
   const p = room.players.get(id);
   if (!p || !Number.isFinite(power.maxHp) || power.maxHp <= 0 || !Number.isFinite(power.damage) || power.damage < 0) return false;
+  const heal = options.heal !== false;
   p.maxHp = power.maxHp;
-  p.hp = power.maxHp;
   p.damage = power.damage;
-  p.respawnAtTick = undefined;
+  if (heal) {
+    p.hp = power.maxHp;
+    p.respawnAtTick = undefined;
+  } else {
+    p.hp = Math.min(p.hp, p.maxHp);
+  }
   return true;
 }
 
@@ -255,6 +288,18 @@ export function removePlayer(room: RoomState, id: PlayerId): void {
   room.players.delete(id);
 }
 
+/**
+ * Put a player back with the exact state it had when it left (a reconnect
+ * inside an activity, so closing the tab cannot heal or revive). The direction
+ * is cleared: the returning client starts standing still. Replay uses this for
+ * a `restore` log event.
+ */
+export function restorePlayer(room: RoomState, state: PlayerState): PlayerState {
+  const player: PlayerState = { ...state, dirX: 0, dirY: 0 };
+  room.players.set(player.id, player);
+  return player;
+}
+
 /** Normalise and store the latest direction. Returns false for invalid input. */
 export function setDirection(room: RoomState, id: PlayerId, dx: number, dy: number): boolean {
   const p = room.players.get(id);
@@ -291,13 +336,20 @@ export function stepRoom(room: RoomState): void {
   separateBodies(room);
 }
 
+/** Upper bound on separation passes per call; a clean room exits after one. */
+const SEPARATION_PASSES = 4;
+
 /**
- * Push overlapping bodies apart, deterministically: players and enemies are
- * one list sorted by id, every pair is resolved in that order with an equal
- * push, and the arena clamp keeps everyone inside. Without it, actors occupy
- * the same point exactly (the spawn slots do, and enemies chasing the same
- * player do), which makes the fight unreadable and would break any future
- * body-blocking or PvP. Down players are not obstacles.
+ * Push overlapping bodies apart, deterministically: the list is built
+ * players first, then enemies, and each group is sorted by id; every pair is
+ * resolved in that order with an equal push, each body clamped with its OWN
+ * radius (players PLAYER_RADIUS, enemies ENEMY_RADIUS). The pair loop repeats
+ * to a small fixed point because one pass over a cluster can leave a pair
+ * overlapping again after a neighbour pushes it back (and a wall clamp can
+ * absorb part of a push). Without it, actors occupy the same point exactly
+ * (the spawn slots do, and enemies chasing the same player do), which makes
+ * the fight unreadable and would break any future body-blocking or PvP. Down
+ * players are not obstacles.
  */
 function separateBodies(room: RoomState): void {
   const bodies: Array<{ body: { x: number; y: number }; radius: number }> = [
@@ -307,25 +359,30 @@ function separateBodies(room: RoomState): void {
       .map((p) => ({ body: p, radius: PLAYER_RADIUS })),
     ...[...room.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((e) => ({ body: e, radius: ENEMY_RADIUS })),
   ];
-  for (let i = 0; i < bodies.length; i++) {
-    for (let j = i + 1; j < bodies.length; j++) {
-      const a = bodies[i].body;
-      const b = bodies[j].body;
-      const min = bodies[i].radius + bodies[j].radius;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const distSq = dx * dx + dy * dy;
-      if (distSq >= min * min) continue;
-      // Exactly stacked: split along +x, a deterministic axis independent of Map order.
-      const dist = Math.sqrt(distSq);
-      const ux = dist > 0 ? dx / dist : 1;
-      const uy = dist > 0 ? dy / dist : 0;
-      const half = (min - dist) / 2;
-      a.x = clamp(a.x - ux * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      a.y = clamp(a.y - uy * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      b.x = clamp(b.x + ux * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      b.y = clamp(b.y + uy * half, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+  for (let pass = 0; pass < SEPARATION_PASSES; pass++) {
+    let moved = false;
+    for (let i = 0; i < bodies.length; i++) {
+      for (let j = i + 1; j < bodies.length; j++) {
+        const a = bodies[i].body;
+        const b = bodies[j].body;
+        const min = bodies[i].radius + bodies[j].radius;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= min * min) continue;
+        moved = true;
+        // Exactly stacked: split along +x, a deterministic axis independent of Map order.
+        const dist = Math.sqrt(distSq);
+        const ux = dist > 0 ? dx / dist : 1;
+        const uy = dist > 0 ? dy / dist : 0;
+        const half = (min - dist) / 2;
+        a.x = clamp(a.x - ux * half, bodies[i].radius, ARENA - bodies[i].radius);
+        a.y = clamp(a.y - uy * half, bodies[i].radius, ARENA - bodies[i].radius);
+        b.x = clamp(b.x + ux * half, bodies[j].radius, ARENA - bodies[j].radius);
+        b.y = clamp(b.y + uy * half, bodies[j].radius, ARENA - bodies[j].radius);
+      }
     }
+    if (!moved) break;
   }
 }
 
@@ -334,6 +391,10 @@ function separateBodies(room: RoomState): void {
  * A chaser walks toward its target; in range it locks a telegraph and strikes
  * after the wind-up, hitting whoever is still inside the radius at the locked
  * point (so leaving the circle dodges it).
+ *
+ * Cadence is measured from the previous strike LANDING: `lastAttackTick` is
+ * stamped when the strike resolves, so the effective interval between strikes
+ * is windup + cooldown (default 45 + 60 = 105 ticks).
  */
 function stepEnemies(room: RoomState): void {
   const enemies = [...room.enemies.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -376,8 +437,8 @@ function stepEnemies(room: RoomState): void {
     }
     const dir = normalizeDirection(target.x - enemy.x, target.y - enemy.y);
     if (dir) {
-      enemy.x = clamp(enemy.x + dir.x * enemy.speed * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
-      enemy.y = clamp(enemy.y + dir.y * enemy.speed * DT, PLAYER_RADIUS, ARENA - PLAYER_RADIUS);
+      enemy.x = clamp(enemy.x + dir.x * enemy.speed * DT, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
+      enemy.y = clamp(enemy.y + dir.y * enemy.speed * DT, ENEMY_RADIUS, ARENA - ENEMY_RADIUS);
     }
   }
 }

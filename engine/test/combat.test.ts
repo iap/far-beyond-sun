@@ -12,6 +12,7 @@ import {
   createRoom,
   isDown,
   levelFor,
+  restorePlayer,
   setDirection,
   setPlayerPower,
   spawnEnemy,
@@ -111,12 +112,34 @@ describe("combat primitives", () => {
     expect(a.respawnAtTick).toBeUndefined();
   });
 
+  it("heal: false applies the new power, clamps hp to the ceiling and leaves the respawn timer alone", () => {
+    const room = createRoom();
+    const a = addPlayer(room, "p_a");
+    a.hp = 0;
+    a.respawnAtTick = room.tick + RESPAWN_TICKS;
+    expect(setPlayerPower(room, "p_a", { maxHp: 140, damage: 30 }, { heal: false })).toBe(true);
+    expect(a.maxHp).toBe(140);
+    expect(a.damage).toBe(30);
+    expect(a.hp).toBe(0); // never heals
+    expect(a.respawnAtTick).toBe(room.tick + RESPAWN_TICKS); // never revives
+
+    // A damaged player keeps its current hp when under the new ceiling...
+    a.respawnAtTick = undefined;
+    a.hp = 50;
+    expect(setPlayerPower(room, "p_a", { maxHp: 140, damage: 30 }, { heal: false })).toBe(true);
+    expect(a.hp).toBe(50);
+    // ...and is clamped down when the ceiling drops below it.
+    a.hp = 130;
+    expect(setPlayerPower(room, "p_a", { maxHp: 100, damage: 30 }, { heal: false })).toBe(true);
+    expect(a.hp).toBe(100);
+  });
+
   it("refuses to spawn a different kind under an existing enemy id", () => {
     const room = createRoom();
     spawnEnemy(room, "e_1", "husk", { x: 10, y: 10 }, { hp: 50 });
     expect(() => spawnEnemy(room, "e_1", "warden", { x: 900, y: 900 }, { hp: 999 })).toThrow(/already a husk/);
     // The same kind stays idempotent: the existing state is authoritative.
-    expect(spawnEnemy(room, "e_1", "husk", { x: 900, y: 900 }).x).toBe(10);
+    expect(spawnEnemy(room, "e_1", "husk", { x: 900, y: 900 }).x).toBe(ENEMY_RADIUS);
   });
 
   it("damages enemies with character power, not the melee constant", () => {
@@ -166,6 +189,31 @@ describe("combat primitives", () => {
     expect(Math.hypot(one.a.x - one.b.x, one.a.y - one.b.y)).toBeGreaterThanOrEqual(PLAYER_RADIUS * 2 - 1e-9);
   });
 
+  it("separates a three-player stack at an open point and against a wall corner", () => {
+    for (const start of [
+      { x: 500, y: 500 },
+      { x: PLAYER_RADIUS, y: PLAYER_RADIUS }, // wall corner: clamps absorb part of each push
+    ]) {
+      const room = createRoom();
+      const players = ["p_a", "p_b", "p_c"].map((id) => addPlayer(room, id));
+      for (const p of players) {
+        p.x = start.x;
+        p.y = start.y;
+      }
+      for (let step = 0; step < 20; step++) stepRoom(room);
+      for (let i = 0; i < players.length; i++) {
+        for (let j = i + 1; j < players.length; j++) {
+          const distance = Math.hypot(players[i].x - players[j].x, players[i].y - players[j].y);
+          expect(distance).toBeGreaterThanOrEqual(PLAYER_RADIUS * 2 - 1e-9);
+        }
+      }
+      for (const p of players) {
+        expect(p.x).toBeGreaterThanOrEqual(PLAYER_RADIUS);
+        expect(p.y).toBeGreaterThanOrEqual(PLAYER_RADIUS);
+      }
+    }
+  });
+
   it("keeps players out of enemies, and a down player is no obstacle", () => {
     const room = createRoom();
     const p = addPlayer(room, "p_a");
@@ -190,5 +238,30 @@ describe("combat primitives", () => {
     const snap = snapshot(room);
     expect(snap.players.find((p) => p.id === "p_b")?.hp).toBe(MAX_HP - MELEE_DAMAGE);
     expect(snap.players.find((p) => p.id === "p_a")?.hp).toBe(MAX_HP);
+  });
+
+  it("restores a player with its saved state and a cleared direction", () => {
+    const room = createRoom();
+    const saved = {
+      id: "p_a",
+      x: 300,
+      y: 400,
+      dirX: 1,
+      dirY: 0,
+      hp: 0,
+      maxHp: 100,
+      damage: 25,
+      slot: 2,
+      lastAttackTick: -30,
+      respawnAtTick: 120,
+    };
+    const restored = restorePlayer(room, saved);
+    expect(restored).toEqual({ ...saved, dirX: 0, dirY: 0 });
+    expect(room.players.get("p_a")).toBe(restored);
+    // The restored state is authoritative: no spawn reset, no heal, no reviver.
+    stepRoom(room);
+    expect(restored.hp).toBe(0);
+    expect(restored.respawnAtTick).toBe(120);
+    expect({ x: restored.x, y: restored.y }).toEqual({ x: 300, y: 400 });
   });
 });

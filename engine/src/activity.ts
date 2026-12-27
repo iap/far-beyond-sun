@@ -52,10 +52,14 @@ export interface ActivityDefinition<Content = unknown> {
   info(room: RoomState, activity: ActivityState): ActivityInfo;
 }
 
-/** Highest score wins; ties break by sorted player id, so the result is deterministic. */
+/**
+ * Highest positive score wins; ties break by sorted player id, so the result
+ * is deterministic. A best score of 0 (or no scores at all) is a draw: no
+ * winner. A negative best is impossible but the same draw rule applies.
+ */
 function topScore(activity: ActivityState): PlayerId | undefined {
   let best: PlayerId | undefined;
-  let bestScore = -1;
+  let bestScore = 0;
   for (const playerId of [...activity.scores.keys()].sort()) {
     const score = activity.scores.get(playerId) ?? 0;
     if (score > bestScore) {
@@ -72,6 +76,10 @@ export const spar: ActivityDefinition = {
   create: (_room, ticks) => ({ kind: SPAR_KIND, endsAtTick: ticks, scores: new Map(), finished: false }),
   step(room, activity) {
     for (const p of room.players.values()) {
+      // Every participant is on the board from the start: a 0 score still
+      // counts as a participant, so `winner` can require an opponent without
+      // depending on the host to seed the map.
+      if (!activity.scores.has(p.id)) activity.scores.set(p.id, 0);
       if (isDown(p, room.tick)) continue; // a down player holds nothing
       if (Math.hypot(p.x - ARENA_CENTER, p.y - ARENA_CENTER) <= BEACON_RADIUS) {
         activity.scores.set(p.id, (activity.scores.get(p.id) ?? 0) + 1);
@@ -79,7 +87,10 @@ export const spar: ActivityDefinition = {
     }
   },
   finished: (room, activity) => room.tick >= activity.endsAtTick,
-  winner: (_room, activity) => topScore(activity),
+  // An opponent is required: a solo participant has no winner no matter how
+  // much they score, and two idle participants (0-0) are a draw. `scores`
+  // holds one entry per participant because `step` seeds every room player.
+  winner: (_room, activity) => (activity.scores.size < 2 ? undefined : topScore(activity)),
   info: (_room, activity) => ({ endsAtTick: activity.endsAtTick, beacon: { x: ARENA_CENTER, y: ARENA_CENTER, radius: BEACON_RADIUS } }),
 };
 
@@ -138,7 +149,7 @@ export const dungeon: ActivityDefinition<Partial<DungeonContent> | undefined> = 
   },
   step: () => {}, // nothing scores; the outcome is the enemies
   finished: (room, activity) => room.enemies.size === 0 || room.tick >= activity.endsAtTick,
-  winner: (_room, activity) => topScore(activity),
+  winner: () => undefined, // cooperative: `cleared` decides the outcome for everyone
   cleared: (room) => room.enemies.size === 0,
   info: (_room, activity) => ({ endsAtTick: activity.endsAtTick }),
 };

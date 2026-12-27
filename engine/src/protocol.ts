@@ -21,6 +21,11 @@
  * v7 adds the activity HUD fields: `RoomInfo.activity` names the running
  * activity kind, and enemy snapshots carry `maxHp` so an enemy bar can show a
  * fraction instead of a raw number.
+ *
+ * The `server_outdated` error code was added later as an additive ErrorCode
+ * (a character row written by a newer server is kept and refused, never
+ * deleted) without bumping PROTOCOL_VERSION: older clients already treat any
+ * `error:` status as fatal.
  */
 export const PROTOCOL_VERSION = 7 as const;
 
@@ -107,6 +112,7 @@ export type ErrorCode =
   | "already_authenticated"
   | "invalid_token"
   | "token_expired"
+  | "server_outdated"
   | "room_full"
   | "bad_input"
   | "session_replaced"
