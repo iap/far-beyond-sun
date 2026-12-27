@@ -21,17 +21,12 @@ function readCredential(): { key: string; baseUrl: string } | null {
       const list = Array.isArray(entries) ? entries : [entries];
       for (const entry of list) {
         const key =
-          (entry as { api_key?: unknown })?.api_key ??
-          (entry as { agent_key?: unknown })?.agent_key ??
-          (entry as { access_token?: unknown })?.access_token;
+          (entry as { api_key?: unknown })?.api_key ?? (entry as { agent_key?: unknown })?.agent_key ?? (entry as { access_token?: unknown })?.access_token;
         const url = (entry as { inference_base_url?: unknown })?.inference_base_url;
         if (typeof key === "string" && key.length > 0) {
           return {
             key,
-            baseUrl:
-              typeof url === "string" && url.length > 0
-                ? url.replace(/\/+$/, "")
-                : DEFAULT_BASE_URL,
+            baseUrl: typeof url === "string" && url.length > 0 ? url.replace(/\/+$/, "") : DEFAULT_BASE_URL,
           };
         }
       }
