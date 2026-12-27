@@ -183,8 +183,13 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
       const mine = snapshot.players.find((p) => p.id === me);
       ui.setHp(mine);
       if (mine) {
-        if (mine.hp === 0 && (lastPlayerHp ?? 0) > 0) audio.play("down");
-        else if (mine.hp > 0 && lastPlayerHp === 0) audio.play("respawn");
+        if (mine.hp === 0 && (lastPlayerHp ?? 1) > 0) {
+          audio.play("down");
+          ui.showNotice("You are down - respawning…", "error");
+        } else if (mine.hp > 0 && lastPlayerHp === 0) {
+          audio.play("respawn");
+          ui.clearNotice();
+        }
         lastPlayerHp = mine.hp;
       }
       // ack may be absent on room snapshots ({}): only reconcile when the

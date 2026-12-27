@@ -164,8 +164,13 @@ advances `nextSlot` and normalises an expired respawn timer; `attack` refuses
 an hp-0 attacker or player target; body separation runs up to 32 passes with
 early exit and `stepRoom` sorts players once per tick. `PROTOCOL_VERSION`
 stays at 8 and `LOG_VERSION` at 6.
+The field now has hostile content: `CreatureKind` carries optional
+`behavior`/`damage`/`aggroRadius`/`attackRange`/`attackCooldownTicks`, and
+`thorncap` spawns hostile (damage `ENEMY_DAMAGE`, aggro radius 220) while
+`mossling` stays passive prey; the client shows a down notice while an hp-0
+player waits to respawn.
 Re-measured after the second deep-review fixes (Windows 10 x64, Node v24.15.0):
-`npm test` -- 499 pass, 0 fail (engine 88, opengame 25, client 165, server 142,
+`npm test` -- 500 pass, 0 fail (engine 89, opengame 25, client 165, server 142,
 timeline 37, character sheet 33, docs 9), and `npm run check` (typecheck,
 build, tests, format, timeline, character-sheet and docs checks) exits 0.
 Metrics 1 and 3 and

@@ -60,7 +60,7 @@ neither.
 | Group enter / return | player -> group | yes: `enter` moves the whole group to the field; `return` moves the whole group back to the hub and dissolves it | server | n/a | same room, target room capacity | ephemeral | room change for every member |
 | Attack | player -> enemy | yes | server | n/a | 70 units, 30-tick cooldown | none | hp bar, hit flash |
 | Attack | player -> player | **no, silently dropped** | - | - | - | - | **none** |
-| Strike | enemy -> player | engine yes; **no hostile enemy content today** (the field's creatures are passive and never attack) | server | n/a | enemy range, telegraphed | none | telegraph ring, hp |
+| Strike | enemy -> player | yes: hostile `thorncap` content in the field (mosslings are passive and never attack) | server | n/a | enemy range, telegraphed | none | telegraph ring, hp |
 | Talk / dialogue | player -> NPC | **no NPC exists** | - | - | - | - | - |
 | Attack | player -> NPC | **no NPC exists** | - | - | - | - | - |
 | Trade | player -> player | no | - | - | - | - | - |

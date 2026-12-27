@@ -53,8 +53,10 @@ together, talk, form a group and enter the field, then come back changed.
 
 ## Win / lose -> failure states and session shape
 
-- Fights have win and lose; the world does not. The field area is a neutral
-  place: its creatures are passive and only fight back once attacked.
+- Fights have win and lose; the world does not. The field's mosslings are
+  passive prey that flee when struck; thorncaps are territorial, hunt a player
+  inside their aggro radius and strike with a telegraphed hit. A fight can cost
+  hp and position, never progress.
 - A session is 30-40 minutes and ends when the player leaves; the character
   persists across sessions.
 - What a player can lose: consumables, position, standing. Never level,
@@ -68,7 +70,7 @@ together, talk, form a group and enter the field, then come back changed.
 
 - One shard process: one hub room and one shared field area.
 - 8 concurrent players in the hub, 8 in the area, 16 concurrent total.
-- One hub map and one field map: a neutral area where passive creatures spawn.
+- One hub map and one field map: a shared field where passive mosslings and territorial thorncaps spawn.
 - One character archetype with one ability.
 - Basic chat and grouping.
 - The persistence boundary is decided and implemented (ADR 0003: durable
@@ -85,7 +87,7 @@ together, talk, form a group and enter the field, then come back changed.
 | Content | First slice | Later |
 |---|---|---|
 | Character archetypes | 1 | classes from the world's canon |
-| Areas | 1 neutral field with passive creatures | more maps and regions |
+| Areas | 1 field with passive prey and territorial thorncaps | more maps and regions |
 | Hub spaces | 1 room | districts of a world |
 | Social systems | chat, group | guilds, friends |
 | Economy | none | currency, trade |
@@ -199,7 +201,8 @@ type ServerMessage =
   character feel like a world, and does server authority hold across several
   rooms in one process?
 - **Build (done):** the hub plus a shared field area in `apps/server`, a
-  neutral map where passive creatures spawn, wander and respawn, with enter
+  field map where passive mosslings and territorial thorncaps spawn, wander or
+  hunt, and respawn, with enter
   and return, chat, grouping, and a Three.js client in `apps/client`. The
   token handshake, reconnect by token, the character store behind the Store
   seam (in-memory by default, SQLite when `DATA_FILE` is set) and the replay

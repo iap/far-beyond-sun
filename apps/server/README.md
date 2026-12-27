@@ -19,8 +19,9 @@ only.
   world-layer `Store` (`src/store.ts`): in-memory by default, durable in
   SQLite when `dataFile`/`DATA_FILE` is set (ADR 0003).
 - Runs a hub (`hub-1`) where players meet, group (an invite the other player
-  accepts) and chat, plus one persistent field area (`area-1`) - a neutral map
-  where passive creatures spawn, wander and respawn - with `enter` and
+  accepts) and chat, plus one persistent field area (`area-1`) - a shared map
+  where passive mosslings and territorial thorncaps spawn, wander or hunt and
+  respawn - with `enter` and
   `return`. The hub and the field each hold up to 8 players (`HUB_CAPACITY`,
   `AREA_CAPACITY`). Entering with a group moves the whole group into the
   field; returning moves the whole group back to the hub the same way and

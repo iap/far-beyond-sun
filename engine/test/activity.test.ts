@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   ARENA,
   AREA_CONTENT,
+  ENEMY_DAMAGE,
   ENEMY_RADIUS,
   SAFE_RING_RADIUS,
   WANDER_RADIUS,
+  addPlayer,
   creatureKind,
   createRoom,
   populateArea,
@@ -16,18 +18,51 @@ import {
 } from "../src";
 
 describe("area content", () => {
-  it("populates a room with passive creatures anchored at their homes", () => {
+  it("populates a room with creatures anchored at their homes, passive prey and hostile thorncaps", () => {
     const room = createRoom();
     populateArea(room);
     const enemies = snapshot(room).enemies;
     expect(enemies.map((e) => e.id).sort()).toEqual(AREA_CONTENT.spawns.map((s) => s.id).sort());
-    expect(enemies.every((e) => e.behavior === "passive")).toBe(true);
     for (const spawn of AREA_CONTENT.spawns) {
       const enemy = room.enemies.get(spawn.id)!;
+      const kind = creatureKind(AREA_CONTENT, spawn.kind)!;
       expect({ x: enemy.x, y: enemy.y }).toEqual({ x: spawn.x, y: spawn.y });
       expect({ x: enemy.homeX, y: enemy.homeY }).toEqual({ x: spawn.x, y: spawn.y });
-      expect(enemy.hp).toBe(creatureKind(AREA_CONTENT, spawn.kind)!.hp);
+      expect(enemy.hp).toBe(kind.hp);
+      expect(enemy.behavior, `${spawn.id} behavior`).toBe(spawn.kind === "thorncap" ? "hostile" : "passive");
+      expect(enemy.damage, `${spawn.id} damage`).toBe(spawn.kind === "thorncap" ? ENEMY_DAMAGE : 0);
     }
+    expect(AREA_CONTENT.spawns.some((s) => s.kind === "mossling")).toBe(true);
+    expect(AREA_CONTENT.spawns.some((s) => s.kind === "thorncap")).toBe(true);
+  });
+
+  it("lets a hostile kind strike a nearby player while a passive kind never hurts one", () => {
+    const passive: AreaContent = {
+      creatures: [{ kind: "mossling", hp: 100, speed: 90, xp: 25 }],
+      spawns: [{ id: "c_a", kind: "mossling", x: 500, y: 500 }],
+      respawnTicks: 5,
+    };
+    const calm = createRoom();
+    populateArea(calm, passive);
+    addPlayer(calm, "p_1");
+    calm.players.get("p_1")!.x = 520;
+    calm.players.get("p_1")!.y = 500;
+    for (let i = 0; i < 240; i++) stepRoom(calm);
+    expect(calm.players.get("p_1")!.hp).toBe(100);
+
+    const hostile: AreaContent = {
+      creatures: [{ kind: "thorncap", hp: 240, speed: 70, xp: 60, behavior: "hostile", damage: ENEMY_DAMAGE }],
+      spawns: [{ id: "c_b", kind: "thorncap", x: 500, y: 500 }],
+      respawnTicks: 5,
+    };
+    const dangerous = createRoom();
+    populateArea(dangerous, hostile);
+    addPlayer(dangerous, "p_1");
+    dangerous.players.get("p_1")!.x = 520;
+    dangerous.players.get("p_1")!.y = 500;
+    for (let i = 0; i < 240; i++) stepRoom(dangerous);
+    expect(dangerous.players.get("p_1")!.hp).toBeLessThan(100);
+    expect(dangerous.players.get("p_1")!.hp).toBeGreaterThanOrEqual(0);
   });
 
   it("honours a content override and skips spawns of unknown creature kinds", () => {
