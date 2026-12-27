@@ -1,6 +1,6 @@
 /**
  * OpenGame platform adapter, written against the installed `@opengamehq/sdk`
- * 0.5.1 (`dist/index.d.ts`, `dist/achievements.d.ts`, `dist/leaderboards.d.ts`).
+ * 0.6.0 (`dist/index.d.ts`, `dist/achievements.d.ts`, `dist/leaderboards.d.ts`).
  *
  * This module is the only place that touches the OpenGame runtime. The SDK
  * client is imported from the package (never a CDN) and degrades by itself
@@ -30,7 +30,7 @@ const GUEST: OpenGamePlayer = { id: null, handle: null, ogNumber: null, signedIn
 
 type SdkPlayerInput = Partial<Omit<SdkPlayer, "avatar">>;
 
-/** The subset of the SDK 0.5.1 `Client` this adapter uses. A test fake only needs this. */
+/** The subset of the SDK 0.6.0 `Client` this adapter uses. A test fake only needs this. */
 export interface OpenGameRuntime {
   init?: () => Promise<Environment>;
   ready?: () => void;
@@ -92,7 +92,7 @@ export interface Platform {
  */
 export function getRuntime(): OpenGameRuntime {
   const injected = (globalThis as { og?: OpenGameRuntime }).og;
-  return injected ?? (sdkOg as unknown as OpenGameRuntime);
+  return injected ?? sdkOg;
 }
 
 function normalizePlayer(input: SdkPlayerInput | undefined): OpenGamePlayer {
@@ -101,7 +101,9 @@ function normalizePlayer(input: SdkPlayerInput | undefined): OpenGamePlayer {
   return {
     id,
     handle: typeof input.handle === "string" ? input.handle : null,
-    ogNumber: typeof input.ogNumber === "number" ? input.ogNumber : null,
+    // Number.isSafeInteger also rejects NaN/Infinity, which an SDK or record
+    // with a corrupt ogNumber could otherwise leak into the player identity.
+    ogNumber: typeof input.ogNumber === "number" && Number.isSafeInteger(input.ogNumber) ? input.ogNumber : null,
     // The SDK reports signedIn itself (a guest carries id null on the real
     // page, a mock id only locally). Fall back to the id check for runtimes
     // or fakes that omit the field.
@@ -129,10 +131,22 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
   const forced = runtime;
   const current = (): OpenGameRuntime | undefined => (forced === null ? undefined : (forced ?? getRuntime()));
 
-  let currentPlayer: OpenGamePlayer = normalizePlayer(current()?.player);
+  // The runtime can be partially initialised or injected late: a throwing
+  // player/audio getter must degrade to a guest, never break construction.
+  let currentPlayer: OpenGamePlayer;
+  try {
+    currentPlayer = normalizePlayer(current()?.player);
+  } catch {
+    currentPlayer = { ...GUEST };
+  }
   let currentPaused = false;
-  let currentMuted = current()?.audio?.muted === true;
-  let readyRuntime: OpenGameRuntime | undefined;
+  let currentMuted: boolean;
+  try {
+    currentMuted = current()?.audio?.muted === true;
+  } catch {
+    currentMuted = false;
+  }
+  const reportedRuntimes = new WeakSet<OpenGameRuntime>();
   let boundRuntime: OpenGameRuntime | undefined;
   let initPromise: Promise<void> | undefined;
 
@@ -151,7 +165,12 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
   }
 
   function setPlayer(input: SdkPlayerInput | undefined): void {
-    const next = normalizePlayer(input);
+    let next: OpenGamePlayer;
+    try {
+      next = normalizePlayer(input);
+    } catch {
+      next = { ...GUEST };
+    }
     if (samePlayer(next, currentPlayer)) return;
     currentPlayer = next;
     notify(playerListeners, { ...currentPlayer });
@@ -226,7 +245,7 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
     } catch {
       // Mute stays at the snapshot value.
     }
-    syncSnapshots();
+    syncSnapshots(rt);
   }
 
   /** Bind a swapped-in runtime: subscribe, handshake, re-sync snapshots. */
@@ -243,7 +262,7 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
     } catch {
       // The SDK promises init never rejects; a fake or older runtime might.
     }
-    syncSnapshots();
+    if (rt === boundRuntime) syncSnapshots(rt);
   }
 
   /**
@@ -258,12 +277,25 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
     if (rt && rt !== boundRuntime) void rebindRuntime(rt);
   }
 
-  /** Re-read the snapshot fields, for runtimes whose subscriptions have not fired yet. */
-  function syncSnapshots(): void {
-    const rt = current();
-    if (!rt) return;
-    setPlayer(rt.player);
-    if (typeof rt.audio?.muted === "boolean") setMuted(rt.audio.muted);
+  /**
+   * Re-read the snapshot fields of the runtime being bound. Every read is
+   * guarded: a throwing getter must not break binding or init, and a stale
+   * runtime that is no longer the bound one must not overwrite identity/mute.
+   */
+  function syncSnapshots(rt: OpenGameRuntime): void {
+    if (rt !== boundRuntime) return;
+    try {
+      const player = rt.player;
+      setPlayer(player);
+    } catch {
+      // A throwing player getter leaves the current identity in place.
+    }
+    if (rt !== boundRuntime) return;
+    try {
+      if (typeof rt.audio?.muted === "boolean") setMuted(rt.audio.muted);
+    } catch {
+      // A throwing audio getter leaves the current mute state in place.
+    }
   }
 
   return {
@@ -295,7 +327,7 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
         } catch {
           // The SDK promises init never rejects; a fake or older runtime might.
         }
-        syncSnapshots();
+        if (initial === boundRuntime) syncSnapshots(initial);
         const swapped = current();
         if (swapped && swapped !== boundRuntime) await rebindRuntime(swapped);
       })();
@@ -305,8 +337,8 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
     ready() {
       ensureBound();
       const rt = current();
-      if (!rt || readyRuntime === rt) return;
-      readyRuntime = rt;
+      if (!rt || reportedRuntimes.has(rt)) return;
+      reportedRuntimes.add(rt);
       try {
         rt.ready?.();
       } catch {
@@ -359,18 +391,22 @@ export function createPlatform(runtime?: OpenGameRuntime | null): Platform {
     },
 
     paused() {
+      ensureBound();
       return currentPaused;
     },
 
     onPause(listener) {
+      ensureBound();
       return subscribe(pauseListeners, listener, () => currentPaused);
     },
 
     muted() {
+      ensureBound();
       return currentMuted;
     },
 
     onMute(listener) {
+      ensureBound();
       return subscribe(muteListeners, listener, () => currentMuted);
     },
   };

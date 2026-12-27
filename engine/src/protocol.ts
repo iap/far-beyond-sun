@@ -122,6 +122,24 @@ export type ErrorCode =
   | "session_replaced"
   | "internal";
 
+/** Every ErrorCode literal, in one runtime list the server and tests can exhaust. */
+export const ERROR_CODES = [
+  "version",
+  "origin",
+  "bad_json",
+  "bad_message",
+  "hello_timeout",
+  "not_authenticated",
+  "already_authenticated",
+  "invalid_token",
+  "token_expired",
+  "server_outdated",
+  "room_full",
+  "bad_input",
+  "session_replaced",
+  "internal",
+] as const satisfies readonly ErrorCode[];
+
 /** 32 random bytes base64url is 43 characters; the cap leaves room for a future format. */
 export const MAX_TOKEN_LENGTH = 64;
 /** Cap for client-supplied ids in group/enter messages; they are validated against the server's own ids. */
@@ -150,7 +168,12 @@ export type ServerMessage =
   | { v: typeof PROTOCOL_VERSION; t: "error"; code: ErrorCode; message: string };
 
 export function isClientMessage(value: unknown): value is ClientMessage {
-  if (typeof value !== "object" || value === null) return false;
+  // Arrays are objects but never messages, and `v`/`t` must be the message's
+  // own properties: a prototype-inherited version or type is not a message.
+  // Extra unknown keys are deliberately allowed and ignored (forward
+  // compatibility for additive fields).
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  if (!Object.hasOwn(value, "v") || !Object.hasOwn(value, "t")) return false;
   const m = value as Record<string, unknown>;
   if (m.v !== PROTOCOL_VERSION) return false;
   if (m.t === "hello") {
@@ -193,5 +216,5 @@ export function isClientMessage(value: unknown): value is ClientMessage {
 export function messageVersion(value: unknown): number | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const v = (value as Record<string, unknown>).v;
-  return typeof v === "number" ? v : undefined;
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }

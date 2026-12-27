@@ -9,6 +9,12 @@ import { ARENA, spawnEnemy, type RoomState } from "./sim";
 /** The arena's middle; maps lay their content out around it. */
 export const ARENA_CENTER = ARENA / 2;
 
+/**
+ * The radius around the entry points that stays free of spawns: a creature
+ * wandering its full WANDER_RADIUS must never drift onto a spawning player.
+ */
+export const SAFE_RING_RADIUS = 100;
+
 export const AREA_KIND = "area";
 
 /** One kind of field creature: what it takes to kill and what a kill is worth. */
@@ -67,7 +73,7 @@ export const AREA_CONTENT: AreaContent = {
     { id: "c_18", kind: "mossling", x: 200, y: 560 },
     { id: "c_19", kind: "thorncap", x: 840, y: 500 },
     { id: "c_20", kind: "mossling", x: 800, y: 440 },
-    { id: "c_21", kind: "mossling", x: 350, y: 500 },
+    { id: "c_21", kind: "mossling", x: 200, y: 440 },
   ],
   respawnTicks: 10 * 60,
 };

@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { AREA_CONTENT, creatureKind, createRoom, populateArea, snapshot, spawnCreature, stepRoom, type AreaContent } from "../src";
+import {
+  ARENA,
+  AREA_CONTENT,
+  ENEMY_RADIUS,
+  SAFE_RING_RADIUS,
+  WANDER_RADIUS,
+  creatureKind,
+  createRoom,
+  populateArea,
+  snapshot,
+  spawnCreature,
+  spawnPoint,
+  stepRoom,
+  type AreaContent,
+} from "../src";
 
 describe("area content", () => {
   it("populates a room with passive creatures anchored at their homes", () => {
@@ -40,5 +54,25 @@ describe("area content", () => {
     for (let i = 0; i < 30; i++) stepRoom(room);
     expect(spawnCreature(room, AREA_CONTENT, spawn)).toBe(true);
     expect(room.enemies.get(spawn.id)).toBe(first); // not reset
+  });
+
+  it("keeps every spawn outside the safe ring around both entry points, in bounds, unique and valid", () => {
+    expect(SAFE_RING_RADIUS).toBe(100);
+    expect(AREA_CONTENT.spawns.length).toBe(21);
+    expect(new Set(AREA_CONTENT.spawns.map((s) => s.id)).size).toBe(AREA_CONTENT.spawns.length);
+    const entries = [spawnPoint(0), spawnPoint(1)];
+    const safeDistance = SAFE_RING_RADIUS + WANDER_RADIUS;
+    for (const spawn of AREA_CONTENT.spawns) {
+      expect(spawn.id.length, "spawn id").toBeGreaterThan(0);
+      expect(creatureKind(AREA_CONTENT, spawn.kind), `${spawn.id} kind`).toBeDefined();
+      expect(spawn.x, `${spawn.id} x`).toBeGreaterThanOrEqual(ENEMY_RADIUS);
+      expect(spawn.x, `${spawn.id} x`).toBeLessThanOrEqual(ARENA - ENEMY_RADIUS);
+      expect(spawn.y, `${spawn.id} y`).toBeGreaterThanOrEqual(ENEMY_RADIUS);
+      expect(spawn.y, `${spawn.id} y`).toBeLessThanOrEqual(ARENA - ENEMY_RADIUS);
+      for (const entry of entries) {
+        const distance = Math.hypot(spawn.x - entry.x, spawn.y - entry.y);
+        expect(distance, `${spawn.id} distance to (${entry.x}, ${entry.y})`).toBeGreaterThanOrEqual(safeDistance);
+      }
+    }
   });
 });

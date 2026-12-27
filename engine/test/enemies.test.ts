@@ -104,8 +104,9 @@ describe("enemy AI", () => {
 describe("enemy spawning", () => {
   it("rejects every invalid config field and coordinate, naming the field and value", () => {
     const cases: Array<{ name: string; at?: { x: number; y: number }; config?: EnemyConfig; message: string }> = [
-      { name: "hp 0", config: { hp: 0 }, message: "spawnEnemy: hp must be a finite number > 0, got 0" },
-      { name: "hp NaN", config: { hp: Number.NaN }, message: "spawnEnemy: hp must be a finite number > 0, got NaN" },
+      { name: "hp 0", config: { hp: 0 }, message: "spawnEnemy: hp must be a finite integer > 0, got 0" },
+      { name: "hp NaN", config: { hp: Number.NaN }, message: "spawnEnemy: hp must be a finite integer > 0, got NaN" },
+      { name: "hp fractional", config: { hp: 1.5 }, message: "spawnEnemy: hp must be a finite integer > 0, got 1.5" },
       { name: "speed 0", config: { speed: 0 }, message: "spawnEnemy: speed must be a finite number > 0, got 0" },
       { name: "damage -1", config: { damage: -1 }, message: "spawnEnemy: damage must be a finite number >= 0, got -1" },
       { name: "aggroRadius 0", config: { aggroRadius: 0 }, message: "spawnEnemy: aggroRadius must be a finite number > 0, got 0" },
@@ -113,7 +114,12 @@ describe("enemy spawning", () => {
       {
         name: "attackCooldownTicks 0",
         config: { attackCooldownTicks: 0 },
-        message: "spawnEnemy: attackCooldownTicks must be a finite number > 0, got 0",
+        message: "spawnEnemy: attackCooldownTicks must be a finite integer >= 1, got 0",
+      },
+      {
+        name: "attackCooldownTicks fractional",
+        config: { attackCooldownTicks: 1.5 },
+        message: "spawnEnemy: attackCooldownTicks must be a finite integer >= 1, got 1.5",
       },
       {
         name: "at.x NaN",
@@ -194,6 +200,26 @@ describe("enemy spawning", () => {
     expect(hitTicks.length).toBeGreaterThanOrEqual(2);
     expect(hitTicks[1] - hitTicks[0]).toBe(TELEGRAPH_WINDUP_TICKS + ENEMY_COOLDOWN_TICKS);
     expect(hitTicks[1] - hitTicks[0]).toBe(105);
+  });
+
+  it("rejects an empty id or kind, and validates before the idempotent early return", () => {
+    const room = createRoom();
+    expect(() => spawnEnemy(room, "", "drone", { x: 500, y: 500 })).toThrow('spawnEnemy: id must be a non-empty string, got ""');
+    expect(() => spawnEnemy(room, "e_1", "", { x: 500, y: 500 })).toThrow('spawnEnemy: kind must be a non-empty string, got ""');
+    expect(room.enemies.size).toBe(0);
+
+    const existing = spawnEnemy(room, "e_1", "drone", { x: 500, y: 500 }, { hp: 50 });
+    expect(spawnEnemy(room, "e_1", "drone", { x: 900, y: 900 }, { hp: 50 })).toBe(existing);
+    // An invalid config throws even when the id already exists.
+    expect(() => spawnEnemy(room, "e_1", "drone", { x: 500, y: 500 }, { hp: 0 })).toThrow(/hp must be a finite integer > 0/);
+    expect(() => spawnEnemy(room, "e_1", "drone", { x: 500, y: 500 }, { hp: 10.5 })).toThrow(/hp must be a finite integer > 0/);
+    expect(() => spawnEnemy(room, "e_1", "drone", { x: 500, y: 500 }, { attackCooldownTicks: 0 })).toThrow(/attackCooldownTicks must be a finite integer >= 1/);
+    expect(() => spawnEnemy(room, "e_1", "drone", { x: 500, y: 500 }, { attackCooldownTicks: 2.5 })).toThrow(
+      /attackCooldownTicks must be a finite integer >= 1/,
+    );
+    expect(() => spawnEnemy(room, "e_1", "drone", { x: 500, y: 500 }, { damage: -1 })).toThrow(/damage must be a finite number >= 0/);
+    expect(existing.hp).toBe(50);
+    expect(room.enemies.size).toBe(1);
   });
 });
 

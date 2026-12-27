@@ -20,10 +20,24 @@ const FORBIDDEN: Array<{ name: string; pattern: RegExp }> = [
   { name: "Three.js", pattern: /from\s+["']three["']/ },
   { name: "the OpenGame SDK", pattern: /@opengamehq|from\s+["'][^"']*opengame/ },
   { name: "an app, prototype or game", pattern: /from\s+["'][^"']*(\/apps\/|\.\.\/\.\.\/apps|prototypes|games)/ },
+  // Only relative imports: a node: or bare package specifier (`fs`, `node:fs`, ...)
+  // would make the engine depend on a host the client cannot provide.
+  { name: "a non-relative import", pattern: /\bfrom\s+["'](?!\.\.?\/)|(?:^|[^.\w])import\s*\(\s*["'](?!\.\.?\/)/ },
   { name: "a wall clock", pattern: /\bDate\.now\b|\bnew Date\b|\bperformance\.now\b/ },
   { name: "randomness", pattern: /\bMath\.random\b|\bcrypto\.random/ },
   { name: "the DOM", pattern: /\bwindow\.|\bdocument\.|\blocalStorage\b/ },
   { name: "timers", pattern: /\bsetTimeout\b|\bsetInterval\b|\brequestAnimationFrame\b/ },
+  { name: "globalThis", pattern: /\bglobalThis\b/ },
+  { name: "process", pattern: /\bprocess\b/ },
+  { name: "console", pattern: /\bconsole\b/ },
+  { name: "fetch", pattern: /\bfetch\b/ },
+  { name: "crypto", pattern: /\bcrypto\b/ },
+  { name: "setImmediate", pattern: /\bsetImmediate\b/ },
+  { name: "queueMicrotask", pattern: /\bqueueMicrotask\b/ },
+  { name: "structuredClone", pattern: /\bstructuredClone\b/ },
+  // Patterns only (this file never evaluates them): reject dynamic eval/Function.
+  { name: "eval(", pattern: /\beval\s*\(/ },
+  { name: "Function(", pattern: /\bFunction\s*\(/ },
 ];
 
 describe("engine purity", () => {

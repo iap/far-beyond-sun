@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  ARENA,
+  AREA_CONTENT,
   ATTACK_COOLDOWN_TICKS,
   ATTACK_RANGE,
   ENEMY_RADIUS,
@@ -12,6 +14,7 @@ import {
   createRoom,
   isDown,
   levelFor,
+  populateArea,
   restorePlayer,
   setDirection,
   setPlayerPower,
@@ -54,6 +57,32 @@ describe("combat primitives", () => {
     b.y = a.y;
     b.respawnAtTick = room.tick + 10;
     expect(attack(room, "p_a", "p_b")).toBe(false);
+  });
+
+  it("refuses an hp-0 attacker or player target even at the tick its respawn timer expires", () => {
+    const { room, a, b } = roomWithTwo();
+    b.x = a.x + 10;
+    b.y = a.y;
+    room.tick = 10;
+
+    // At tick === respawnAtTick, isDown is false but hp is still 0 until the
+    // next stepRoom respawn: an hp-0 target must not be hittable.
+    b.hp = 0;
+    b.respawnAtTick = room.tick;
+    expect(isDown(b, room.tick)).toBe(false);
+    expect(attack(room, "p_a", "p_b")).toBe(false);
+    expect(b.hp).toBe(0);
+
+    // The same applies to an hp-0 attacker whose timer expired this tick.
+    const c = addPlayer(room, "p_c");
+    c.x = a.x + 10;
+    c.y = a.y;
+    c.hp = 0;
+    c.respawnAtTick = room.tick;
+    expect(isDown(c, room.tick)).toBe(false);
+    expect(attack(room, "p_c", "p_a")).toBe(false);
+    expect(a.hp).toBe(MAX_HP);
+    expect(c.lastAttackTick).toBe(-ATTACK_COOLDOWN_TICKS);
   });
 
   it("goes down on a killing blow, cannot move, and respawns whole at its spawn point", () => {
@@ -226,6 +255,139 @@ describe("combat primitives", () => {
     expect(restored.respawnAtTick).toBeUndefined();
   });
 
+  it("restorePlayer advances the spawn slot counter so a new player never reuses the saved slot", () => {
+    const room = createRoom();
+    const restored = restorePlayer(room, {
+      id: "p_a",
+      x: 500,
+      y: 500,
+      dirX: 0,
+      dirY: 0,
+      hp: 100,
+      maxHp: 100,
+      damage: 25,
+      slot: 0,
+      lastAttackTick: -30,
+    });
+    expect(restored.slot).toBe(0);
+    expect(room.nextSlot).toBe(1);
+    const fresh = addPlayer(room, "p_b");
+    expect(fresh.slot).toBe(1);
+    expect({ x: fresh.x, y: fresh.y }).toEqual(spawnPoint(1));
+  });
+
+  it("restorePlayer clamps out-of-bounds coordinates and hp into the arena and [0, maxHp]", () => {
+    const room = createRoom();
+    const low = restorePlayer(room, {
+      id: "p_low",
+      x: -50,
+      y: -100,
+      dirX: 1,
+      dirY: 1,
+      hp: -20,
+      maxHp: 120,
+      damage: 10,
+      slot: 0,
+      lastAttackTick: 0,
+    });
+    expect({ x: low.x, y: low.y }).toEqual({ x: PLAYER_RADIUS, y: PLAYER_RADIUS });
+    expect(low.hp).toBe(0);
+    expect(low.dirX).toBe(0);
+    expect(low.dirY).toBe(0);
+
+    const high = restorePlayer(room, {
+      id: "p_high",
+      x: 5000,
+      y: 5000,
+      dirX: 0,
+      dirY: 0,
+      hp: 9999,
+      maxHp: 120,
+      damage: 10,
+      slot: 1,
+      lastAttackTick: 0,
+    });
+    expect({ x: high.x, y: high.y }).toEqual({ x: ARENA - PLAYER_RADIUS, y: ARENA - PLAYER_RADIUS });
+    expect(high.hp).toBe(120);
+  });
+
+  it("restorePlayer throws on every invalid state field", () => {
+    const room = createRoom();
+    const valid = {
+      id: "p_a",
+      x: 500,
+      y: 500,
+      dirX: 0,
+      dirY: 0,
+      hp: 50,
+      maxHp: 100,
+      damage: 25,
+      slot: 0,
+      lastAttackTick: -30,
+    };
+    const invalid: Array<[string, Record<string, unknown>, RegExp]> = [
+      ["empty id", { ...valid, id: "" }, /restorePlayer: id must be a non-empty string/],
+      ["non-finite x", { ...valid, x: Number.NaN }, /restorePlayer: x must be a finite number/],
+      ["non-finite y", { ...valid, y: Number.POSITIVE_INFINITY }, /restorePlayer: y must be a finite number/],
+      ["maxHp 0", { ...valid, maxHp: 0 }, /restorePlayer: maxHp must be a finite number > 0/],
+      ["maxHp NaN", { ...valid, maxHp: Number.NaN }, /restorePlayer: maxHp must be a finite number > 0/],
+      ["hp NaN", { ...valid, hp: Number.NaN }, /restorePlayer: hp must be a finite number/],
+      ["damage -1", { ...valid, damage: -1 }, /restorePlayer: damage must be a finite number >= 0/],
+      ["negative slot", { ...valid, slot: -1 }, /restorePlayer: slot must be a finite integer >= 0/],
+      ["fractional slot", { ...valid, slot: 1.5 }, /restorePlayer: slot must be a finite integer >= 0/],
+      ["NaN lastAttackTick", { ...valid, lastAttackTick: Number.NaN }, /restorePlayer: lastAttackTick must be a finite number/],
+      ["negative respawnAtTick", { ...valid, respawnAtTick: -1 }, /restorePlayer: respawnAtTick must be a finite integer >= 0/],
+      ["fractional respawnAtTick", { ...valid, respawnAtTick: 2.5 }, /restorePlayer: respawnAtTick must be a finite integer >= 0/],
+    ];
+    for (const [name, state, pattern] of invalid) {
+      expect(() => restorePlayer(room, state as never), name).toThrow(pattern);
+      expect(room.players.size, name).toBe(0);
+    }
+  });
+
+  it("restorePlayer normalises an expired down timer exactly like stepRoom's respawn path", () => {
+    const room = createRoom();
+    for (let i = 0; i < 20; i++) stepRoom(room); // room.tick === 20
+    const expired = restorePlayer(room, {
+      id: "p_a",
+      x: 321,
+      y: 456,
+      dirX: 1,
+      dirY: 1,
+      hp: 0,
+      maxHp: 140,
+      damage: 33,
+      slot: 1,
+      lastAttackTick: 12,
+      respawnAtTick: 20,
+    });
+    expect(expired.hp).toBe(140);
+    expect(expired.respawnAtTick).toBeUndefined();
+    expect({ x: expired.x, y: expired.y }).toEqual(spawnPoint(1));
+    expect(expired.dirX).toBe(0);
+    expect(expired.dirY).toBe(0);
+    expect(isDown(expired, room.tick)).toBe(false);
+
+    // A still-running timer is carried over verbatim, keeping the player down.
+    const pending = restorePlayer(room, {
+      id: "p_b",
+      x: 321,
+      y: 456,
+      dirX: 0,
+      dirY: 0,
+      hp: 0,
+      maxHp: 140,
+      damage: 33,
+      slot: 2,
+      lastAttackTick: 12,
+      respawnAtTick: 21,
+    });
+    expect(pending.hp).toBe(0);
+    expect(pending.respawnAtTick).toBe(21);
+    expect({ x: pending.x, y: pending.y }).toEqual({ x: 321, y: 456 });
+    expect(isDown(pending, room.tick)).toBe(true);
+  });
+
   it("refuses to spawn a different kind under an existing enemy id", () => {
     const room = createRoom();
     spawnEnemy(room, "e_1", "husk", { x: 50, y: 50 }, { hp: 50 });
@@ -311,6 +473,46 @@ describe("combat primitives", () => {
         // (here < 0.01 units), not exactly zero.
         expect(d).toBeGreaterThanOrEqual(PLAYER_RADIUS * 2 - 0.01);
       }
+  });
+
+  it("separates a stack of eight players to within 0.01 after a single step", () => {
+    const room = createRoom();
+    const players = Array.from({ length: 8 }, (_, i) => addPlayer(room, `p_${i}`));
+    for (const p of players) {
+      p.x = 500;
+      p.y = 500;
+    }
+    stepRoom(room);
+    let minDistance = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < players.length; i++)
+      for (let j = i + 1; j < players.length; j++) {
+        minDistance = Math.min(minDistance, Math.hypot(players[i].x - players[j].x, players[i].y - players[j].y));
+      }
+    expect(minDistance).toBeGreaterThanOrEqual(PLAYER_RADIUS * 2 - 0.01);
+  });
+
+  it("separates eight stacked players alongside the 21 field creatures after a single step", () => {
+    const room = createRoom();
+    const players = Array.from({ length: 8 }, (_, i) => addPlayer(room, `p_${i}`));
+    populateArea(room);
+    expect(room.enemies.size).toBe(AREA_CONTENT.spawns.length);
+    expect(room.enemies.size).toBe(21);
+    for (const p of players) {
+      p.x = 500;
+      p.y = 500;
+    }
+    stepRoom(room);
+    let minPlayerDistance = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < players.length; i++)
+      for (let j = i + 1; j < players.length; j++) {
+        minPlayerDistance = Math.min(minPlayerDistance, Math.hypot(players[i].x - players[j].x, players[i].y - players[j].y));
+      }
+    expect(minPlayerDistance).toBeGreaterThanOrEqual(PLAYER_RADIUS * 2 - 0.01);
+    for (const p of players) {
+      for (const e of room.enemies.values()) {
+        expect(Math.hypot(p.x - e.x, p.y - e.y)).toBeGreaterThanOrEqual(PLAYER_RADIUS + ENEMY_RADIUS - 0.01);
+      }
+    }
   });
 
   it("separates a coincident player and enemy at a wall by their own radii", () => {
