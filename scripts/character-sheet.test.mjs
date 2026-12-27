@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   CANVAS,
   DEFAULT_RECORD,
@@ -22,6 +23,8 @@ import {
 } from "./character-sheet.mjs";
 
 const record = () => JSON.parse(readFileSync(DEFAULT_RECORD, "utf8"));
+const CLI = fileURLToPath(new URL("./character-sheet.mjs", import.meta.url));
+const runCli = (args, options = {}) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", ...options });
 const withBody = (body) => {
   const r = record();
   return { ...r, print: { ...r.print, body: { ...r.print.body, ...body } } };
@@ -179,10 +182,52 @@ test("every height up to the panel limit renders", () => {
 });
 
 test("the CLI checks the whole record set", () => {
-  const out = execFileSync("node", ["scripts/character-sheet.mjs", "--check"], { encoding: "utf8" });
+  const result = runCli(["--check"], { cwd: tmpdir() });
+  assert.equal(result.status, 0, result.stderr);
   const records = readdirSync(dirname(DEFAULT_RECORD)).filter((f) => f.endsWith(".json"));
   assert.ok(records.length >= 6);
-  for (const f of records) assert.ok(out.includes(f.replace(/\.json$/, ".svg")), `not checked: ${f}`);
+  for (const f of records) assert.ok(result.stdout.includes(f.replace(/\.json$/, ".svg")), `not checked: ${f}`);
+});
+
+test("the CLI prints usage for --help and -h and exits 0", () => {
+  for (const flag of ["--help", "-h"]) {
+    const result = runCli([flag]);
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+    assert.ok(result.stdout.includes("node scripts/character-sheet.mjs [record.json] [outDir]"), result.stdout);
+    assert.ok(result.stdout.includes("node scripts/character-sheet.mjs --check"), result.stdout);
+  }
+});
+
+test("the CLI rejects an unknown flag with exit 2", () => {
+  const result = runCli(["--bogus"]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /unknown option: --bogus \(try --help\)/);
+});
+
+test("the CLI reports malformed JSON cleanly with exit 1", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sheet-bad-"));
+  const path = join(dir, "broken.json");
+  writeFileSync(path, "{ not json");
+  const result = runCli([path]);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.startsWith(`error: invalid JSON in ${path}: `), result.stderr);
+  assert.ok(!/\n\s+at /.test(result.stderr), `raw stack trace leaked: ${result.stderr}`);
+});
+
+test("the CLI reports an unreadable file cleanly with exit 1", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sheet-missing-"));
+  const path = join(dir, "missing.json");
+  const result = runCli([path]);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.startsWith(`error: cannot read ${path}: `), result.stderr);
+});
+
+test("the CLI creates the output directory before writing", () => {
+  const outDir = join(mkdtempSync(join(tmpdir(), "sheet-out-")), "nested", "dir");
+  const result = runCli([DEFAULT_RECORD, outDir]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(existsSync(join(outDir, "wanderer-01.svg")));
 });
 
 test("acceptance is required and validated", () => {

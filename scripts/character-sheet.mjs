@@ -12,7 +12,7 @@
 // that is runtime state and review. docs/world/characters/README.md shows a
 // worked example; an engine Character alone is not a valid record.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -1073,14 +1073,46 @@ ${titleBlock(record, d, checks)}
 
 // ---------------------------------------------------------------- cli
 
+const USAGE = `Character record sheet: derive a technical blueprint sheet from a Character
+record. The record is the source of truth; the SVG is generated, never
+hand-drawn.
+
+  node scripts/character-sheet.mjs [record.json] [outDir]
+  node scripts/character-sheet.mjs --check        fail if the SVG is stale
+
+The record shape is validated by validateRecord in this file: a \`print\` layer
+(slug, name, archetype, emblem, body{form, gender, heightM}) that reaches
+paper, and a \`screen\` layer (id, level, xp, items, stats, side, acceptance)
+that is runtime state and review. docs/world/characters/README.md shows a
+worked example; an engine Character alone is not a valid record.`;
+
 function one(recordPath, outDir, check) {
-  const record = JSON.parse(readFileSync(recordPath, "utf8"));
+  let text;
+  try {
+    text = readFileSync(recordPath, "utf8");
+  } catch (e) {
+    console.error(`error: cannot read ${recordPath}: ${e.message}`);
+    return 1;
+  }
+  let record;
+  try {
+    record = JSON.parse(text);
+  } catch (e) {
+    console.error(`error: invalid JSON in ${recordPath}: ${e.message}`);
+    return 1;
+  }
   const errors = validateRecord(record);
   if (errors.length) {
     console.error(`${recordPath}:\n- ${errors.join("\n- ")}`);
     return 2;
   }
-  const svg = renderSheet(record);
+  let svg;
+  try {
+    svg = renderSheet(record);
+  } catch (e) {
+    console.error(`error: cannot render ${recordPath}: ${e.message}`);
+    return 1;
+  }
   const out = join(outDir, `${basename(recordPath, ".json")}.svg`);
   if (check) {
     if (!existsSync(out) || readFileSync(out, "utf8") !== svg) {
@@ -1090,6 +1122,7 @@ function one(recordPath, outDir, check) {
     console.log(`fresh: ${out}`);
     return 0;
   }
+  mkdirSync(dirname(out), { recursive: true });
   writeAtomic(out, svg);
   console.log(`wrote ${out}`);
   return 0;
@@ -1097,6 +1130,17 @@ function one(recordPath, outDir, check) {
 
 function main() {
   const args = process.argv.slice(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(USAGE);
+    return;
+  }
+  for (const a of args) {
+    if (a.startsWith("-") && a !== "--check") {
+      console.error(`unknown option: ${a} (try --help)`);
+      process.exitCode = 2;
+      return;
+    }
+  }
   const check = args.includes("--check");
   const rest = args.filter((a) => a !== "--check");
   // No record means the whole set, for render and --check alike: one record
@@ -1106,7 +1150,7 @@ function main() {
     const codes = readdirSync(dir)
       .filter((f) => f.endsWith(".json"))
       .map((f) => one(join(dir, f), dir, check));
-    process.exitCode = codes.some(Boolean) ? 1 : 0;
+    process.exitCode = codes.find((c) => c !== 0) ?? 0;
     return;
   }
   const recordPath = resolve(rest[0] ?? DEFAULT_RECORD);

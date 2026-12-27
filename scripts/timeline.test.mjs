@@ -1,11 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DATA_PATH, promoteBranch, renderMarkdown, validateTimeline, writeAtomic } from "./timeline.mjs";
 
 const committed = () => JSON.parse(readFileSync(DATA_PATH, "utf8"));
+const CLI = fileURLToPath(new URL("./timeline.mjs", import.meta.url));
+const runCli = (args, env = {}) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", env: { ...process.env, ...env } });
 
 const node = (id) => `n_${id.replace(/[^a-zA-Z0-9_]/g, "_")}`;
 
@@ -198,4 +202,100 @@ test("a title with line breaks and a quote stays on one label line", () => {
   const branchLabel = labelLines.find((l) => l.trim().startsWith(`${node(data.branches[0].id)}[`));
   assert.ok(branchLabel, "the branch label is present");
   assert.ok(branchLabel.includes("What if 'quoted' question?"), "branch questions are sanitized too");
+});
+
+test("the CLI prints usage for --help and -h and exits 0", () => {
+  for (const flag of ["--help", "-h"]) {
+    const result = runCli([flag]);
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+    assert.match(result.stdout, /usage: node scripts\/timeline\.mjs/);
+  }
+});
+
+test("render rejects an unknown flag with exit 2 and writes nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "timeline-render-"));
+  const view = join(dir, "TIMELINE.md");
+  writeFileSync(view, "unchanged");
+  const result = runCli(["render", "--bogus"], { TIMELINE_VIEW: view });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /unknown option: --bogus \(try --help\)/);
+  assert.equal(readFileSync(view, "utf8"), "unchanged");
+  const missing = join(dir, "missing.md");
+  const missingResult = runCli(["render", "--bogus"], { TIMELINE_VIEW: missing });
+  assert.equal(missingResult.status, 2);
+  assert.equal(existsSync(missing), false);
+});
+
+test("render --check is stale before render and fresh after", () => {
+  const dir = mkdtempSync(join(tmpdir(), "timeline-check-"));
+  const view = join(dir, "TIMELINE.md");
+  const stale = runCli(["render", "--check"], { TIMELINE_VIEW: view });
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /TIMELINE\.md is stale/);
+  const render = runCli(["render"], { TIMELINE_VIEW: view });
+  assert.equal(render.status, 0, render.stderr);
+  assert.equal(readFileSync(view, "utf8"), renderMarkdown(committed()));
+  const fresh = runCli(["render", "--check"], { TIMELINE_VIEW: view });
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.match(fresh.stdout, /TIMELINE\.md is up to date/);
+});
+
+test("render --stdout prints the view without writing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "timeline-stdout-"));
+  const view = join(dir, "TIMELINE.md");
+  const result = runCli(["render", "--stdout"], { TIMELINE_VIEW: view });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, renderMarkdown(committed()));
+  assert.equal(existsSync(view), false);
+});
+
+test("a single-dash argument is rejected as an unknown option with exit 2", () => {
+  const result = runCli(["list", "-status=canon"]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /unknown option: -status=canon \(try --help\)/);
+  assert.equal(result.stdout, "");
+});
+
+test("render rejects a value on a boolean flag with exit 2 and writes nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "timeline-bool-"));
+  const view = join(dir, "TIMELINE.md");
+  writeFileSync(view, "unchanged");
+  const result = runCli(["render", "--check=1"], { TIMELINE_VIEW: view });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /option --check takes no value/);
+  assert.equal(readFileSync(view, "utf8"), "unchanged");
+  const missing = join(dir, "missing.md");
+  const missingResult = runCli(["render", "--stdout=1"], { TIMELINE_VIEW: missing });
+  assert.equal(missingResult.status, 2);
+  assert.match(missingResult.stderr, /option --stdout takes no value/);
+  assert.equal(existsSync(missing), false);
+});
+
+test("a value flag needs a value, whether written --key=value or --key value", () => {
+  const missing = runCli(["list", "--status"]);
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /option --status needs a value/);
+  assert.equal(missing.stdout, "");
+
+  const flagsNext = runCli(["list", "--status", "--game=spar"]);
+  assert.equal(flagsNext.status, 2);
+  assert.match(flagsNext.stderr, /option --status needs a value/);
+
+  const empty = runCli(["list", "--status="]);
+  assert.equal(empty.status, 2);
+  assert.match(empty.stderr, /option --status needs a value/);
+});
+
+test("list accepts --key=value and --key value with the same result", () => {
+  for (const status of ["spine", "canon"]) {
+    const eq = runCli(["list", `--status=${status}`]);
+    const space = runCli(["list", "--status", status]);
+    assert.equal(eq.status, 0, eq.stderr);
+    assert.equal(space.status, 0, space.stderr);
+    assert.equal(space.stdout, eq.stdout);
+  }
+  const spine = runCli(["list", "--status=spine"]);
+  assert.match(spine.stdout, /spine/);
+  assert.doesNotMatch(spine.stdout, /no matching events/);
 });

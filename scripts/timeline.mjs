@@ -362,25 +362,76 @@ function loadTimeline(path = DATA_PATH) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-function parseFlags(args) {
+function usage() {
+  console.log("usage: node scripts/timeline.mjs <check|render|show|list|branches|promote> [args]");
+  console.log("       node scripts/timeline.mjs --help");
+}
+
+// One place for flag specs: `boolean` flags take no value, `value` flags take
+// one (`--key=value` or `--key value`). Every command's accepted flags live here.
+const FLAG_SPECS = {
+  check: {},
+  render: { stdout: "boolean", check: "boolean" },
+  show: {},
+  list: { status: "value", game: "value", era: "value" },
+  branches: { status: "value" },
+  promote: {},
+};
+
+/**
+ * Parse and validate `args` for `cmd` together, so anything that passes
+ * validation is also understood by the handlers. Only `--key` / `--key=value`
+ * are accepted; single-dash tokens are unknown options.
+ */
+function parseArgs(cmd, args) {
+  const specs = FLAG_SPECS[cmd] ?? {};
   const flags = {};
   const rest = [];
-  for (const a of args) {
-    if (a.startsWith("--")) {
-      const [k, v] = a.slice(2).split("=");
-      flags[k] = v ?? true;
-    } else rest.push(a);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-")) {
+      rest.push(arg);
+      continue;
+    }
+    if (!arg.startsWith("--") || arg === "--") {
+      return { error: `unknown option: ${arg} (try --help)` };
+    }
+    const eq = arg.indexOf("=");
+    const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+    const hasValue = eq !== -1;
+    const spec = Object.hasOwn(specs, key) ? specs[key] : undefined;
+    if (spec === undefined) return { error: `unknown option: ${arg} (try --help)` };
+    if (spec === "boolean") {
+      if (hasValue) return { error: `option --${key} takes no value: ${arg} (try --help)` };
+      flags[key] = true;
+      continue;
+    }
+    if (hasValue) {
+      const value = arg.slice(eq + 1);
+      if (!value) return { error: `option --${key} needs a value (try --help)` };
+      flags[key] = value;
+    } else {
+      const next = args[i + 1];
+      if (next === undefined || next.startsWith("-")) return { error: `option --${key} needs a value (try --help)` };
+      flags[key] = next;
+      i++;
+    }
   }
   return { flags, rest };
 }
 
-function usage() {
-  console.log("usage: node scripts/timeline.mjs <check|render|show|list|branches|promote> [args]");
-}
-
 function main(argv) {
   const [cmd, ...args] = argv;
-  if (!cmd) return usage();
+  if (!cmd || cmd === "--help" || cmd === "-h") return usage();
+  if (args.includes("--help") || args.includes("-h")) return usage();
+
+  const parsed = parseArgs(cmd, args);
+  if (parsed.error) {
+    console.error(parsed.error);
+    process.exitCode = 2;
+    return;
+  }
+  const { flags, rest } = parsed;
 
   let data;
   try {
@@ -403,8 +454,8 @@ function main(argv) {
     }
     case "render": {
       const md = renderMarkdown(data);
-      if (args.includes("--stdout")) return void process.stdout.write(md);
-      if (args.includes("--check")) {
+      if (flags.stdout) return void process.stdout.write(md);
+      if (flags.check) {
         const current = existsSync(VIEW_PATH) ? readFileSync(VIEW_PATH, "utf8") : "";
         if (current !== md) {
           console.error("TIMELINE.md is stale: run npm run timeline:render");
@@ -417,7 +468,7 @@ function main(argv) {
       break;
     }
     case "show": {
-      const id = args[0];
+      const id = rest[0];
       if (!id) return usage();
       const e = data.events.find((x) => x.id === id);
       if (e) {
@@ -455,7 +506,6 @@ function main(argv) {
       break;
     }
     case "list": {
-      const { flags } = parseFlags(args);
       const rows = data.events.filter(
         (e) =>
           (!flags.status || e.status === flags.status) &&
@@ -467,14 +517,13 @@ function main(argv) {
       break;
     }
     case "branches": {
-      const { flags } = parseFlags(args);
       const rows = data.branches.filter((b) => !flags.status || b.status === flags.status);
       if (!rows.length) console.log("no matching branches");
       for (const b of rows) console.log(`${b.status.padEnd(12)}  ${b.id.padEnd(26)}  ${b.question}`);
       break;
     }
     case "promote": {
-      const id = args[0];
+      const id = rest[0];
       if (!id) return usage();
       const result = promoteBranch(data, id);
       if (!result.ok) {
