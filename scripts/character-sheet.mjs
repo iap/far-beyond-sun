@@ -12,7 +12,7 @@
 // that is runtime state and review. docs/world/characters/README.md shows a
 // worked example; an engine Character alone is not a valid record.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -1122,8 +1122,48 @@ ${titleBlock(record, d, checks)}
 
 // ---------------------------------------------------------------- cli
 
+const USAGE = `usage: node scripts/character-sheet.mjs [record.json] [outDir]
+       node scripts/character-sheet.mjs --check
+
+Render a character record sheet from a Character record.
+
+With no record, the whole set in docs/world/characters is rendered or checked.
+The record is the source of truth; the SVG is generated, never hand-drawn.
+
+options:
+  --check       fail if the sheet is stale instead of writing it
+  -h, --help    show this help and exit
+`;
+
+/** Strip line breaks so an error message stays one line. */
+const oneLine = (message) => String(message).replace(/\s*\r?\n\s*/g, " ");
+
+/**
+ * Read and parse one record, turning the two failure modes into distinct
+ * clean messages: an unreadable file and malformed JSON are different bugs.
+ */
+function readRecord(path) {
+  let raw;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (e) {
+    throw new Error(`error: cannot read ${path}: ${oneLine(e.message)}`);
+  }
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    throw new Error(`error: invalid JSON in ${path}: ${oneLine(e.message)}`);
+  }
+}
+
 function one(recordPath, outDir, check) {
-  const record = JSON.parse(readFileSync(recordPath, "utf8"));
+  let record;
+  try {
+    record = readRecord(recordPath);
+  } catch (e) {
+    console.error(e.message);
+    return 1;
+  }
   const errors = validateRecord(record);
   if (errors.length) {
     console.error(`${recordPath}:\n- ${errors.join("\n- ")}`);
@@ -1139,6 +1179,7 @@ function one(recordPath, outDir, check) {
     console.log(`fresh: ${out}`);
     return 0;
   }
+  mkdirSync(dirname(out), { recursive: true });
   writeAtomic(out, svg);
   console.log(`wrote ${out}`);
   return 0;
@@ -1146,15 +1187,35 @@ function one(recordPath, outDir, check) {
 
 function main() {
   const args = process.argv.slice(2);
-  const check = args.includes("--check");
-  const rest = args.filter((a) => a !== "--check");
+  if (args.some((a) => a === "--help" || a === "-h")) {
+    process.stdout.write(USAGE);
+    return;
+  }
+  let check = false;
+  const rest = [];
+  for (const a of args) {
+    if (a === "--check") check = true;
+    else if (a.startsWith("-")) {
+      console.error(`unknown option: ${a} (try --help)`);
+      process.exitCode = 2;
+      return;
+    } else rest.push(a);
+  }
   // No record means the whole set, for render and --check alike: one record
   // is not the artifact, and the stale-file message points at this command.
   if (rest.length === 0) {
     const dir = dirname(DEFAULT_RECORD);
     const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    let records;
+    try {
+      records = files.map((f) => readRecord(join(dir, f)));
+    } catch (e) {
+      console.error(e.message);
+      process.exitCode = 1;
+      return;
+    }
     // Identity is set-level: two valid slugs may share a trailing number.
-    const duplicates = duplicateDocIds(files.map((f) => JSON.parse(readFileSync(join(dir, f), "utf8"))));
+    const duplicates = duplicateDocIds(records);
     if (duplicates.length > 0) {
       console.error(`duplicate document ids: ${duplicates.join("; ")}`);
       process.exitCode = 1;
@@ -1164,7 +1225,12 @@ function main() {
     process.exitCode = codes.some(Boolean) ? 1 : 0;
     return;
   }
-  const recordPath = resolve(rest[0] ?? DEFAULT_RECORD);
+  if (rest.length > 2) {
+    console.error(`error: unexpected argument: ${rest[2]} (try --help)`);
+    process.exitCode = 2;
+    return;
+  }
+  const recordPath = resolve(rest[0]);
   process.exitCode = one(recordPath, resolve(rest[1] ?? dirname(recordPath)), check);
 }
 

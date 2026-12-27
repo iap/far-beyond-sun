@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   CANVAS,
   DEFAULT_RECORD,
@@ -21,6 +22,11 @@ import {
   validateRecord,
   writeAtomic,
 } from "./character-sheet.mjs";
+
+const SCRIPT = fileURLToPath(new URL("./character-sheet.mjs", import.meta.url));
+
+/** Run the CLI as a separate process from a neutral cwd, so the test does not depend on where it is started. */
+const runCli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", cwd: tmpdir() });
 
 const record = () => JSON.parse(readFileSync(DEFAULT_RECORD, "utf8"));
 const withBody = (body) => {
@@ -180,10 +186,77 @@ test("every height up to the panel limit renders", () => {
 });
 
 test("the CLI checks the whole record set", () => {
-  const out = execFileSync("node", ["scripts/character-sheet.mjs", "--check"], { encoding: "utf8" });
+  const r = runCli("--check");
+  assert.equal(r.status, 0, r.stderr);
+  const out = r.stdout;
   const records = readdirSync(dirname(DEFAULT_RECORD)).filter((f) => f.endsWith(".json"));
   assert.ok(records.length >= 6);
   for (const f of records) assert.ok(out.includes(f.replace(/\.json$/, ".svg")), `not checked: ${f}`);
+});
+
+test("the CLI prints usage on --help and -h with exit 0", () => {
+  for (const flag of ["--help", "-h"]) {
+    const r = runCli(flag);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, "");
+    assert.match(r.stdout, /usage: node scripts\/character-sheet\.mjs \[record\.json\] \[outDir\]/);
+    assert.match(r.stdout, /--check/);
+  }
+});
+
+test("the CLI rejects an unknown flag with exit 2", () => {
+  for (const flag of ["--bogus", "--check=1", "-x"]) {
+    const r = runCli(flag);
+    assert.equal(r.status, 2, `${flag} must exit 2`);
+    assert.equal(r.stderr, `unknown option: ${flag} (try --help)\n`);
+    assert.equal(r.stdout, "");
+  }
+});
+
+test("the CLI reports unreadable files and malformed JSON as distinct one-line errors", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sheet-cli-"));
+  const bad = join(dir, "bad.json");
+  writeFileSync(bad, "{ not json\n");
+  const missing = join(dir, "missing.json");
+
+  const badRun = runCli(bad, dir);
+  assert.equal(badRun.status, 1);
+  assert.equal(badRun.stdout, "");
+  assert.equal(badRun.stderr.trimEnd().split("\n").length, 1, "one line, no stack trace");
+  assert.ok(badRun.stderr.startsWith(`error: invalid JSON in ${bad}: `), badRun.stderr);
+  assert.ok(!/at JSON\.parse|at file:/.test(badRun.stderr), "no stack trace");
+
+  const missingRun = runCli(missing, dir);
+  assert.equal(missingRun.status, 1);
+  assert.equal(missingRun.stdout, "");
+  assert.equal(missingRun.stderr.trimEnd().split("\n").length, 1, "one line, no stack trace");
+  assert.ok(missingRun.stderr.startsWith(`error: cannot read ${missing}: `), missingRun.stderr);
+  assert.ok(!/at Module\.|at file:/.test(missingRun.stderr), "no stack trace");
+
+  assert.match(badRun.stderr, /^error: invalid JSON in /);
+  assert.match(missingRun.stderr, /^error: cannot read /);
+  assert.ok(!missingRun.stderr.includes("invalid JSON"), "the unreadable error is not reported as bad JSON");
+  assert.ok(!badRun.stderr.includes("cannot read"), "the bad JSON error is not reported as unreadable");
+  assert.deepEqual(readdirSync(dir), ["bad.json"], "nothing is written for a failed read");
+});
+
+test("the CLI creates a nested output directory before writing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sheet-out-"));
+  const out = join(dir, "a", "b", "c");
+  const r = runCli(DEFAULT_RECORD, out);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, "");
+  assert.match(r.stdout, /^wrote /);
+  assert.deepEqual(readdirSync(out), ["wanderer-01.svg"]);
+});
+
+test("the CLI rejects an extra positional argument with exit 2", () => {
+  const out = mkdtempSync(join(tmpdir(), "sheet-extra-"));
+  const r = runCli(DEFAULT_RECORD, out, "extra");
+  assert.equal(r.status, 2);
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /unexpected argument: extra/);
+  assert.deepEqual(readdirSync(out), []);
 });
 
 test("acceptance is required and validated", () => {

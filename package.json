@@ -25,7 +25,8 @@
     "test:timeline": "node --test scripts/timeline.test.mjs",
     "character-sheet": "node scripts/character-sheet.mjs",
     "character-sheet:check": "node scripts/character-sheet.mjs --check",
-    "test:character-sheet": "node --test scripts/character-sheet.test.mjs"
+    "test:character-sheet": "node --test scripts/character-sheet.test.mjs",
+    "check": "npm run typecheck && npm run build && npm test && npm run format:check && npm run timeline:check && node scripts/timeline.mjs render --check && npm run character-sheet:check"
   },
   "devDependencies": {
     "prettier": "^3.6.2"
