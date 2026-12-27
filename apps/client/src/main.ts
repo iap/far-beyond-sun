@@ -4,9 +4,9 @@ import { RoomClient, type RoomSnapshot } from "./net";
 import { LocalPredictor, percentile } from "./predict";
 import { ArenaRenderer } from "./renderer";
 import { GamepadInput, Keyboard, PointerStick, shouldSendInput } from "./input";
-import { Ui } from "./ui";
+import { Ui, isDisconnectStatus } from "./ui";
 import { objectiveFor, inBeacon } from "./objective";
-import { intentFor, isTextEntry, nextZoom, ownsSpace, shouldAttack } from "./controls";
+import { inputAllowed, intentFor, isTextEntry, nextZoom, ownsSpace, shouldAttack } from "./controls";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 const params = new URLSearchParams(location.search);
@@ -35,6 +35,8 @@ let characterName = "";
 let status = "";
 let room: RoomInfo | undefined;
 let entered = false;
+/** The session was taken by another tab: the server will not accept this one back. */
+let sessionReplaced = false;
 /** The newest authoritative snapshot: attack targeting and the hp readout. */
 let last: RoomSnapshot | undefined;
 /** Input-to-visual samples (ms): send time of an acked input to the frame that renders it. */
@@ -75,6 +77,9 @@ const ui = new Ui({
     entered = true;
     ui.enterGame();
     ui.setScreen(room?.kind === "activity" ? "activity" : "hub");
+    // A host pause held while the title was up could not open the dialog;
+    // now that there is a game to pause, show it instead of freezing silently.
+    if (hostPaused) ui.openPause();
     syncHud();
   },
   retry: () => location.reload(),
@@ -84,6 +89,13 @@ const ui = new Ui({
   decline: (from) => client.sendGroupDecline(from),
   chat: (text) => client.sendChat(text),
   resume: () => {
+    // A host pause outlives the dialog: Resume cannot unpause it, so keep the
+    // dialog open with the explanation instead of hiding a still-paused game.
+    if (hostPaused) {
+      ui.setPauseMessage(PAUSE_MESSAGE_HOST);
+      ui.openPause();
+      return;
+    }
     if (ui.isPauseOpen()) ui.closePause();
     lastDx = 0;
     lastDy = 0;
@@ -92,6 +104,9 @@ const ui = new Ui({
   toggleHud: () => ui.toggleHud(),
   dismissResult: () => {
     // The server already returned the players to the hub; nothing to undo.
+    // If the host paused while the result dialog was up, openPause was blocked
+    // by it; now that the dialog is gone, show the pause instead of freezing.
+    if (hostPaused) ui.openPause();
   },
 });
 
@@ -122,6 +137,8 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
     me = session.playerId;
     characterName = `${character.name} lv${character.level}`;
     status = "";
+    sessionReplaced = false;
+    ui.setSessionReplaced(false);
     predictor.reset();
     predictorRoomId = undefined;
     renderer?.reset(); // never interpolate across a reconnect gap, same room or not
@@ -187,6 +204,14 @@ const client = new RoomClient(url ?? "ws://127.0.0.1:8787", {
   },
   onStatus(next) {
     status = next;
+    if (next === "error: session_replaced") sessionReplaced = true;
+    // A socket that is gone (or a session that is gone for good) must not keep
+    // sending movement or sliding the local hero while the UI says otherwise.
+    if (isDisconnectStatus(next) || sessionReplaced) {
+      releaseInput();
+      predictor.stop(performance.now());
+    }
+    ui.setSessionReplaced(sessionReplaced);
     ui.setTitleStatus(next, me !== undefined);
     syncHud();
   },
@@ -224,6 +249,8 @@ function zoomBy(wheelDeltaY: number): void {
 window.addEventListener(
   "keydown",
   (event) => {
+    // Before Enter the title owns the keyboard (and Space still activates Play).
+    if (!entered) return;
     const intent = intentFor(event.key);
     if (!intent) return;
     if (intent === "attack") {
@@ -240,8 +267,13 @@ window.addEventListener(
     } else if (intent === "pause") {
       if (isTextEntry(document.activeElement?.tagName)) return;
       event.preventDefault();
-      if (ui.isPauseOpen()) ui.closePause();
-      else {
+      if (ui.isPauseOpen()) {
+        if (hostPaused) {
+          ui.setPauseMessage(PAUSE_MESSAGE_HOST);
+          return;
+        }
+        ui.closePause();
+      } else {
         ui.openPause();
         releaseInput();
       }
@@ -261,7 +293,7 @@ window.addEventListener(
 canvas.addEventListener(
   "pointerdown",
   (event) => {
-    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    if (!entered || event.pointerType !== "mouse" || event.button !== 0) return;
     attackHeld = true;
   },
   { signal: teardown.signal },
@@ -278,7 +310,14 @@ canvas.addEventListener(
   },
   { passive: false, signal: teardown.signal },
 );
-window.addEventListener("blur", () => (attackHeld = false), { signal: teardown.signal });
+window.addEventListener(
+  "blur",
+  () => {
+    attackHeld = false;
+    releaseInput();
+  },
+  { signal: teardown.signal },
+);
 
 let lastSent = 0;
 let lastDx = 0;
@@ -311,8 +350,12 @@ function releaseInput(): void {
 // Host pause/mute (OpenGame poster, tab switch): the shared world keeps
 // running; pause stops only our own input and shows the pause dialog.
 let hostPaused = false;
+const PAUSE_MESSAGE_DEFAULT = "The world keeps running.";
+const PAUSE_MESSAGE_HOST = "Paused by the host. The world keeps running.";
 const offPause = platform.onPause((paused) => {
   hostPaused = paused;
+  ui.setPauseLocked(paused);
+  ui.setPauseMessage(paused ? PAUSE_MESSAGE_HOST : PAUSE_MESSAGE_DEFAULT);
   if (paused) {
     releaseInput();
     ui.openPause();
@@ -334,6 +377,7 @@ function frame(now: number): void {
   frameHandle = requestAnimationFrame(frame);
   try {
     const paused = hostPaused || ui.isPauseOpen();
+    const active = inputAllowed({ entered, paused, sessionReplaced });
     // Any focused form control owns the keyboard: arrows in the target select
     // must not also move the character.
     const focus = document.activeElement;
@@ -341,10 +385,10 @@ function frame(now: number): void {
     // Priority: a held pointer stick, then a deflected gamepad, then keys.
     const pad = gamepad.poll();
     const padActive = pad.dx !== 0 || pad.dy !== 0;
-    const dx = typing || paused ? 0 : stick.active() ? stick.dx() : padActive ? pad.dx : keyboard.dx();
-    const dy = typing || paused ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
+    const dx = typing || !active ? 0 : stick.active() ? stick.dx() : padActive ? pad.dx : keyboard.dx();
+    const dy = typing || !active ? 0 : stick.active() ? stick.dy() : padActive ? pad.dy : keyboard.dy();
     const mineNow = last?.players.find((p) => p.id === me);
-    if (!paused && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
+    if (active && shouldSendInput(dx, dy, lastDx, lastDy) && now - lastSent >= 50) {
       const seq = client.sendInput(dx, dy);
       if (seq !== undefined) {
         if (!noPredict) predictor.onSent(seq, dx, dy, now);
@@ -355,7 +399,7 @@ function frame(now: number): void {
       lastDx = dx;
       lastDy = dy;
     }
-    if (!paused) tryAttack(now);
+    if (active) tryAttack(now);
     // In ?nopredict the local hero is drawn from the latest snapshot, not the
     // 100 ms interpolation target, so an acknowledged input is visible on the
     // next frame and the latency sample matches what the player saw.

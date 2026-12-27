@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ATTACK_COOLDOWN_MS, ZOOM_MAX, ZOOM_MIN, clampZoom, intentFor, isTextEntry, nextZoom, ownsSpace, shouldAttack } from "../src/controls";
+import { ATTACK_COOLDOWN_MS, ZOOM_MAX, ZOOM_MIN, clampZoom, inputAllowed, intentFor, isTextEntry, nextZoom, ownsSpace, shouldAttack } from "../src/controls";
 
 describe("intent map", () => {
   it("maps the documented keys and nothing else", () => {
@@ -60,5 +60,14 @@ describe("keyboard ownership", () => {
     expect(ownsSpace("BUTTON")).toBe(true); // Space activates it
     expect(isTextEntry("CANVAS")).toBe(false);
     expect(ownsSpace(undefined)).toBe(false);
+  });
+});
+
+describe("gameplay input gate", () => {
+  it("allows input only after Enter, outside pause and with a live session", () => {
+    expect(inputAllowed({ entered: false, paused: false, sessionReplaced: false })).toBe(false);
+    expect(inputAllowed({ entered: true, paused: false, sessionReplaced: false })).toBe(true);
+    expect(inputAllowed({ entered: true, paused: true, sessionReplaced: false })).toBe(false);
+    expect(inputAllowed({ entered: true, paused: false, sessionReplaced: true })).toBe(false);
   });
 });

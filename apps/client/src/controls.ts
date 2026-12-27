@@ -56,6 +56,11 @@ export function isTextEntry(tagName: string | undefined): boolean {
   return tagName === "INPUT" || tagName === "SELECT" || tagName === "TEXTAREA";
 }
 
+/** Whether gameplay input is allowed: only after Enter, outside pause and with a live session. */
+export function inputAllowed(state: { entered: boolean; paused: boolean; sessionReplaced: boolean }): boolean {
+  return state.entered && !state.paused && !state.sessionReplaced;
+}
+
 /** Space also activates a focused button, so an attack must not steal it. */
 export function ownsSpace(tagName: string | undefined): boolean {
   return isTextEntry(tagName) || tagName === "BUTTON";

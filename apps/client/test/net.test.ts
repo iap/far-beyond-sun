@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROTOCOL_VERSION, type RoomInfo } from "@far-beyond-the-sun/engine";
-import { RoomClient, type RoomClientHandlers } from "../src/net";
+import { RoomClient, clearsToken, stopsRetry, type RoomClientHandlers } from "../src/net";
 
 const TOKEN_KEY = "far-beyond-the-sun-token";
 
@@ -364,5 +364,94 @@ describe("RoomClient reconnect behaviour", () => {
 
     first.simulateClose(); // late close event from the superseded socket
     expect(client.sendInput(0, 1)).toBe(2);
+  });
+});
+
+describe("RoomClient error classification", () => {
+  const transientCodes = [
+    "room_full",
+    "bad_input",
+    "bad_message",
+    "bad_json",
+    "hello_timeout",
+    "not_authenticated",
+    "already_authenticated",
+    "internal",
+  ] as const;
+
+  it("only invalid_token and token_expired clear the stored token", () => {
+    expect(clearsToken("invalid_token")).toBe(true);
+    expect(clearsToken("token_expired")).toBe(true);
+    for (const code of [...transientCodes, "version", "origin", "server_outdated", "session_replaced"]) {
+      expect(clearsToken(code)).toBe(false);
+    }
+  });
+
+  it("stops retrying for session_replaced, origin, version and server_outdated only", () => {
+    expect(stopsRetry("session_replaced")).toBe(true);
+    expect(stopsRetry("origin")).toBe(true);
+    expect(stopsRetry("version")).toBe(true);
+    expect(stopsRetry("server_outdated")).toBe(true);
+    for (const code of [...transientCodes, "invalid_token", "token_expired"]) {
+      expect(stopsRetry(code)).toBe(false);
+    }
+  });
+
+  it("keeps reconnecting after a transient error and keeps the token", () => {
+    for (const code of transientCodes) {
+      vi.useFakeTimers();
+      FakeWebSocket.instances = [];
+      const { ws } = connectAndWelcome("tok-abc");
+      ws.simulateMessage({ v: PROTOCOL_VERSION, t: "error", code, message: "transient" });
+      expect(handlers.onStatus).toHaveBeenLastCalledWith(`error: ${code}`);
+      expect(storage.peek(TOKEN_KEY)).toBe("tok-abc");
+      const before = FakeWebSocket.instances.length;
+      ws.simulateClose();
+      vi.advanceTimersByTime(1000);
+      expect(FakeWebSocket.instances.length).toBe(before + 1);
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops reconnecting after origin, version (matching v), session_replaced and server_outdated", () => {
+    vi.useFakeTimers();
+    for (const code of ["origin", "version", "session_replaced", "server_outdated"] as const) {
+      FakeWebSocket.instances = [];
+      const { ws } = connectAndWelcome("tok-abc");
+      ws.simulateMessage({ v: PROTOCOL_VERSION, t: "error", code, message: "fatal" });
+      expect(handlers.onStatus).toHaveBeenLastCalledWith(`error: ${code}`);
+      expect(storage.peek(TOKEN_KEY)).toBe("tok-abc"); // none of these is a token failure
+      const before = FakeWebSocket.instances.length;
+      ws.simulateClose();
+      vi.advanceTimersByTime(20_000);
+      expect(FakeWebSocket.instances).toHaveLength(before);
+    }
+  });
+
+  it("never clears the token for server_outdated", () => {
+    const { ws } = connectAndWelcome("tok-abc");
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "error", code: "server_outdated", message: "update the client" });
+    expect(handlers.onStatus).toHaveBeenLastCalledWith("error: server_outdated");
+    expect(storage.peek(TOKEN_KEY)).toBe("tok-abc");
+  });
+
+  it("keeps the server_outdated status and token when the server closes the socket, with no retry", () => {
+    vi.useFakeTimers();
+    const { ws } = connectAndWelcome("tok-abc");
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "error", code: "server_outdated", message: "update the client" });
+    expect(handlers.onStatus).toHaveBeenLastCalledWith("error: server_outdated");
+    const before = FakeWebSocket.instances.length;
+    vi.clearAllMocks();
+    ws.simulateClose(); // the server closes with 1008 right after the error
+    vi.advanceTimersByTime(20_000);
+    expect(FakeWebSocket.instances).toHaveLength(before); // no retry timer fired
+    expect(handlers.onStatus).not.toHaveBeenCalled(); // no 'reconnecting…' overwrite
+    expect(storage.peek(TOKEN_KEY)).toBe("tok-abc");
+  });
+
+  it("clears the token for token_expired too", () => {
+    const { ws } = connectAndWelcome("tok-abc");
+    ws.simulateMessage({ v: PROTOCOL_VERSION, t: "error", code: "token_expired", message: "expired" });
+    expect(storage.peek(TOKEN_KEY)).toBeUndefined();
   });
 });

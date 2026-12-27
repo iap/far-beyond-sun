@@ -34,6 +34,19 @@ export interface RenderSnapshot {
 }
 
 /**
+ * Hp-ring fraction from a snapshot's own hp and maxHp. The ceiling comes from
+ * the snapshot, never from the largest hp ever seen: an enemy first seen
+ * already damaged must still show the right fraction. A non-positive or
+ * non-finite ceiling falls back to the current hp (a full ring) so live hp is
+ * never hidden. A non-finite hp has no readable fraction and shows as empty.
+ */
+export function hpFraction(hp: number, maxHp: number): number {
+  if (!Number.isFinite(hp)) return 0;
+  const ceiling = Number.isFinite(maxHp) && maxHp > 0 ? maxHp : hp;
+  return ceiling > 0 ? Math.min(Math.max(hp / ceiling, 0), 1) : 0;
+}
+
+/**
  * Choose the interpolation pair for a render target time: the newest snapshot
  * at or before the target (`prev`) and the one after it (`next`, clamped to
  * the last). Before the first snapshot the pair is (first, last) with alpha
@@ -77,9 +90,8 @@ export class ArenaRenderer {
   private readonly telegraphColor = new THREE.Color();
   private readonly telegraphFill: THREE.InstancedMesh;
   private readonly hpRings: THREE.InstancedMesh;
-  /** Last hp seen per actor (``e:<id>`` / ``p:<id>``), the hp ceiling ever seen, and hit-flash deadlines. */
+  /** Last hp seen per actor (``e:<id>`` / ``p:<id>``) and hit-flash deadlines. */
   private readonly lastHp = new Map<string, number>();
-  private readonly maxHp = new Map<string, number>();
   private readonly flashUntil = new Map<string, number>();
   /** Framing half-width: the whole arena for the hub, the fight area for activities. */
   private sceneHalf = ARENA / 2;
@@ -239,13 +251,13 @@ export class ArenaRenderer {
     let ei = 0;
     for (const e of prev.enemies) {
       const n = enemyById.get(e.id);
-      this.placeEnemy(ei++, e.id, n ? e.x + (n.x - e.x) * alpha : e.x, n ? e.y + (n.y - e.y) * alpha : e.y, n?.hp ?? e.hp, now);
+      this.placeEnemy(ei++, e.id, n ? e.x + (n.x - e.x) * alpha : e.x, n ? e.y + (n.y - e.y) * alpha : e.y, n?.hp ?? e.hp, n?.maxHp ?? e.maxHp, now);
       enemyById.delete(e.id);
       if (ei >= MAX_ENEMIES) break;
     }
     if (ei < MAX_ENEMIES) {
       for (const n of enemyById.values()) {
-        this.placeEnemy(ei++, n.id, n.x, n.y, n.hp, now);
+        this.placeEnemy(ei++, n.id, n.x, n.y, n.hp, n.maxHp, now);
         if (ei >= MAX_ENEMIES) break;
       }
     }
@@ -297,6 +309,7 @@ export class ArenaRenderer {
     }
     if (room.id !== this.roomId) {
       this.roomId = room.id;
+      this.clearTracking();
       this.snapshots.length = 0; // a new room has a new entity set and tick base
     }
   }
@@ -308,8 +321,15 @@ export class ArenaRenderer {
    */
   reset(): void {
     this.snapshots.length = 0;
+    this.clearTracking();
     this.roomId = "";
     this.beacon.visible = false;
+  }
+
+  /** Drop per-actor hp/flash state so a new room or reconnect starts clean. */
+  private clearTracking(): void {
+    this.lastHp.clear();
+    this.flashUntil.clear();
   }
 
   private pick(target: number): { prev: RenderSnapshot; next: RenderSnapshot; alpha: number } {
@@ -333,7 +353,7 @@ export class ArenaRenderer {
     this.telegraphFill.setColorAt(index, this.telegraphColor.setHSL(0.12 * (1 - progress), 1, 0.32));
   }
 
-  private placeEnemy(index: number, id: string, x: number, y: number, hp: number, now: number): void {
+  private placeEnemy(index: number, id: string, x: number, y: number, hp: number, maxHp: number, now: number): void {
     if (index >= MAX_ENEMIES) return;
     this.matrix.makeTranslation(x - ARENA / 2, 18, y - ARENA / 2);
     this.enemyInstances.setMatrixAt(index, this.matrix);
@@ -341,9 +361,9 @@ export class ArenaRenderer {
     this.enemyInstances.setColorAt(index, this.color.set(flashing ? 0xffffff : 0xef4444));
 
     // Hp as a shrinking ground ring (a shape cue, not only a colour): the
-    // ceiling is the largest hp ever seen for this id.
-    const ceiling = this.maxHp.get(`e:${id}`) ?? hp;
-    const fraction = ceiling > 0 ? Math.min(Math.max(hp / ceiling, 0), 1) : 0;
+    // ceiling is the snapshot's own maxHp, so a first-seen damaged enemy is
+    // drawn at its real fraction.
+    const fraction = hpFraction(hp, maxHp);
     this.position.set(x - ARENA / 2, 1.5, y - ARENA / 2);
     this.scale.setScalar(14 + 14 * fraction);
     this.matrix.compose(this.position, this.flat, this.scale);
@@ -361,8 +381,8 @@ export class ArenaRenderer {
 
   /**
    * Remember each actor's hp so a drop between snapshots can flash white for
-   * a few frames, and keep the largest hp ever seen as its bar ceiling. Stale
-   * ids are pruned so the maps stay bounded by the actors on screen.
+   * a few frames. Stale ids are pruned so the maps stay bounded by the actors
+   * on screen.
    */
   private trackHits(next: RenderSnapshot, now: number): void {
     const seen = new Set<string>();
@@ -379,12 +399,10 @@ export class ArenaRenderer {
       const before = this.lastHp.get(key);
       if (before !== undefined && e.hp < before) this.flashUntil.set(key, now + 120);
       this.lastHp.set(key, e.hp);
-      this.maxHp.set(key, Math.max(this.maxHp.get(key) ?? 0, e.hp));
     }
     for (const key of this.lastHp.keys()) {
       if (seen.has(key)) continue;
       this.lastHp.delete(key);
-      this.maxHp.delete(key);
       this.flashUntil.delete(key);
     }
   }

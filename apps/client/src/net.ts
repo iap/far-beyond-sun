@@ -12,6 +12,26 @@ import {
 const TOKEN_KEY = "far-beyond-the-sun-token";
 
 /**
+ * Error codes that invalidate the stored session token. Only these clear it:
+ * a version/origin/server_outdated refusal is not about the token, and
+ * clearing it would discard a valid session.
+ */
+export function clearsToken(code: string): boolean {
+  return code === "invalid_token" || code === "token_expired";
+}
+
+/**
+ * Error codes where reconnecting can never succeed: retrying would steal the
+ * session back from the tab that owns it, loop a rejected origin, or repeat a
+ * protocol version the server already refused (either direction). The server
+ * closes with 1008 right after sending server_outdated, so without it the
+ * reconnect would immediately overwrite the fatal status with 'reconnecting…'.
+ */
+export function stopsRetry(code: string): boolean {
+  return code === "session_replaced" || code === "origin" || code === "version" || code === "server_outdated";
+}
+
+/**
  * Token storage that cannot break the connection: in sandboxed or
  * partitioned frames `localStorage` access throws (SecurityError), and an
  * unguarded read in `onopen` would abort the hello forever. The in-memory
@@ -372,9 +392,8 @@ export class RoomClient {
         return;
       }
       this.handlers.onStatus(`error: ${msg.code}`);
-      if (msg.code === "invalid_token" || msg.code === "token_expired") clearToken();
-      // Retrying would steal the session back from the tab that owns it, forever.
-      if (msg.code === "session_replaced") this.canRetry = false;
+      if (clearsToken(msg.code)) clearToken();
+      if (stopsRetry(msg.code)) this.canRetry = false;
     } else {
       this.badMessage();
     }

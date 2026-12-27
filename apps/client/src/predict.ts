@@ -12,9 +12,11 @@ import { ARENA, PLAYER_RADIUS, SPEED, normalizeDirection } from "@far-beyond-the
  * confirmed inputs (seq <= ack) are dropped, still-unconfirmed inputs are
  * replayed from the authoritative position over their sent durations, and
  * between snapshots the latest sent direction is integrated per frame.
- * Integration mirrors the engine step exactly (normalise over-length
- * directions, clamp inside the arena), so prediction matches the server's
- * arithmetic whenever the input stream matches.
+ * Integration models free movement and the arena clamp only (normalise
+ * over-length directions, clamp inside the arena): it does not model body
+ * separation, down state or respawn, so prediction matches the server's
+ * arithmetic only while the player is free, and the snapshot always wins on
+ * reconciliation when the engine's world rules intervene.
  */
 
 export interface Position {
@@ -126,10 +128,24 @@ export class LocalPredictor {
     const before = this.predicted;
     this.pending = this.pending.filter((i) => i.seq > ackSeq);
     let pos: Position = { x, y };
+    // Only a stalled predictor needs a replay cap. When frames were running
+    // (a normal ack delay), the replay covers the whole queued span so the
+    // reconciled position matches what the frames already showed instead of
+    // snapping backward. When no frame advanced for longer than
+    // MAX_ADVANCE_MS (backgrounded tab, first snapshot), cap the TOTAL
+    // replay across all pending inputs so a long gap cannot teleport.
+    const stalled = this.lastAdvance === undefined || receivedAt - this.lastAdvance > MAX_ADVANCE_MS;
+    let budget = MAX_ADVANCE_MS;
     for (let i = 0; i < this.pending.length; i++) {
       const input = this.pending[i];
       const end = i + 1 < this.pending.length ? this.pending[i + 1].at : receivedAt;
-      pos = integrate(pos, input.dx, input.dy, Math.max(0, end - input.at) / 1000);
+      let dtMs = Math.max(0, end - input.at);
+      if (stalled) {
+        dtMs = Math.min(dtMs, budget);
+        budget -= dtMs;
+      }
+      pos = integrate(pos, input.dx, input.dy, dtMs / 1000);
+      if (stalled && budget <= 0) break;
     }
     // Measure only once a prediction existed: the first snapshot establishes
     // the prediction rather than correcting one (kill criterion 2). The
@@ -144,10 +160,13 @@ export class LocalPredictor {
       // Only backward or lateral displacement is a visible rollback. A purely
       // forward correction is ordinary network delay: the server applied the
       // acked input later than the client sent it, so its position is ahead,
-      // not a snap the player perceives as a rollback.
+      // not a snap the player perceives as a rollback. A stationary predictor
+      // (no direction, or an explicit zero direction) has no forward axis:
+      // every correction is lateral and counts in full.
       const dir = normalizeDirection(this.dir.dx, this.dir.dy);
-      const along = dir ? dx * dir.x + dy * dir.y : 0;
-      const lateral = dir ? Math.abs(dx * -dir.y + dy * dir.x) : Math.hypot(dx, dy);
+      const moving = dir !== undefined && (dir.x !== 0 || dir.y !== 0);
+      const along = dir !== undefined && moving ? dx * dir.x + dy * dir.y : 0;
+      const lateral = dir !== undefined && moving ? Math.abs(dx * -dir.y + dy * dir.x) : Math.hypot(dx, dy);
       const correction = Math.hypot(lateral, Math.max(0, -along));
       this.reconciliations++;
       this.totalCorrection += correction;

@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <!--
       Defence in depth: the bearer token lives in localStorage, so an injected
       script could exfiltrate it. Scripts only from this bundle; styles allow
@@ -376,6 +376,23 @@
       #result[data-won="false"] h2 {
         color: var(--danger);
       }
+      /* Always visible, on every screen and outside the pause dialog: a replaced
+         session must never freeze silently. */
+      #session-banner {
+        position: fixed;
+        top: calc(12px + env(safe-area-inset-top));
+        left: 50%;
+        transform: translateX(-50%);
+        max-width: min(90vw, 480px);
+        padding: calc(var(--u) * 0.5) calc(var(--u) * 0.9);
+        background: rgba(10, 22, 38, 0.96);
+        border: 1px solid var(--danger);
+        border-radius: 8px;
+        color: var(--fg);
+        text-align: center;
+        z-index: 10;
+        pointer-events: none;
+      }
       @media (prefers-reduced-motion: reduce) {
         * {
           transition: none !important;
@@ -445,14 +462,14 @@
       <div class="hud-zone" id="hud-objective" role="group" aria-label="Activity objective" hidden>
         <span id="objective-mode"></span>
         <span id="objective-clock" role="timer"></span>
-        <span id="objective-detail"></span>
+        <span id="objective-detail" aria-live="polite"></span>
       </div>
       <div class="hud-zone" id="hud-room"><span class="sr-only">Location:</span><span id="where"></span><span id="group-info" hidden></span></div>
     </header>
 
     <div id="hud-bottom">
       <div id="hud-bottom-left">
-        <ol id="invites" aria-label="Group invites"></ol>
+        <ol id="invites" aria-label="Group invites" aria-live="polite"></ol>
         <nav id="bar" aria-label="Group and activities" hidden>
           <select id="target" aria-label="Player to invite"></select>
           <button id="group">Invite</button>
@@ -488,6 +505,8 @@
       <button id="resume">Resume</button>
       <button id="hud-toggle">HUD: on</button>
     </dialog>
+
+    <div id="session-banner" role="alert" hidden>This character is open in another tab. Reload this page to play here again.</div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

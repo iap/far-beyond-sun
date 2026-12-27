@@ -80,11 +80,7 @@ export class PointerStick {
   private dir = { dx: 0, dy: 0 };
   private readonly listeners = new AbortController();
 
-  constructor(
-    private readonly target: HTMLElement,
-    win: Window = window,
-    doc: Pick<Document, "addEventListener" | "visibilityState"> = document,
-  ) {
+  constructor(target: HTMLElement, win: Window = window, doc: Pick<Document, "addEventListener" | "visibilityState"> = document) {
     const { signal } = this.listeners;
     target.addEventListener(
       "pointerdown",

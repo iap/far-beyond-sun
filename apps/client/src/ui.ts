@@ -55,11 +55,44 @@ export function formatClock(seconds: number): string {
 }
 
 /**
- * Failures a retry could fix and Play must never bypass: the server dead-ends
- * the connection on these, so "the world answered" is not permission to enter.
+ * Failures the player cannot recover from inside this page: the server
+ * refused this connection outright, so "the world answered" is not permission
+ * to enter. Transient server errors (room_full, bad_input, bad_message,
+ * bad_json, hello_timeout, not_authenticated, already_authenticated,
+ * internal) are not fatal: the socket stays alive or retries on its own.
  */
+export const FATAL_ERROR_CODES: ReadonlySet<string> = new Set(["version", "origin", "invalid_token", "token_expired", "server_outdated", "session_replaced"]);
+
+/**
+ * Fatal codes where the reload-based Retry button cannot help and can hurt:
+ * session_replaced would steal the session back from the tab that owns it.
+ */
+export const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set(["session_replaced"]);
+
+/** The code of a status string of the form `error: <code>`, or undefined. */
+export function errorCode(text: string): string | undefined {
+  if (!text.startsWith("error:")) return undefined;
+  const code = text.slice("error:".length).trim();
+  return code.length > 0 ? code : undefined;
+}
+
+/** A fatal status disables Play and cannot be bypassed by entering. */
 export function isFatalStatus(text: string): boolean {
-  return text === "protocol mismatch" || text.startsWith("error:") || text.startsWith("misconfigured");
+  if (text === "protocol mismatch" || text.startsWith("misconfigured")) return true;
+  const code = errorCode(text);
+  return code !== undefined && FATAL_ERROR_CODES.has(code);
+}
+
+/** Whether the Reload-based Retry button should be offered for a status. */
+export function isRetryableStatus(text: string): boolean {
+  if (!isFatalStatus(text)) return false;
+  const code = errorCode(text);
+  return code === undefined || !NON_RETRYABLE_ERROR_CODES.has(code);
+}
+
+/** Statuses the transport emits when the socket is gone and retrying. */
+export function isDisconnectStatus(text: string): boolean {
+  return text === "connection error" || text.startsWith("reconnecting");
 }
 
 /** Lines kept in the log; the server's history it resends on join is 50 lines. */
@@ -91,10 +124,13 @@ export class Ui {
   private readonly chatInput = qs<HTMLInputElement>("#chat-input");
   private readonly result = qs<HTMLDialogElement>("#result");
   private readonly pause = qs<HTMLDialogElement>("#pause");
+  private readonly pauseDetail = qs<HTMLElement>("#pause-detail");
+  private readonly sessionBanner = document.querySelector<HTMLElement>("#session-banner");
   private readonly debug = qs<HTMLElement>("#debug");
 
   private screen: Screen = "title";
   private hudVisible = loadHudSetting();
+  private pauseLocked = false;
   private lastTitle = "";
   private lastWhere = "";
   private groupText = "";
@@ -127,6 +163,11 @@ export class Ui {
     this.chatInput.addEventListener(
       "keydown",
       (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          this.chatInput.blur();
+          return;
+        }
         if (event.key !== "Enter") return;
         event.preventDefault();
         this.sendChat();
@@ -144,9 +185,19 @@ export class Ui {
     qs<HTMLButtonElement>("#resume").addEventListener("click", () => this.intents.resume(), { signal });
     qs<HTMLButtonElement>("#hud-toggle").addEventListener("click", () => this.intents.toggleHud(), { signal });
     // Escape closes a dialog natively; route the consequences through the intents.
+    // A host-locked pause stays open: Escape cannot silently hide it while the
+    // game remains paused.
+    this.pause.addEventListener(
+      "cancel",
+      (event) => {
+        if (this.pauseLocked) event.preventDefault();
+      },
+      { signal },
+    );
     this.pause.addEventListener("close", () => this.intents.resume(), { signal });
     this.result.addEventListener("close", () => this.intents.dismissResult(), { signal });
     this.applyHud();
+    this.setSessionReplaced(false);
   }
 
   /** Hot reload / teardown: removing every listener this instance added. */
@@ -166,8 +217,8 @@ export class Ui {
     if (text !== this.lastTitle) {
       this.titleStatus.textContent = text;
       this.lastTitle = text;
-      // Failures you can act on: retry appears for dead-end states.
-      this.retryButton.hidden = !isFatalStatus(text);
+      // Failures you can act on: retry appears only for fatal, retry-safe states.
+      this.retryButton.hidden = !isRetryableStatus(text);
     }
     // One gate for Play: a fatal status outranks a world that would let us in.
     const blocked = isFatalStatus(this.lastTitle) || !canEnter;
@@ -306,7 +357,8 @@ export class Ui {
   }
 
   openPause(): void {
-    if (this.result.open || this.pause.open) return;
+    // Never over the title screen: before Enter there is no game to pause.
+    if (this.screen === "title" || this.result.open || this.pause.open) return;
     this.pause.showModal();
   }
 
@@ -316,6 +368,21 @@ export class Ui {
 
   isPauseOpen(): boolean {
     return this.pause.open;
+  }
+
+  /** Keep Escape from dismissing a pause the host still holds. */
+  setPauseLocked(locked: boolean): void {
+    this.pauseLocked = locked;
+  }
+
+  /** Visible note inside the pause dialog (e.g. why Resume cannot unpause). */
+  setPauseMessage(text: string): void {
+    this.pauseDetail.textContent = text;
+  }
+
+  /** Always-visible explanation when the session was replaced by another tab. */
+  setSessionReplaced(replaced: boolean): void {
+    if (this.sessionBanner) this.sessionBanner.hidden = !replaced;
   }
 
   toggleHud(): void {

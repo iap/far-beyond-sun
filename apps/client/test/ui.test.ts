@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { formatClock, isFatalStatus, Ui } from "../src/ui";
+import { FATAL_ERROR_CODES, formatClock, isDisconnectStatus, isFatalStatus, isRetryableStatus, Ui } from "../src/ui";
 
 describe("formatClock", () => {
   it("formats m:ss with a fixed two-digit second", () => {
@@ -38,6 +38,7 @@ class FakeElement {
   readonly listeners = new Map<string, Array<{ fn: Listener; signal?: AbortSignal }>>();
   parent: FakeElement | null = null;
   focusCount = 0;
+  blurCount = 0;
 
   constructor(readonly tag: string = "div") {}
 
@@ -92,7 +93,13 @@ class FakeElement {
     this.focusCount += 1;
   }
 
-  blur(): void {}
+  blur(): void {
+    this.blurCount += 1;
+  }
+
+  showModal(): void {
+    this.open = true;
+  }
 
   close(): void {
     this.open = false;
@@ -296,5 +303,137 @@ describe("Play gate", () => {
     expect(isFatalStatus("misconfigured: VITE_WS_URL was not set at build time")).toBe(true);
     expect(isFatalStatus("connected")).toBe(false);
     expect(isFatalStatus("reconnecting…")).toBe(false);
+  });
+});
+
+describe("error classification", () => {
+  const fatal = ["version", "origin", "invalid_token", "token_expired", "server_outdated", "session_replaced"];
+  const transient = ["room_full", "bad_input", "bad_message", "bad_json", "hello_timeout", "not_authenticated", "already_authenticated", "internal"];
+
+  it("lists exactly the fatal server error codes", () => {
+    expect([...FATAL_ERROR_CODES].sort()).toEqual([...fatal].sort());
+    for (const code of fatal) expect(isFatalStatus(`error: ${code}`)).toBe(true);
+    for (const code of transient) expect(isFatalStatus(`error: ${code}`)).toBe(false);
+  });
+
+  it("does not disable Play or show Retry for transient server errors", () => {
+    for (const code of transient) {
+      ui.setTitleStatus(`error: ${code}`, true);
+      expect(el("play").disabled).toBe(false);
+      expect(el("retry").hidden).toBe(true);
+    }
+  });
+
+  it("disables Play for fatal errors, but hides Retry for session_replaced", () => {
+    ui.setTitleStatus("error: invalid_token", true);
+    expect(el("play").disabled).toBe(true);
+    expect(el("retry").hidden).toBe(false);
+    expect(isRetryableStatus("error: invalid_token")).toBe(true);
+
+    ui.setTitleStatus("error: session_replaced", true);
+    expect(el("play").disabled).toBe(true);
+    expect(el("retry").hidden).toBe(true);
+    expect(isRetryableStatus("error: session_replaced")).toBe(false);
+  });
+
+  it("classifies disconnect statuses that must release input", () => {
+    expect(isDisconnectStatus("connection error")).toBe(true);
+    expect(isDisconnectStatus("reconnecting…")).toBe(true);
+    expect(isDisconnectStatus("connected")).toBe(false);
+    expect(isDisconnectStatus("error: room_full")).toBe(false);
+  });
+});
+
+describe("session_replaced banner", () => {
+  it("shows and hides the always-visible explanation", () => {
+    expect(el("session-banner").hidden).toBe(true);
+    ui.setSessionReplaced(true);
+    expect(el("session-banner").hidden).toBe(false);
+    ui.setSessionReplaced(false);
+    expect(el("session-banner").hidden).toBe(true);
+  });
+
+  it("ships the explanation text and live regions in index.html", () => {
+    const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+    expect(html).toContain("This character is open in another tab. Reload this page to play here again.");
+    expect(html).not.toContain("Close the other tab");
+    expect(html).toMatch(/id="invites"[^>]*aria-live="polite"/);
+    expect(html).toMatch(/id="objective-detail"[^>]*aria-live="polite"/);
+    expect(html).toMatch(/name="viewport"[^>]*viewport-fit=cover/);
+  });
+});
+
+describe("pause dialog", () => {
+  it("does not open over the title screen, and opens once in the game", () => {
+    ui.openPause();
+    expect(ui.isPauseOpen()).toBe(false);
+    ui.setScreen("hub");
+    ui.openPause();
+    expect(ui.isPauseOpen()).toBe(true);
+  });
+
+  it("keeps Escape from closing a host-locked pause and shows the note", () => {
+    ui.setScreen("hub");
+    ui.setPauseLocked(true);
+    ui.setPauseMessage("Paused by the host. The world keeps running.");
+    ui.openPause();
+    expect(el("pause-detail").textContent).toBe("Paused by the host. The world keeps running.");
+    const preventDefault = vi.fn();
+    el("pause").dispatch("cancel", { preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+
+    ui.setPauseLocked(false);
+    const allow = vi.fn();
+    el("pause").dispatch("cancel", { preventDefault: allow });
+    expect(allow).not.toHaveBeenCalled();
+  });
+
+  it("opens a host-held pause once Play leaves the title screen", () => {
+    // Host pause arrives on the title: openPause has no game to pause yet.
+    ui.setPauseLocked(true);
+    ui.setPauseMessage("Paused by the host. The world keeps running.");
+    ui.openPause();
+    expect(ui.isPauseOpen()).toBe(false);
+    // main.ts play() calls enterGame + setScreen + openPause.
+    ui.enterGame();
+    ui.setScreen("hub");
+    ui.openPause();
+    expect(ui.isPauseOpen()).toBe(true);
+    expect(el("pause-detail").textContent).toBe("Paused by the host. The world keeps running.");
+    const preventDefault = vi.fn();
+    el("pause").dispatch("cancel", { preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(1); // lock survived the delayed open
+  });
+
+  it("opens a host-held pause after the result dialog closes", () => {
+    ui.setScreen("activity");
+    ui.showResult({
+      activity: "spar",
+      won: true,
+      xp: 10,
+      score: 3,
+      character: { id: "c_1", name: "Wanderer-1", archetype: "spark", level: 1, xp: 0, items: [], stats: { hp: 100, damage: 10, speed: 220 } },
+    });
+    // Host pause while the result dialog is up: openPause is blocked by it.
+    ui.setPauseLocked(true);
+    ui.setPauseMessage("Paused by the host. The world keeps running.");
+    ui.openPause();
+    expect(ui.isPauseOpen()).toBe(false);
+    // dismissResult runs after the dialog closes; main.ts calls openPause again.
+    el("result").close();
+    expect(el("result").open).toBe(false);
+    ui.openPause();
+    expect(ui.isPauseOpen()).toBe(true);
+    expect(el("pause-detail").textContent).toBe("Paused by the host. The world keeps running.");
+  });
+});
+
+describe("chat keyboard", () => {
+  it("blurs the chat input on Escape without sending", () => {
+    el("chat-input").value = "draft";
+    el("chat-input").dispatch("keydown", { key: "Escape", preventDefault: vi.fn() });
+    expect(el("chat-input").blurCount).toBe(1);
+    expect(intents.chat).not.toHaveBeenCalled();
+    expect(el("chat-input").value).toBe("draft");
   });
 });

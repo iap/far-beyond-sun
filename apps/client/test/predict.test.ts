@@ -137,6 +137,68 @@ describe("LocalPredictor", () => {
     expect(stats.meanCorrection).toBeCloseTo(divergence);
   });
 
+  it("counts a stationary correction in full (no direction ever sent)", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 1000);
+    // No input at all: normalizeDirection(0, 0) is truthy but not moving, so
+    // the 100u correction must not be measured as zero.
+    p.onSnapshot(200, 100, 0, 1016);
+    const stats = p.stats();
+    expect(stats.reconciliations).toBe(1);
+    expect(stats.rollbacks).toBe(1);
+    expect(stats.maxCorrection).toBeCloseTo(100);
+    expect(stats.meanCorrection).toBeCloseTo(100);
+  });
+
+  it("counts a stationary correction in full after an explicit zero direction", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 1000);
+    p.onSent(1, 0, 0, 1000);
+    p.advance(1010);
+    p.onSnapshot(100, 200, 1, 1016);
+    const stats = p.stats();
+    expect(stats.reconciliations).toBe(1);
+    expect(stats.rollbacks).toBe(1);
+    expect(stats.maxCorrection).toBeCloseTo(100);
+  });
+
+  it("caps a replay segment so a long unacked gap cannot teleport", () => {
+    const p = new LocalPredictor();
+    p.onSent(1, 1, 0, 1000);
+    // The input is never acked and the next snapshot arrives 60s later: the
+    // replay may move at most MAX_ADVANCE_MS (250ms) worth of travel.
+    p.onSnapshot(100, 100, 0, 1000 + 60_000);
+    expect(p.position?.x).toBeCloseTo(100 + SPEED * 0.25);
+    expect(p.position?.y).toBe(100);
+  });
+
+  it("replays a multi-frame ack delay in full instead of snapping backward", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 1000);
+    p.onSent(1, 1, 0, 1000);
+    // Frames keep running for 500 ms while the input is unacked: the player
+    // has already seen the hero move 500 ms worth.
+    for (let t = 1016; t <= 1500; t += 16) p.advance(t);
+    p.onSnapshot(100, 100, 0, 1500);
+    expect(p.position?.x).toBeCloseTo(100 + SPEED * 0.5);
+    expect(p.position?.y).toBe(100);
+    const stats = p.stats();
+    expect(stats.rollbacks).toBe(0);
+    expect(stats.maxCorrection).toBeCloseTo(0);
+  });
+
+  it("caps the total replay across multiple pending inputs during a stall", () => {
+    const p = new LocalPredictor();
+    p.onSnapshot(100, 100, 0, 0);
+    p.onSent(1, 1, 0, 0);
+    p.onSent(2, 1, 0, 100);
+    // No frames for 60s and two unacked inputs: together they still replay at
+    // most MAX_ADVANCE_MS (250ms), not 250ms per input.
+    p.onSnapshot(100, 100, 0, 60_000);
+    expect(p.position?.x).toBeCloseTo(100 + SPEED * 0.25);
+    expect(p.position?.y).toBe(100);
+  });
+
   it("counts a backward correction as a rollback", () => {
     const p = new LocalPredictor();
     p.onSnapshot(100, 100, 0, 0);
